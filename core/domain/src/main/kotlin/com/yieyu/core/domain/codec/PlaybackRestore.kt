@@ -30,12 +30,9 @@ object PlaybackRestore {
     /** 钳制恢复进度：负数归零；时长已知时不超过「曲长 - 曲尾留白」（短曲/时长小于留白时归零从头播，不给负数）；
      * 时长未知时只钳到 [MAX_POSITION_MS]，真实时长拿到后播放器自己会处理越界。 */
     fun sanitizePosition(positionMs: Long, durationMs: Long): Long {
-        val nonNegative = positionMs.coerceAtLeast(0L)
-        return if (durationMs > 0L) {
-            nonNegative.coerceAtMost((durationMs - END_GUARD_MS).coerceAtLeast(0L))
-        } else {
-            nonNegative.coerceAtMost(MAX_POSITION_MS)
-        }
+        val cap = durationMs.takeIf { it > 0L }
+            ?.let { (it - END_GUARD_MS).coerceAtLeast(0L) } ?: MAX_POSITION_MS
+        return positionMs.coerceAtLeast(0L).coerceAtMost(cap)
     }
 
     /** 冷启动是否自动出声：只认设置开关，开了就播 */

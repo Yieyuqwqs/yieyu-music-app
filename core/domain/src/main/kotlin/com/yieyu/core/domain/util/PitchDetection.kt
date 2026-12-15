@@ -56,15 +56,10 @@ object PitchDetection {
      * 周期约 678 采样，建议帧长 2048）；太短直接报无音高。不分配大对象：调用方复用同一帧缓冲即可。 */
     fun detect(samples: FloatArray, sampleRate: Int): PitchFrame {
         if (sampleRate <= 0 || samples.size < 256) return PitchFrame(null, 0f, 0f)
-        var sumSq = 0.0
-        var mean = 0.0
-        for (s in samples) {
-            mean += s
-        }
-        mean /= samples.size
-        for (s in samples) {
+        val mean = samples.fold(0.0) { acc, s -> acc + s } / samples.size
+        val sumSq = samples.fold(0.0) { acc, s ->
             val d = s - mean
-            sumSq += d * d
+            acc + d * d
         }
         val rms = sqrt(sumSq / samples.size).toFloat()
         if (rms < MIN_RMS) return PitchFrame(null, 0f, rms)
@@ -86,51 +81,36 @@ object PitchDetection {
                 e1 += a * a
                 e2 += b * b
             }
-            val denom = sqrt(e1 * e2)
-            return if (denom > 1e-12) (num / denom).toFloat() else 0f
+            return sqrt(e1 * e2).takeIf { it > 1e-12 }
+                ?.let { (num / it).toFloat() } ?: 0f
         }
 
         // 先找全局峰，再往回找第一个达到全局峰 90% 的局部峰：
         // 自相关在周期整数倍处也有高峰，直接取全局峰容易低八度。
-        var bestLag = -1
-        var bestVal = -1f
-        val values = FloatArray(maxLag - minLag + 1)
-        for (lag in minLag..maxLag) {
-            val v = nsdf(lag)
-            values[lag - minLag] = v
-            if (v > bestVal) {
-                bestVal = v
-                bestLag = lag
-            }
-        }
-        if (bestLag < 0 || bestVal < MIN_CLARITY) {
+        val values = FloatArray(maxLag - minLag + 1) { nsdf(minLag + it) }
+        val bestIndex = values.indices.maxByOrNull { values[it] } ?: 0
+        val bestLag = minLag + bestIndex
+        val bestVal = values[bestIndex]
+        if (bestVal < MIN_CLARITY) {
             return PitchFrame(null, bestVal.coerceIn(0f, 1f), rms)
         }
         val threshold = bestVal * 0.9f
-        var chosenLag = bestLag
-        for (lag in minLag + 1 until bestLag) {
+        val chosenLag = (minLag + 1 until bestLag).firstOrNull { lag ->
             val v = values[lag - minLag]
-            if (v >= threshold &&
+            v >= threshold &&
                 v >= values[lag - minLag - 1] &&
                 v >= values[lag - minLag + 1]
-            ) {
-                chosenLag = lag
-                break
-            }
-        }
+        } ?: bestLag
         // 抛物线插值细化周期（整数 lag 在高音区一格就是几十音分）
-        var refinedLag = chosenLag.toFloat()
         val idx = chosenLag - minLag
-        if (idx in 1 until values.lastIndex) {
-            val a = values[idx - 1]
-            val b = values[idx]
-            val c = values[idx + 1]
-            val denom = a - 2f * b + c
-            if (abs(denom) > 1e-9f) {
-                refinedLag += (0.5f * (a - c) / denom).coerceIn(-0.5f, 0.5f)
-            }
-        }
-        if (refinedLag <= 0f) return PitchFrame(null, bestVal, rms)
+        val refineOffset = idx.takeIf { it in 1 until values.lastIndex }?.let {
+            val a = values[it - 1]
+            val b = values[it]
+            val c = values[it + 1]
+            (a - 2f * b + c).takeIf { denom -> abs(denom) > 1e-9f }
+                ?.let { denom -> (0.5f * (a - c) / denom).coerceIn(-0.5f, 0.5f) }
+        } ?: 0f
+        val refinedLag = chosenLag + refineOffset
         val hz = sampleRate / refinedLag
         if (hz !in MIN_HZ * 0.94f..MAX_HZ * 1.06f) {
             return PitchFrame(null, bestVal.coerceIn(0f, 1f), rms)
@@ -211,39 +191,27 @@ class SingingScorer {
 
     fun result(): Result {
         val enough = voicedFrames >= MIN_VOICED_FRAMES
-        val intonation = if (enough) {
-            // intonationSum 已含清晰度权重，按权重上限归一（权重≤1 时直接除帧数会把低清晰度帧的满分也打折，属有意：
-            // 测不准的帧不该给满分）
-            (intonationSum / voicedFrames * 100.0).roundToInt().coerceIn(0, 100)
-        } else {
-            null
-        }
-        val stability = if (enough && jitterCount > 0) {
-            val meanJitter = jitterSum / jitterCount
+        // intonationSum 已含清晰度权重，按权重上限归一（权重≤1 时直接除帧数会把低清晰度帧的满分也打折，属有意：
+        // 测不准的帧不该给满分）
+        val intonation = voicedFrames.takeIf { enough }
+            ?.let { (intonationSum / it * 100.0).roundToInt().coerceIn(0, 100) }
+        val stability = jitterCount.takeIf { enough && it > 0 }?.let {
+            val meanJitter = jitterSum / it
             (100.0 - meanJitter * JITTER_PENALTY_PER_SEMITONE)
                 .roundToInt().coerceIn(0, 100)
-        } else {
-            null
         }
-        val total = if (intonation != null && stability != null) {
-            (intonation * 0.7 + stability * 0.3).roundToInt().coerceIn(0, 100)
-        } else {
-            intonation
-        }
+        val total = listOfNotNull(intonation, stability)
+            .takeIf { it.size == 2 }
+            ?.let { (i, s) -> (i * 0.7 + s * 0.3).roundToInt().coerceIn(0, 100) }
+            ?: intonation
         return Result(
             totalScore = total,
             intonationScore = intonation,
             stabilityScore = stability,
-            voicedRatio = if (totalFrames > 0) {
-                voicedFrames.toFloat() / totalFrames
-            } else {
-                0f
-            },
-            meanCentsOff = if (voicedFrames > 0) {
-                (centsSum / voicedFrames).toFloat()
-            } else {
-                null
-            },
+            voicedRatio = totalFrames.takeIf { it > 0 }
+                ?.let { voicedFrames.toFloat() / it } ?: 0f,
+            meanCentsOff = voicedFrames.takeIf { it > 0 }
+                ?.let { (centsSum / it).toFloat() },
             voicedFrames = voicedFrames,
             totalFrames = totalFrames,
             curve = curve.toList(),

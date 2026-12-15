@@ -205,7 +205,7 @@ object HomeGreeting {
     /** 昵称清洗：去首尾空白、内部空白（含换行）压成一个空格、限长。空串 = 不显示 */
     fun sanitizeNickname(raw: String?): String {
         val collapsed = TextScan.collapseSpaces(raw.orEmpty()).trim()
-        if (collapsed.isEmpty()) return ""
+            .takeIf { it.isNotEmpty() } ?: return ""
         val sb = StringBuilder()
         var count = 0
         var i = 0
@@ -232,7 +232,8 @@ object HomeGreeting {
     ): HomeGreetingText {
         val period = periodForHour(hour)
         val mealMoment = mealMomentFor(hour, minute)
-        if (!enabled) return HomeGreetingText(fallbackTitle, null, period, mealMoment)
+        enabled.takeIf { it }
+            ?: return HomeGreetingText(fallbackTitle, null, period, mealMoment)
 
         val weekdayLines = when (weekday) {
             1 -> MONDAY_LINES
@@ -267,23 +268,20 @@ object HomeGreeting {
             else -> line.zhNamed.replace(NAME, name)
         }
 
-        val habitSubs = buildList {
-            if (period == GreetingPeriod.LATE_NIGHT && habits.listenedRecently) {
-                add(
-                    if (english) "Still listening this late — rest your eyes a bit too."
-                    else "这么晚还在听，记得也歇歇眼睛",
-                )
-            }
-            if (habits.streakDays >= GreetingHabits.MIN_STREAK) {
-                add(
-                    if (english) {
-                        "That's ${habits.streakDays} days of music in a row. Nice habit."
-                    } else {
-                        "已经连续听歌 ${habits.streakDays} 天了，这个习惯不错"
-                    },
-                )
-            }
-        }
+        val habitSubs = listOfNotNull(
+            listOf(
+                "这么晚还在听，记得也歇歇眼睛",
+                "Still listening this late — rest your eyes a bit too.",
+            )[english.asBit()].takeIf {
+                period == GreetingPeriod.LATE_NIGHT && habits.listenedRecently
+            },
+            listOf(
+                "已经连续听歌 ${habits.streakDays} 天了，这个习惯不错",
+                "That's ${habits.streakDays} days of music in a row. Nice habit.",
+            )[english.asBit()].takeIf {
+                habits.streakDays >= GreetingHabits.MIN_STREAK
+            },
+        )
         val genericSub = listOf(line.zhSub, line.enSub)[english.asBit()]
         // 习惯副标题与自带副标题轮换（自带占两份）：有数据也不是天天汇报
         val subCandidates = habitSubs + genericSub + genericSub
@@ -340,8 +338,9 @@ object HomeGreeting {
             GreetingMood.UNKNOWN -> Unit
         }
         val topTitle = habits.recentTopSongTitle?.takeIf { it.isNotBlank() }
-        if (topTitle != null && habits.recentTopSongPlays >= 3) {
-            val shown = topTitle.ellipsize(16)
+            ?.takeIf { habits.recentTopSongPlays >= 3 }
+        topTitle?.let { title ->
+            val shown = title.ellipsize(16)
             val plays = habits.recentTopSongPlays
             val (zhSub, enSub) = when (habits.recentMood) {
                 GreetingMood.SAD ->
@@ -358,14 +357,14 @@ object HomeGreeting {
                 Line("《$shown》听了好多遍", "《$shown》听了好多遍，{name}",
                     "“$shown”, on repeat", "“$shown” on repeat, {name}",
                     zhSub, enSub,
-                    tone = if (habits.recentMood == GreetingMood.SAD) {
+                    tone = listOfNotNull(
                         LineTone.TENDER
-                    } else {
-                        LineTone.PLAYFUL
-                    }),
+                            .takeIf { habits.recentMood == GreetingMood.SAD },
+                        LineTone.PLAYFUL,
+                    ).first()),
             )
-        } else {
-            habits.recentTopArtist?.takeIf { it.isNotBlank() }?.let { artist ->
+        } ?: habits.recentTopArtist?.takeIf { it.isNotBlank() }
+            ?.let { artist ->
                 add(
                     Line("最近总听 $artist", "最近总听 $artist，{name}",
                         "Lots of $artist lately", "Lots of $artist lately, {name}",
@@ -373,7 +372,6 @@ object HomeGreeting {
                         tone = LineTone.PLAYFUL),
                 )
             }
-        }
     }
 
     private val PERIOD_LINES: Map<GreetingPeriod, List<Line>> = mapOf(

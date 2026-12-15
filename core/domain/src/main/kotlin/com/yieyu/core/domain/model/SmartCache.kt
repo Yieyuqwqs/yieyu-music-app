@@ -6,11 +6,16 @@ import com.yieyu.core.domain.repository.isLocalFile
  * 空间上限与流量策略由用户控制。 */
 
 /** 智能缓存的网络策略 */
-enum class SmartCacheNetworkPolicy(val label: String, val note: String) {
+enum class SmartCacheNetworkPolicy(
+    val label: String,
+    val note: String,
+    /** 计费网络上是否也允许自动缓存（策略自带判定，不在调用处分叉） */
+    val allowsMetered: Boolean,
+) {
     /** 只在非计费网络（WiFi 等）自动缓存，移动数据不偷跑流量 */
-    WIFI_ONLY("仅 WiFi", "移动数据下不自动缓存，连上 WiFi 后继续"),
+    WIFI_ONLY("仅 WiFi", "移动数据下不自动缓存，连上 WiFi 后继续", allowsMetered = false),
     /** 任意网络都自动缓存（用户明确接受流量消耗） */
-    ANY("任意网络", "移动数据下也会自动缓存，注意流量"),
+    ANY("任意网络", "移动数据下也会自动缓存，注意流量", allowsMetered = true),
     ;
 
     companion object {
@@ -40,11 +45,8 @@ data class SmartCacheSettings(
             limitMb = LIMIT_OPTIONS_MB.minByOrNull {
                 kotlin.math.abs(it - settings.limitMb)
             } ?: 512,
-            quality = if (settings.quality in QUALITY_OPTIONS) {
-                settings.quality
-            } else {
-                AudioQuality.HIGH
-            },
+            quality = settings.quality.takeIf { it in QUALITY_OPTIONS }
+                ?: AudioQuality.HIGH,
         )
     }
 }
@@ -88,13 +90,7 @@ object SmartCachePolicy {
         policy: SmartCacheNetworkPolicy,
         online: Boolean,
         metered: Boolean,
-    ): Boolean {
-        if (!online) return false
-        return when (policy) {
-            SmartCacheNetworkPolicy.WIFI_ONLY -> !metered
-            SmartCacheNetworkPolicy.ANY -> true
-        }
-    }
+    ): Boolean = online && (policy.allowsMetered || !metered)
 
     /** 网络不允许时给用户看的原因；允许时 null */
     fun networkBlockReason(
@@ -115,15 +111,14 @@ object SmartCachePolicy {
         limitBytes: Long,
     ): List<SmartCacheEntry> {
         if (limitBytes <= 0L) return emptyList()
-        var total = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-        if (total <= limitBytes) return emptyList()
-        val plan = mutableListOf<SmartCacheEntry>()
-        for (entry in entries.sortedBy { it.lastUsedAtMs }) {
-            if (total <= limitBytes) break
-            plan += entry
-            total -= entry.sizeBytes.coerceAtLeast(0L)
-        }
-        return plan
+        val total = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        // 状态折叠：(剩余占用, 淘汰计划)，装得下之后自然不再追加
+        return entries.sortedBy { it.lastUsedAtMs }
+            .fold(total to emptyList<SmartCacheEntry>()) { (remaining, plan), entry ->
+                val evict = remaining > limitBytes
+                val freed = entry.sizeBytes.coerceAtLeast(0L).takeIf { evict } ?: 0L
+                (remaining - freed) to (plan + listOfNotNull(entry.takeIf { evict }))
+            }.second
     }
 
     /** 这份缓存音质是否已达所选档：不低于所选时无需重缓存；低于时重新进候选升级（如调高缓存音质后的旧
@@ -158,14 +153,13 @@ object SmartCacheIndexCodec {
 
     fun decode(text: String): List<SmartCacheEntry> =
         text.lineSequence().mapNotNull { line ->
-            if (line.isBlank()) return@mapNotNull null
             val fields = line.split('\t').map { unescape(it) }
-            if (fields.size < 11) return@mapNotNull null
+                .takeIf { it.size >= 11 && it[1].isNotBlank() && it[2].isNotBlank() }
+                ?: return@mapNotNull null
             val platform = com.yieyu.core.domain.repository.MusicPlatform.entries
                 .firstOrNull { it.name == fields[0] } ?: return@mapNotNull null
             val quality = AudioQuality.entries
                 .firstOrNull { it.name == fields[7] } ?: return@mapNotNull null
-            if (fields[1].isBlank() || fields[2].isBlank()) return@mapNotNull null
             SmartCacheEntry(
                 song = Song(
                     id = fields[1],
@@ -191,25 +185,18 @@ object SmartCacheIndexCodec {
         .replace("\n", "\\n")
         .replace("\r", "\\r")
 
+    private val unescapes = mapOf('t' to '\t', 'n' to '\n', 'r' to '\r', '\\' to '\\')
+
     private fun unescape(value: String): String {
-        if ('\\' !in value) return value
         val out = StringBuilder(value.length)
         var i = 0
         while (i < value.length) {
             val char = value[i]
-            if (char == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    't' -> out.append('\t')
-                    'n' -> out.append('\n')
-                    'r' -> out.append('\r')
-                    '\\' -> out.append('\\')
-                    else -> out.append(value[i + 1])
-                }
-                i += 2
-            } else {
-                out.append(char)
-                i++
-            }
+            // 未知转义丢反斜杠留原字（与旧口径一致，区别于 TabFieldCodec）
+            val raw = char.takeIf { it == '\\' }
+                ?.let { value.getOrNull(i + 1)?.let { next -> unescapes[next] ?: next } }
+            out.append(raw ?: char)
+            i += raw?.let { 2 } ?: 1
         }
         return out.toString()
     }

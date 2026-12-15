@@ -78,7 +78,7 @@ object LxProtocol {
         val unknown = declared
             .filter { normalizeQualityWord(it) == null }
             .distinct()
-        if (known.isEmpty()) return unknown.ifEmpty { listOf(want) }
+        known.takeIf { it.isEmpty() }?.let { return unknown.ifEmpty { listOf(want) } }
         val wantRank = QUALITY_RANK[want] ?: 2
         val usable = known
             .filter { (QUALITY_RANK[it.second] ?: -1) in 0..wantRank }
@@ -104,10 +104,10 @@ object LxProtocol {
             put("singer", song.artist)
             put("albumName", song.album.orEmpty())
             put("albumId", song.albumId.orEmpty())
-            if (!song.albumId.isNullOrBlank()) {
-                put("album_id", song.albumId)
+            song.albumId?.takeIf { it.isNotBlank() }?.let { albumId ->
+                put("album_id", albumId)
                 // QQ 的专辑 id 本就是 albumMid 形态，脚本按这个名字取
-                if (code == "tx") put("albumMid", song.albumId)
+                code.takeIf { it == "tx" }?.let { put("albumMid", albumId) }
             }
             song.artistId?.takeIf { it.isNotBlank() }?.let { artistId ->
                 put("artistId", artistId)
@@ -135,11 +135,11 @@ object LxProtocol {
     }
 
     /** 时长毫秒 → 落雪的 mm:ss 字符串 */
-    fun formatInterval(durationMs: Long): String {
-        if (durationMs <= 0) return ""
-        val totalSeconds = durationMs / 1000
-        return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-    }
+    fun formatInterval(durationMs: Long): String =
+        durationMs.takeIf { it > 0 }?.let {
+            val totalSeconds = it / 1000
+            "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+        }.orEmpty()
 
     /** 一次动作派发的请求信封（宿主 → 脚本 handler）。 */
     fun requestEnvelopeJson(
@@ -154,7 +154,7 @@ object LxProtocol {
             putJsonObject("info") {
                 put("type", qualityWord)
                 put("musicInfo", musicInfoJson(song, code))
-                if (action != "musicUrl") {
+                action.takeUnless { it == "musicUrl" }?.let {
                     musicInfoJson(song, code).forEach { (key, value) ->
                         put(key, value)
                     }
@@ -174,7 +174,7 @@ object LxProtocol {
         for ((rawCode, value) in sources.entries.take(MAX_DECLARED_SOURCES)) {
             val obj = value as? JsonObject ?: continue
             val code = rawCode.trim().lowercase().take(16)
-            if (code.isBlank()) continue
+            code.takeIf { it.isBlank() }?.let { continue }
             val declared = DeclaredSource(
                 code = code,
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
@@ -186,9 +186,9 @@ object LxProtocol {
                     .distinct(),
             )
             val existing = byCode[code]
-            if (existing == null || (!existing.supportsMusicUrl && declared.supportsMusicUrl)) {
-                byCode[code] = declared
-            }
+            (existing == null ||
+                (!existing.supportsMusicUrl && declared.supportsMusicUrl))
+                .takeIf { it }?.let { byCode[code] = declared }
         }
         return byCode.values.toList()
     }
@@ -222,7 +222,7 @@ object LxProtocol {
             else -> return null
         }
         val authorityEnd = TextScan.runEnd(url, authorityStart) { it !in "/?#" }
-        if (authorityEnd == authorityStart) return null
+        authorityEnd.takeIf { it == authorityStart }?.let { return null }
         val pathEnd = TextScan.runEnd(url, authorityEnd) { it != '?' && it != '#' }
         return url.substring(authorityStart, authorityEnd) to
             url.substring(authorityEnd, pathEnd)
@@ -232,28 +232,28 @@ object LxProtocol {
      * 不是解析服务常见的错误占位音频。 */
     fun validatePlayUrl(raw: String?): String {
         val url = raw?.trim().orEmpty()
-        if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
-        if (url.length > MAX_PLAY_URL_CHARS) {
+        url.takeIf { it.isEmpty() }?.let {
+            throw CustomSourceException("自定义源没有返回播放地址")
+        }
+        url.length.takeIf { it > MAX_PLAY_URL_CHARS }?.let {
             throw CustomSourceException("自定义源返回的播放地址过长，已拒绝")
         }
-        if (url.any { it.isWhitespace() || it.isISOControl() }) {
-            throw CustomSourceException("自定义源返回的播放地址不合法")
-        }
+        url.takeIf { it.any { ch -> ch.isWhitespace() || ch.isISOControl() } }
+            ?.let { throw CustomSourceException("自定义源返回的播放地址不合法") }
         val (authority, path) = playUrlParts(url)
             ?: throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
-        if ('@' in authority) {
+        authority.takeIf { '@' in it }?.let {
             throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
         }
         // 反斜杠在 authority/path 里会被部分解析器当斜杠读，形态歧义直接拒
-        if ('\\' in authority || '\\' in path) {
-            throw CustomSourceException("自定义源返回的播放地址不合法")
-        }
+        (authority to path).takeIf { '\\' in it.first || '\\' in it.second }
+            ?.let { throw CustomSourceException("自定义源返回的播放地址不合法") }
         val host = parseAuthorityHost(authority)
             ?: throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
-        if (host.isBlank()) {
+        host.takeIf { it.isBlank() }?.let {
             throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
         }
-        if (TextScan.containsErrorPlaceholderMp3(url)) {
+        url.takeIf { TextScan.containsErrorPlaceholderMp3(it) }?.let {
             throw CustomSourceException("自定义源返回的是错误占位音频")
         }
         return url
@@ -264,10 +264,12 @@ object LxProtocol {
      * 与网关通道同一口径——按脚本自己最后一次请求的基准解析成绝对地址再过 [validatePlayUrl]。 */
     fun resolveReturnedUrl(raw: String?, baseUrl: String?): String {
         val url = raw?.trim().orEmpty()
-        if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
-        if (url.any { it.isWhitespace() || it.isISOControl() } || '\\' in url) {
-            throw CustomSourceException("自定义源返回的播放地址不合法")
+        url.takeIf { it.isEmpty() }?.let {
+            throw CustomSourceException("自定义源没有返回播放地址")
         }
+        url.takeIf {
+            it.any { ch -> ch.isWhitespace() || ch.isISOControl() } || '\\' in it
+        }?.let { throw CustomSourceException("自定义源返回的播放地址不合法") }
         val absolute = when {
             url.startsWith("http://", ignoreCase = true) ||
                 url.startsWith("https://", ignoreCase = true) -> url
@@ -338,23 +340,26 @@ object LxProtocol {
     private const val MAX_EXPIRES_IN_SECONDS = 30.0 * 24 * 3600
 
     /** authority → host；端口存在时必须合法，IPv6 必须带方括号且闭合 */
-    private fun parseAuthorityHost(authority: String): String? {
-        if (authority.startsWith("[")) {
-            val close = authority.indexOf(']')
-            if (close <= 1) return null
-            val rest = authority.substring(close + 1)
-            if (rest.isNotEmpty() && !isValidPortSuffix(rest)) return null
-            return authority.substring(1, close)
+    private fun parseAuthorityHost(authority: String): String? =
+        authority.takeIf { it.startsWith("[") }?.let {
+            val close = it.indexOf(']')
+            close.takeIf { index -> index <= 1 }?.let { return null }
+            val rest = it.substring(close + 1)
+            rest.takeIf { suffix ->
+                suffix.isNotEmpty() && !isValidPortSuffix(suffix)
+            }?.let { return null }
+            it.substring(1, close)
+        } ?: run {
+            val colon = authority.lastIndexOf(':')
+            colon.takeIf { it >= 0 }?.let { index ->
+                authority.substring(index).takeUnless { isValidPortSuffix(it) }
+                    ?.let { return null }
+                authority.substring(0, index)
+            } ?: authority
         }
-        val colon = authority.lastIndexOf(':')
-        if (colon < 0) return authority
-        if (!isValidPortSuffix(authority.substring(colon))) return null
-        return authority.substring(0, colon)
-    }
 
-    private fun isValidPortSuffix(suffix: String): Boolean {
-        if (!suffix.startsWith(":") || suffix.length == 1) return false
-        val port = suffix.substring(1).toIntOrNull() ?: return false
-        return port in 1..65535
-    }
+    private fun isValidPortSuffix(suffix: String): Boolean =
+        suffix.takeIf { it.startsWith(":") && it.length > 1 }
+            ?.substring(1)?.toIntOrNull()
+            ?.let { it in 1..65535 } ?: false
 }

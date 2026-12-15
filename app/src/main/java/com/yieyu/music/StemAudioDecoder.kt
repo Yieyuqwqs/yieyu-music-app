@@ -51,7 +51,7 @@ object StemAudioDecoder {
                 sourceChannels <= 0 -> "源文件声道数异常（$sourceChannels 声道），分离不了"
                 else -> null
             }
-            if (specProblem != null) throw IllegalStateException(specProblem)
+            specProblem?.let { throw IllegalStateException(it) }
             val durationUs = runCatching {
                 format.getLong(MediaFormat.KEY_DURATION)
             }.getOrDefault(0L)
@@ -78,7 +78,7 @@ object StemAudioDecoder {
         } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            (e as? kotlinx.coroutines.CancellationException)?.let { throw it }
             throw IllegalStateException(
                 "读取本机文件失败：${e.message ?: e.javaClass.simpleName}" +
                     "（文件可能已被移动或授权失效）",
@@ -90,14 +90,13 @@ object StemAudioDecoder {
         }
     }
 
-    private fun audioTrack(extractor: MediaExtractor): Pair<Int, MediaFormat> {
-        for (index in 0 until extractor.trackCount) {
-            val format = extractor.getTrackFormat(index)
-            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-            if (mime.startsWith("audio/")) return index to format
-        }
-        throw IllegalStateException("这个文件里没有音频轨，分离不了")
-    }
+    private fun audioTrack(extractor: MediaExtractor): Pair<Int, MediaFormat> =
+        (0 until extractor.trackCount).asSequence()
+            .map { it to extractor.getTrackFormat(it) }
+            .firstOrNull { (_, format) ->
+                format.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+            }
+            ?: throw IllegalStateException("这个文件里没有音频轨，分离不了")
 
     private suspend fun pump(
         extractor: MediaExtractor,
@@ -122,22 +121,22 @@ object StemAudioDecoder {
         var iterations = 0L
         val info = MediaCodec.BufferInfo()
         while (!outputDone) {
-            if (++iterations > MAX_ITERATIONS) {
+            (++iterations > MAX_ITERATIONS).takeIf { it }?.let { _ ->
                 throw IllegalStateException("解码长时间无进展，已中止（文件可能已损坏）")
             }
-            if (iterations % 64L == 0L) coroutineContext.ensureActive()
-            if (!inputDone) {
+            (iterations % 64L == 0L).takeIf { it }?.let { _ -> coroutineContext.ensureActive() }
+            inputDone.takeUnless { it }?.let { _ ->
                 val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
-                if (inputIndex >= 0) {
+                (inputIndex >= 0).takeIf { it }?.let { _ ->
                     val buffer = codec.getInputBuffer(inputIndex)
                     val size = buffer?.let { extractor.readSampleData(it, 0) } ?: -1
-                    if (size < 0) {
+                    (size < 0).takeIf { it }?.let { _ ->
                         codec.queueInputBuffer(
                             inputIndex, 0, 0, 0L,
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                         )
                         inputDone = true
-                    } else {
+                    } ?: run {
                         codec.queueInputBuffer(
                             inputIndex, 0, size,
                             extractor.sampleTime.coerceAtLeast(0L), 0,
@@ -149,55 +148,52 @@ object StemAudioDecoder {
             when (val outputIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)) {
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
                 MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (inputDone && ++stallRounds > 500) {
+                    (inputDone && ++stallRounds > 500).takeIf { it }?.let { _ ->
                         throw IllegalStateException(
                             "解码长时间无输出，已中止（文件可能已损坏）",
                         )
                     }
                 }
-                else -> if (outputIndex >= 0) {
+                else -> (outputIndex >= 0).takeIf { it }?.let { _ ->
                     stallRounds = 0
-                    val buffer = codec.getOutputBuffer(outputIndex)
-                    if (buffer != null && info.size > 0) {
+                    codec.getOutputBuffer(outputIndex)
+                        ?.takeIf { info.size > 0 }?.let { buffer ->
                         val encoding = runCatching {
                             codec.outputFormat
                                 .getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
                         val chunkFrames = framesIn(info.size, encoding, sourceChannels)
-                        if (frames + chunkFrames > frameCap) {
+                        (frames + chunkFrames > frameCap).takeIf { it }?.let { _ ->
                             throw IllegalStateException(
                                 StemSeparation.durationProblem(
                                     StemSeparation.MAX_DURATION_MS + 1,
                                 ) ?: "这首歌太长，暂分离不了",
                             )
                         }
-                        if (frames + chunkFrames > capacityFrames) {
-                            capacityFrames = minOf(
-                                frameCap,
-                                maxOf(capacityFrames * 2, frames + chunkFrames),
-                            )
-                            pcm = pcm.copyOf((capacityFrames * outChannels).toInt())
-                        }
+                        (frames + chunkFrames).takeIf { it > capacityFrames }
+                            ?.let { needed ->
+                                capacityFrames = minOf(
+                                    frameCap,
+                                    maxOf(capacityFrames * 2, needed),
+                                )
+                                pcm = pcm.copyOf((capacityFrames * outChannels).toInt())
+                            }
                         append(
                             buffer, info, encoding, sourceChannels,
                             outChannels, pcm, frames,
                         )
                         frames += chunkFrames
-                        if (estimatedFrames > 0L) {
-                            onProgress(
-                                (frames.toFloat() / estimatedFrames)
-                                    .coerceIn(0f, 1f),
-                            )
+                        estimatedFrames.takeIf { it > 0L }?.let {
+                            onProgress((frames.toFloat() / it).coerceIn(0f, 1f))
                         }
                     }
                     codec.releaseOutputBuffer(outputIndex, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        outputDone = true
-                    }
+                    outputDone = info.flags and
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 }
             }
         }
-        if (frames == 0L) {
+        (frames == 0L).takeIf { it }?.let { _ ->
             throw IllegalStateException("没有解出任何音频，文件可能已损坏或格式不受支持")
         }
         onProgress(1f)

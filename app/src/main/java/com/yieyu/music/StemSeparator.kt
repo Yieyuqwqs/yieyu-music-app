@@ -59,10 +59,10 @@ object StemSeparator {
         protectedDirNames: Set<String> = emptySet(),
         onProgress: (StemPhase, Float) -> Unit = { _, _ -> },
     ): Outcome {
-        if (!StemSeparation.eligible(kind)) {
+        StemSeparation.eligible(kind).takeUnless { it }?.let { _ ->
             return Outcome.Failure("在线歌曲先下载到本机，再回来分离")
         }
-        if (!StemModelStore.isModelReady(context, tier)) {
+        StemModelStore.isModelReady(context, tier).takeUnless { it }?.let { _ ->
             return Outcome.Failure("分轨模型未下载完整，先在上方下载模型")
         }
         StemSeparation.durationProblem(song.durationMs)?.let {
@@ -168,7 +168,7 @@ object StemSeparator {
                     onProgress((index + fraction) / tracks.size)
                 }
                 val target = StemModelStore.stemFile(dir, track)
-                if (!tmp.renameTo(target)) {
+                tmp.renameTo(target).takeUnless { it }?.let { _ ->
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
                 }
@@ -215,13 +215,13 @@ object StemSeparator {
         }.getOrNull() ?: return null
         opened.use { input ->
             val buffer = ByteArray(64 * 1024)
-            while (true) {
+            generateSequence {
                 coroutineContext.ensureActive()
-                val read = input.read(buffer)
-                if (read < 0) break
+                input.read(buffer)
+            }.takeWhile { it >= 0 }.forEach { read ->
                 digest.update(buffer, 0, read)
                 done += read
-                if (total > 0L) {
+                (total > 0L).takeIf { it }?.let { _ ->
                     onProgress((done.toFloat() / total).coerceIn(0f, 1f))
                 }
             }
@@ -240,18 +240,13 @@ object StemSeparator {
                     arrayOf(android.provider.OpenableColumns.SIZE),
                     null, null, null,
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val index = cursor.getColumnIndex(
+                    cursor.moveToFirst().takeIf { it }?.let { _ ->
+                        cursor.getColumnIndex(
                             android.provider.OpenableColumns.SIZE,
-                        )
-                        if (index >= 0 && !cursor.isNull(index)) {
-                            cursor.getLong(index)
-                        } else {
-                            -1L
-                        }
-                    } else {
-                        -1L
-                    }
+                        ).takeIf { index ->
+                            index >= 0 && !cursor.isNull(index)
+                        }?.let { index -> cursor.getLong(index) } ?: -1L
+                    } ?: -1L
                 } ?: -1L
             }.getOrDefault(-1L)
         }

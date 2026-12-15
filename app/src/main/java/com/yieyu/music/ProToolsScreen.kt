@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.util.TunerLogic
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.player.DjDeck
 import com.yieyu.core.player.DjDeckState
 import com.yieyu.core.ui.CoverImage
@@ -217,9 +218,10 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
     ) {
         item {
             SectionCard {
-                if (song == null) {
+                (song == null).takeIf { it }?.let {
                     Text("先播一首歌，这里会画它整首的情绪走势。")
-                } else {
+                }
+                song?.let { song ->
                     Text(
                         song.title,
                         style = MaterialTheme.typography.titleMedium,
@@ -238,7 +240,7 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
         }
         val inputs = emotion.inputs
         val curve = emotion.curve
-        if (song != null && inputs != null) {
+        inputs?.takeIf { song != null }?.let { inputs ->
             item {
                 SectionCard {
                     when {
@@ -247,22 +249,19 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
                         )
                         emotion.lyricLoading -> Text("歌词拉取中…")
                         inputs.lyricCoverage <= 0f -> Text(
-                            if (emotion.lyricFailed) {
-                                "这首歌歌词没拉到，情绪曲线需要歌词关键词，暂时画不了。"
-                            } else {
-                                "这首歌没有歌词，情绪曲线需要歌词关键词，暂时画不了。"
-                            },
+                            listOf(
+                                "这首歌没有歌词，情绪曲线需要歌词关键词，暂时画不了。",
+                                "这首歌歌词没拉到，情绪曲线需要歌词关键词，暂时画不了。",
+                            )[emotion.lyricFailed.asBit()],
                         )
                         curve != null -> {
                             EmotionCurveCanvas(
                                 intensity = curve.intensity,
                                 mood = curve.mood,
                                 climaxPeaks = curve.climaxes.map { it.peakSegment },
-                                progress = if (emotion.durationMs > 0) {
-                                    position.toFloat() / emotion.durationMs
-                                } else {
-                                    0f
-                                },
+                                progress = emotion.durationMs
+                                    .takeIf { it > 0 }
+                                    ?.let { position.toFloat() / it } ?: 0f,
                                 onTapFraction = { fraction ->
                                     viewModel.seekTo(
                                         (fraction * emotion.durationMs).toLong(),
@@ -279,11 +278,9 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
                             Text(
                                 "歌词覆盖 ${(inputs.lyricCoverage * 100).roundToInt()}% · " +
                                     "音频能量覆盖 ${(curve.energyCoverage * 100).roundToInt()}%" +
-                                    if (curve.energyCoverage < 1f) {
-                                        "（没播到的段只按歌词估，播一遍更准）"
-                                    } else {
-                                        ""
-                                    },
+                                    "（没播到的段只按歌词估，播一遍更准）"
+                                        .takeIf { curve.energyCoverage < 1f }
+                                        .orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -291,7 +288,7 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
                     }
                 }
             }
-            if (curve != null && curve.climaxes.isNotEmpty()) {
+            curve?.takeIf { it.climaxes.isNotEmpty() }?.let { curve ->
                 item {
                     Text(
                         "高潮段落",
@@ -332,7 +329,9 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
                         }
                     }
                 }
-            } else if (curve != null && inputs.lyricCoverage > 0f) {
+            }
+            (curve != null && curve.climaxes.isEmpty() &&
+                inputs.lyricCoverage > 0f).takeIf { it }?.let {
                 item {
                     SectionCard {
                         Text(
@@ -365,7 +364,7 @@ private fun EmotionCurveCanvas(
             .height(180.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    if (size.width > 0) {
+                    (size.width > 0).takeIf { it }?.let {
                         onTapFraction((offset.x / size.width).coerceIn(0f, 1f))
                     }
                 }
@@ -384,7 +383,9 @@ private fun EmotionCurveCanvas(
         // 效价色带：每段一条竖线，暖明亮冷低沉，高度随强度
         for (i in intensity.indices) {
             val x = width * i / (intensity.size - 1)
-            val color = if (mood.getOrElse(i) { 0f } >= 0f) warm else cold
+            val color = listOf(cold, warm)[
+                (mood.getOrElse(i) { 0f } >= 0f).asBit()
+            ]
             val alpha = 0.10f + 0.25f * abs(mood.getOrElse(i) { 0f })
             drawLine(
                 color.copy(alpha = alpha),
@@ -393,19 +394,20 @@ private fun EmotionCurveCanvas(
                 strokeWidth = width / intensity.size * 0.9f,
             )
         }
-        // 强度曲线
+        // 强度曲线：首点落笔，其余连线
         val path = Path()
-        for (i in intensity.indices) {
+        intensity.indices.forEach { i ->
             val p = point(i, intensity[i])
-            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            listOf(
+                { path.lineTo(p.x, p.y) },
+                { path.moveTo(p.x, p.y) },
+            )[(i == 0).asBit()]()
         }
         drawPath(path, primary, style = Stroke(width = 3f))
-        // 高潮峰值点
-        for (peak in climaxPeaks) {
-            if (peak in intensity.indices) {
-                drawCircle(warm, radius = 7f, center = point(peak, intensity[peak]))
-                drawCircle(Color.White, radius = 3f, center = point(peak, intensity[peak]))
-            }
+        // 高潮峰值点：只画落在曲线范围内的峰
+        climaxPeaks.filter { it in intensity.indices }.forEach { peak ->
+            drawCircle(warm, radius = 7f, center = point(peak, intensity[peak]))
+            drawCircle(Color.White, radius = 3f, center = point(peak, intensity[peak]))
         }
         // 当前进度
         val progressX = width * progress.coerceIn(0f, 1f)
@@ -509,14 +511,15 @@ private fun DjPage(viewModel: ProToolsViewModel, onMessage: (String) -> Unit) {
     val picking = pickingDeck?.let { name ->
         DjDeck.entries.firstOrNull { it.name == name }
     }
-    if (picking != null) {
+    picking?.let { picking ->
         AlertDialog(
             onDismissRequest = { pickingDeck = null },
             title = { Text("给 Deck ${picking.name} 选歌") },
             text = {
-                if (pool.isEmpty()) {
+                pool.isEmpty().takeIf { it }?.let {
                     Text("资料库还是空的，先收藏或下载几首歌再来打碟。")
-                } else {
+                }
+                pool.isNotEmpty().takeIf { it }?.let {
                     LazyColumn(Modifier.height(360.dp)) {
                         items(pool, key = { it.identityKey() }) { song ->
                             Row(
@@ -585,7 +588,7 @@ private fun DjDeckCard(
                 when {
                     state.song == null -> "未选歌"
                     bpm != null -> "${"%.1f".format(bpm)} BPM" +
-                        if (state.bpmFromCache) "（缓存）" else "（实测）"
+                        listOf("（实测）", "（缓存）")[state.bpmFromCache.asBit()]
                     state.isBuffering -> "加载中…"
                     else -> "BPM 分析中…"
                 },
@@ -595,13 +598,14 @@ private fun DjDeckCard(
         }
         Spacer(Modifier.height(8.dp))
         val song = state.song
-        if (song == null) {
+        (song == null).takeIf { it }?.let {
             Button(onClick = onPick, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.MusicNote, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("选歌上碟")
             }
-        } else {
+        }
+        song?.let { song ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CoverImage(
                     model = song.coverUrl,
@@ -621,8 +625,12 @@ private fun DjDeckCard(
                 }
                 IconButton(onClick = onToggle) {
                     Icon(
-                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (state.isPlaying) "暂停" else "播放",
+                        listOf(Icons.Filled.PlayArrow, Icons.Filled.Pause)[
+                            state.isPlaying.asBit()
+                        ],
+                        contentDescription = listOf("播放", "暂停")[
+                            state.isPlaying.asBit()
+                        ],
                     )
                 }
                 TextButton(onClick = onPick) { Text("换歌") }
@@ -642,15 +650,11 @@ private fun DjDeckCard(
                 )
             }
             Slider(
-                value = if (state.durationMs > 0) {
-                    state.positionMs.toFloat() / state.durationMs
-                } else {
-                    0f
-                },
+                value = state.durationMs.takeIf { it > 0 }
+                    ?.let { state.positionMs.toFloat() / it } ?: 0f,
                 onValueChange = { fraction ->
-                    if (state.durationMs > 0) {
-                        onSeek((fraction * state.durationMs).toLong())
-                    }
+                    state.durationMs.takeIf { it > 0 }
+                        ?.let { onSeek((fraction * it).toLong()) }
                 },
                 valueRange = 0f..1f,
             )
@@ -706,7 +710,7 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) viewModel.startTuner()
+        granted.takeIf { it }?.let { viewModel.startTuner() }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -747,23 +751,30 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                     )
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            if (tuner.hz > 0f) {
-                                "${"%.1f".format(tuner.hz)} Hz"
-                            } else if (tuner.running) {
-                                "拨一下弦…"
-                            } else {
-                                "未开始"
-                            },
+                            // 频率文案表：0 未开始 / 1 已开始没测到 / 2 测到频率
+                            listOf(
+                                "未开始",
+                                "拨一下弦…",
+                                "${"%.1f".format(tuner.hz)} Hz",
+                            )[
+                                (tuner.hz > 0f).asBit() * 2 +
+                                    (tuner.hz <= 0f && tuner.running).asBit()
+                            ],
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            reading?.let {
-                                "${"%+.0f".format(it.cents)} 音分" +
-                                    if (it.inTune) " · 已调准" else if (it.cents > 0) {
-                                        " · 偏高，松一点"
-                                    } else {
-                                        " · 偏低，紧一点"
-                                    }
+                            reading?.let { shown ->
+                                "${"%+.0f".format(shown.cents)} 音分" +
+                                    // 音分提示表：0 偏低 / 1 偏高 / 2 已调准
+                                    listOf(
+                                        " · 偏低，紧一点",
+                                        " · 偏高，松一点",
+                                        " · 已调准",
+                                    )[
+                                        shown.inTune.asBit() * 2 +
+                                            (!shown.inTune &&
+                                                shown.cents > 0).asBit()
+                                    ]
                             } ?: "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -780,20 +791,18 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                         Surface(
                             onClick = { viewModel.setInstrument(index) },
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                            color = listOf(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.primary,
+                            )[selected.asBit()],
                         ) {
                             Text(
                                 instrument.label,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = listOf(
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    MaterialTheme.colorScheme.onPrimary,
+                                )[selected.asBit()],
                                 modifier = Modifier.padding(
                                     horizontal = 12.dp, vertical = 7.dp,
                                 ),
@@ -815,22 +824,20 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                                     .size(40.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (active) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
+                                        listOf(
+                                            MaterialTheme.colorScheme.surfaceVariant,
+                                            MaterialTheme.colorScheme.primary,
+                                        )[active.asBit()],
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     TunerLogic.noteName(string.midi),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (active) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    color = listOf(
+                                        MaterialTheme.colorScheme.onSurfaceVariant,
+                                        MaterialTheme.colorScheme.onPrimary,
+                                    )[active.asBit()],
                                 )
                             }
                             Text(
@@ -862,17 +869,24 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                 Spacer(Modifier.height(6.dp))
                 Button(
                     onClick = {
-                        if (tuner.running) {
-                            viewModel.stopTuner()
-                        } else if (viewModel.hasMicPermission()) {
-                            viewModel.startTuner()
-                        } else {
-                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        // 调音动作表：0 申请权限 / 1 已授权开始 / 2 运行中停止
+                        listOf(
+                            { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            { viewModel.startTuner() },
+                            { viewModel.stopTuner() },
+                        )[
+                            tuner.running.asBit() * 2 +
+                                (!tuner.running &&
+                                    viewModel.hasMicPermission()).asBit()
+                        ]()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (tuner.running) "停止调音" else "开始调音（用麦克风）")
+                    Text(
+                        listOf("开始调音（用麦克风）", "停止调音")[
+                            tuner.running.asBit()
+                        ],
+                    )
                 }
                 Text(
                     "YIN 音高检测（C++ 内核），30–2000Hz，贝斯低音也测得到。" +
@@ -917,18 +931,20 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                                 metronome.beatInBar == beat
                             Box(
                                 Modifier
-                                    .size(if (beat == 0) 18.dp else 14.dp)
+                                    .size(
+                                        listOf(14.dp, 18.dp)[(beat == 0).asBit()],
+                                    )
                                     .clip(CircleShape)
                                     .background(
-                                        if (active) {
-                                            if (beat == 0) {
-                                                Color(0xFFFF9E57)
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            }
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
+                                        // 拍点颜色表：0 未激活 / 1 普通拍 / 2 重音拍
+                                        listOf(
+                                            MaterialTheme.colorScheme.surfaceVariant,
+                                            MaterialTheme.colorScheme.primary,
+                                            Color(0xFFFF9E57),
+                                        )[
+                                            active.asBit() +
+                                                (active && beat == 0).asBit()
+                                        ],
                                     ),
                             )
                         }
@@ -979,20 +995,18 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                                 viewModel.setMetronomeBeats(signature.beatsPerBar)
                             },
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                            color = listOf(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.primary,
+                            )[selected.asBit()],
                         ) {
                             Text(
                                 signature.label,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = listOf(
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    MaterialTheme.colorScheme.onPrimary,
+                                )[selected.asBit()],
                                 modifier = Modifier.padding(
                                     horizontal = 12.dp, vertical = 7.dp,
                                 ),
@@ -1020,15 +1034,14 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                 }
                 Button(
                     onClick = {
-                        if (metronome.running) {
-                            viewModel.stopMetronome()
-                        } else {
-                            viewModel.startMetronome()
-                        }
+                        listOf(
+                            { viewModel.startMetronome() },
+                            { viewModel.stopMetronome() },
+                        )[metronome.running.asBit()]()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (metronome.running) "停止" else "开始打拍子")
+                    Text(listOf("开始打拍子", "停止")[metronome.running.asBit()])
                 }
                 Text(
                     "样本级排程合成（C++ 内核），重音拍更高更响，改 BPM 不跳拍。",
@@ -1054,17 +1067,23 @@ private fun CentsGauge(cents: Float?, inTune: Boolean) {
         for (mark in listOf(-50f, -25f, 0f, 25f, 50f)) {
             val x = centerX + mark / 50f * (size.width / 2f - 8f)
             val tall = mark == 0f
+            // 刻度表：下标 = 中心长刻度 asBit
+            val halfHeight = listOf(8f, 14f)[tall.asBit()]
             drawLine(
-                if (tall) green else grid,
-                Offset(x, midY - if (tall) 14f else 8f),
-                Offset(x, midY + if (tall) 14f else 8f),
-                if (tall) 3f else 2f,
+                listOf(grid, green)[tall.asBit()],
+                Offset(x, midY - halfHeight),
+                Offset(x, midY + halfHeight),
+                listOf(2f, 3f)[tall.asBit()],
             )
         }
-        if (cents != null) {
+        cents?.let { cents ->
             val x = centerX + (cents / 50f).coerceIn(-1f, 1f) *
                 (size.width / 2f - 8f)
-            drawCircle(if (inTune) green else primary, radius = 9f, center = Offset(x, midY))
+            drawCircle(
+                listOf(primary, green)[inTune.asBit()],
+                radius = 9f,
+                center = Offset(x, midY),
+            )
             drawCircle(Color.White, radius = 4f, center = Offset(x, midY))
         }
     }
@@ -1089,11 +1108,10 @@ private fun AnalyzerPage(viewModel: ProToolsViewModel) {
         item {
             SectionCard {
                 Text(
-                    if (playback.isPlaying) {
-                        "正在分析：${playback.currentSong?.title ?: ""}"
-                    } else {
-                        "没在播放——播一首歌，这里实时显示频谱与相位。"
-                    },
+                    listOf(
+                        "没在播放——播一首歌，这里实时显示频谱与相位。",
+                        "正在分析：${playback.currentSong?.title ?: ""}",
+                    )[playback.isPlaying.asBit()],
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1109,13 +1127,14 @@ private fun AnalyzerPage(viewModel: ProToolsViewModel) {
         item {
             SectionCard {
                 val snap = snapshot
-                if (snap == null) {
+                (snap == null).takeIf { it }?.let {
                     Text(
                         "相位数据等待中…（播放后约一帧就有）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
+                }
+                snap?.let { snap ->
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1123,11 +1142,9 @@ private fun AnalyzerPage(viewModel: ProToolsViewModel) {
                         Column {
                             AnalyzerMetric(
                                 "相关系数",
-                                if (snap.valid) {
-                                    "%+.2f".format(snap.correlation)
-                                } else {
-                                    "—"
-                                },
+                                listOf("—", "%+.2f".format(snap.correlation))[
+                                    snap.valid.asBit()
+                                ],
                             )
                             Text(
                                 when {
@@ -1144,33 +1161,30 @@ private fun AnalyzerPage(viewModel: ProToolsViewModel) {
                             Spacer(Modifier.height(10.dp))
                             AnalyzerMetric(
                                 "声像平衡",
-                                if (snap.valid) {
+                                listOf(
+                                    "—",
                                     when {
                                         abs(snap.balance) < 0.05f -> "居中"
                                         snap.balance < 0 -> "偏左 ${(-snap.balance * 100).roundToInt()}%"
                                         else -> "偏右 ${(snap.balance * 100).roundToInt()}%"
-                                    }
-                                } else {
-                                    "—"
-                                },
+                                    },
+                                )[snap.valid.asBit()],
                             )
                             Spacer(Modifier.height(10.dp))
                             AnalyzerMetric(
                                 "中/侧比",
-                                if (snap.valid) {
-                                    "${"%+.1f".format(snap.midSideDb)} dB"
-                                } else {
-                                    "—"
-                                },
+                                listOf(
+                                    "—",
+                                    "${"%+.1f".format(snap.midSideDb)} dB",
+                                )[snap.valid.asBit()],
                             )
                             Spacer(Modifier.height(10.dp))
                             AnalyzerMetric(
                                 "波峰因数",
-                                if (snap.valid) {
-                                    "${"%.1f".format(snap.crestDb)} dB"
-                                } else {
-                                    "—"
-                                },
+                                listOf(
+                                    "—",
+                                    "${"%.1f".format(snap.crestDb)} dB",
+                                )[snap.valid.asBit()],
                             )
                         }
                         Goniometer(
@@ -1303,7 +1317,8 @@ private fun LevelMeter(label: String, rmsDb: Float, peakDb: Float) {
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            if (rmsDb <= -119f) "—" else "${"%.0f".format(rmsDb)} dB",
+            rmsDb.takeIf { it > -119f }
+                ?.let { "${"%.0f".format(it)} dB" } ?: "—",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

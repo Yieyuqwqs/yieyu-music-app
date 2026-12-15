@@ -50,7 +50,7 @@ object EmotionCurve {
             val start = index * segmentMs
             val end = listOf((index + 1) * segmentMs, duration)[(index == count - 1).asBit()]
             val inSegment = sorted.filter { it.timeMs in start until end }
-            if (inSegment.isNotEmpty()) lyricSegments++
+            lyricSegments += inSegment.isNotEmpty().asBit()
             val score = scoreLines(inSegment, (end - start) / 1000f)
             SegmentInput(
                 startMs = start,
@@ -68,26 +68,23 @@ object EmotionCurve {
     }
 
     private fun energyOf(peaks: FloatArray, segment: Int, segmentCount: Int): Float {
-        if (peaks.isEmpty()) return -1f
+        peaks.takeIf { it.isNotEmpty() } ?: return -1f
         val from = segment * peaks.size / segmentCount
-        val to = ((segment + 1) * peaks.size / segmentCount).coerceAtLeast(from + 1)
-        var sum = 0f
-        var known = 0
-        for (i in from until minOf(to, peaks.size)) {
-            if (peaks[i] >= 0f) {
-                sum += peaks[i].coerceIn(0f, 1f)
-                known++
-            }
-        }
-        if (known == 0) return -1f
+        val to = ((segment + 1) * peaks.size / segmentCount)
+            .coerceAtLeast(from + 1)
+        val known = (from until minOf(to, peaks.size))
+            .map { peaks[it] }.filter { it >= 0f }
+            .takeIf { it.isNotEmpty() } ?: return -1f
+        val sum = known.fold(0f) { acc, peak -> acc + peak.coerceIn(0f, 1f) }
         // 峰值桶均值偏高，压到能量量级（与 SongAudioFeatures.energy 同口径约）
-        return (sum / known * 0.85f).coerceIn(0f, 1f)
+        return (sum / known.size * 0.85f).coerceIn(0f, 1f)
     }
 
     internal data class LineScore(val valence: Float, val arousal: Float, val hits: Int)
 
     private fun scoreLines(lines: List<LyricLine>, seconds: Float): LineScore {
-        if (lines.isEmpty()) return LineScore(0f, BASE_AROUSAL * 0.7f, 0)
+        lines.takeIf { it.isNotEmpty() }
+            ?: return LineScore(0f, BASE_AROUSAL * 0.7f, 0)
         var valenceSum = 0f
         var arousalSum = 0f
         var hits = 0

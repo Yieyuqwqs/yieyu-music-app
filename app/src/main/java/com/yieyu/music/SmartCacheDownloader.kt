@@ -39,7 +39,7 @@ internal object SmartCacheDownloader {
             // .part 已超上限/超已知总长：续下去永远拼不对，截断重来
             val stale = existing > maxBytes ||
                 (meta.totalBytes != null && existing > meta.totalBytes)
-            if (stale) {
+            stale.takeIf { it }?.let { _ ->
                 target.writeBytes(ByteArray(0))
                 clearMeta(target)
                 existing = 0L
@@ -49,7 +49,7 @@ internal object SmartCacheDownloader {
                 downloadOnce(url, headers, target, maxBytes, existing, meta)
             } catch (e: RestartFromScratch) {
                 // 416 对不上：.part 与服务器内容已不是一份，截断重来一次
-                if (restarted) throw IllegalStateException(e.message)
+                restarted.takeIf { it }?.let { _ -> throw IllegalStateException(e.message) }
                 restarted = true
                 target.writeBytes(ByteArray(0))
                 continue
@@ -91,7 +91,7 @@ internal object SmartCacheDownloader {
                     code in 300..399 -> {
                         val location = connection.getHeaderField("Location")
                             ?: throw IllegalStateException("重定向没有目标地址")
-                        if (++redirects > MAX_REDIRECTS) {
+                        (++redirects > MAX_REDIRECTS).takeIf { it }?.let { _ ->
                             throw IllegalStateException("重定向次数过多")
                         }
                         currentUrl = URL(URL(currentUrl), location).toString()
@@ -158,7 +158,7 @@ internal object SmartCacheDownloader {
         }?.let {
             throw RestartFromScratch("服务器内容已变化，重新下载")
         }
-        if (fatal.isNotEmpty()) {
+        fatal.isNotEmpty().takeIf { it }?.let { _ ->
             throw IllegalStateException(
                 "服务器 Range 响应异常（${fatal.joinToString(",") { it.name }}），" +
                     "已保留断点下次再续",
@@ -167,7 +167,7 @@ internal object SmartCacheDownloader {
         val total = observation.range?.total
             ?: connection.contentLengthLong.takeIf { it > 0 }
                 ?.let { startAt + it }
-        if (total != null && total > maxBytes) {
+        total?.takeIf { it > maxBytes }?.let { _ ->
             throw IllegalStateException("文件超过智能缓存空间上限")
         }
         // 写体之前先记旁车：中途断了也知道这份 .part 是哪份内容
@@ -183,11 +183,11 @@ internal object SmartCacheDownloader {
         connection.inputStream.use { input ->
             FileOutputStream(target, append).use { output ->
                 val buffer = ByteArray(BUFFER_BYTES)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
+                generateSequence { input.read(buffer) }
+                    .takeWhile { it >= 0 }
+                    .forEach { count ->
                     downloaded += count
-                    if (startAt + downloaded > maxBytes) {
+                    (startAt + downloaded > maxBytes).takeIf { it }?.let { _ ->
                         throw IllegalStateException("文件超过智能缓存空间上限")
                     }
                     output.write(buffer, 0, count)

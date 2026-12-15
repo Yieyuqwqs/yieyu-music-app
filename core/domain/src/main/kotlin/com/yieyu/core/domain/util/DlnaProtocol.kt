@@ -29,15 +29,13 @@ object DlnaProtocol {
     /** 解析 SSDP 应答的头（大小写不敏感）；不是 HTTP 形态返回 null */
     fun parseSsdpResponse(raw: String): SsdpResponse? {
         val lines = raw.split("\r\n", "\n")
-        if (lines.isEmpty() || !lines[0].startsWith("HTTP/")) return null
-        val headers = mutableMapOf<String, String>()
-        lines.drop(1).forEach { line ->
-            val colon = line.indexOf(':')
-            if (colon > 0) {
-                headers[line.substring(0, colon).trim().lowercase()] =
+        lines.firstOrNull()?.takeIf { it.startsWith("HTTP/") } ?: return null
+        val headers = lines.drop(1).mapNotNull { line ->
+            line.indexOf(':').takeIf { it > 0 }?.let { colon ->
+                line.substring(0, colon).trim().lowercase() to
                     line.substring(colon + 1).trim()
             }
-        }
+        }.toMap()
         return SsdpResponse(
             location = headers["location"]?.takeIf { it.isNotBlank() },
             searchTarget = headers["st"],
@@ -88,32 +86,35 @@ object DlnaProtocol {
     /** 相对 URL 解析（纯字符串，不依赖 java.net.URL 的异常语义） */
     fun resolveUrl(base: String, ref: String): String {
         val cleanRef = ref.trim()
-        if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true)) {
-            return cleanRef
-        }
         val schemeEnd = base.indexOf("://")
-        if (schemeEnd < 0) return cleanRef
         val authorityEnd = base.indexOf('/', schemeEnd + 3)
         val origin = authorityEnd.takeIf { it >= 0 }
             ?.let { base.substring(0, it) } ?: base
-        if (cleanRef.startsWith("//")) {
-            return base.substring(0, schemeEnd) + ":" + cleanRef
-        }
-        if (cleanRef.startsWith("/")) return origin + cleanRef
-        // 相对路径：拼到 base 所在目录
         val path = authorityEnd.takeIf { it >= 0 }
             ?.let { base.substring(it) } ?: "/"
         val dir = path.substringBeforeLast('/', "") + "/"
-        return origin + dir + cleanRef
+        // 候选形态序列：绝对 / 无 scheme / 协议相对 / 根相对 / 目录相对
+        return listOf<() -> String?>(
+            {
+                cleanRef.takeIf {
+                    it.startsWith("http://", true) || it.startsWith("https://", true)
+                }
+            },
+            { cleanRef.takeIf { schemeEnd < 0 } },
+            {
+                (base.substring(0, schemeEnd) + ":" + cleanRef)
+                    .takeIf { cleanRef.startsWith("//") }
+            },
+            { (origin + cleanRef).takeIf { cleanRef.startsWith("/") } },
+            { origin + dir + cleanRef },
+        ).firstNotNullOf { it() }
     }
 
-    fun hostOf(url: String): String? {
-        val schemeEnd = url.indexOf("://")
-        if (schemeEnd < 0) return null
-        val rest = url.substring(schemeEnd + 3)
-        val host = rest.substringBefore('/').substringBefore(':')
-        return host.takeIf { it.isNotBlank() }
-    }
+    fun hostOf(url: String): String? =
+        url.indexOf("://").takeIf { it >= 0 }
+            ?.let { url.substring(it + 3) }
+            ?.substringBefore('/')?.substringBefore(':')
+            ?.takeIf { it.isNotBlank() }
 
     // ---- SOAP ----
 
@@ -183,11 +184,8 @@ object DlnaProtocol {
         coverUrl: String? = null,
     ): String {
         val mime = mimeForUrl(url)
-        val duration = if (durationMs > 0L) {
-            " duration=\"${formatDuration(durationMs)}\""
-        } else {
-            ""
-        }
+        val duration = durationMs.takeIf { it > 0L }
+            ?.let { " duration=\"${formatDuration(it)}\"" }.orEmpty()
         val albumTag = album?.takeIf { it.isNotBlank() }?.let {
             "<upnp:album>${escapeXml(it)}</upnp:album>"
         }.orEmpty()
@@ -211,15 +209,9 @@ object DlnaProtocol {
     /** 按扩展名猜 MIME；猜不出给 audio/mpeg（多数渲染器仍会试着播） */
     fun mimeForUrl(url: String): String {
         val path = url.substringBefore('?').substringBefore('#').lowercase()
-        return when {
-            path.endsWith(".flac") -> "audio/flac"
-            path.endsWith(".mp3") -> "audio/mpeg"
-            path.endsWith(".m4a") || path.endsWith(".aac") -> "audio/mp4"
-            path.endsWith(".ogg") || path.endsWith(".opus") -> "audio/ogg"
-            path.endsWith(".wav") -> "audio/wav"
-            path.endsWith(".wma") -> "audio/x-ms-wma"
-            else -> "audio/mpeg"
-        }
+        return MIME_BY_EXTENSION
+            .firstOrNull { (extensions, _) -> extensions.any { path.endsWith(it) } }
+            ?.second ?: "audio/mpeg"
     }
 
     fun formatDuration(durationMs: Long): String {
@@ -232,30 +224,32 @@ object DlnaProtocol {
 
     /** 从 SOAP Fault 里提取人能看懂的错误（UPnP errorCode + 描述，
      * 没有就 faultstring）。提取不到返回 null，调用方用 HTTP 状态兜底。 */
-    fun parseSoapFault(xml: String): String? {
-        if (!xml.contains("Fault", ignoreCase = true)) return null
-        val code = tagText(xml, "errorCode")
-        val description = tagText(xml, "errorDescription")
-        if (code != null || description != null) {
-            return listOfNotNull(
-                code?.let { "错误码 $it" },
-                description,
-            ).joinToString(" · ")
+    fun parseSoapFault(xml: String): String? =
+        xml.takeIf { it.contains("Fault", ignoreCase = true) }?.let {
+            listOfNotNull(
+                tagText(it, "errorCode")?.let { code -> "错误码 $code" },
+                tagText(it, "errorDescription"),
+            ).takeIf { parts -> parts.isNotEmpty() }
+                ?.joinToString(" · ")
+                ?: tagText(it, "faultstring")
         }
-        return tagText(xml, "faultstring")
-    }
+
+    private val xmlEscapes = mapOf(
+        '&' to "&amp;", '<' to "&lt;", '>' to "&gt;",
+        '"' to "&quot;", '\'' to "&apos;",
+    )
+
+    private val MIME_BY_EXTENSION: List<Pair<List<String>, String>> = listOf(
+        listOf(".flac") to "audio/flac",
+        listOf(".mp3") to "audio/mpeg",
+        listOf(".m4a", ".aac") to "audio/mp4",
+        listOf(".ogg", ".opus") to "audio/ogg",
+        listOf(".wav") to "audio/wav",
+        listOf(".wma") to "audio/x-ms-wma",
+    )
 
     fun escapeXml(raw: String): String = buildString(raw.length) {
-        raw.forEach { ch ->
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                else -> append(ch)
-            }
-        }
+        raw.forEach { ch -> append(xmlEscapes[ch] ?: ch.toString()) }
     }
 
     fun unescapeXml(raw: String): String = raw
@@ -302,11 +296,11 @@ object DlnaProtocol {
             .firstNotNullOfOrNull { tagContentAt(xml, it, tag) }
 
     private fun tagContentAt(xml: String, open: Int, tag: String): String? {
-        val nameStart = prefixedNameStart(xml, open + 1, tag) ?: return null
-        val afterName = nameStart + tag.length
-        if (!TextScan.isBoundary(xml, afterName)) return null
-        val tagEnd = xml.indexOf('>', afterName)
-        if (tagEnd < 0) return null
+        val nameStart = prefixedNameStart(xml, open + 1, tag)
+            ?.takeIf { TextScan.isBoundary(xml, it + tag.length) }
+            ?: return null
+        val tagEnd = xml.indexOf('>', nameStart + tag.length)
+            .takeIf { it >= 0 } ?: return null
         return TextScan.occurrences(xml, "</")
             .filter { it > tagEnd }
             .firstOrNull { close ->
@@ -403,16 +397,20 @@ object DlnaProtocol {
     /** UPnP 时间 `H:MM:SS`（可带小数秒）→ ms。`NOT_IMPLEMENTED`/空/格式不对返回 -1（未知），
      * 绝不编 0 冒充进度。 */
     fun parseUpnpTime(raw: String?): Long {
-        val text = raw?.trim().orEmpty()
-        if (text.isEmpty() || text.equals("NOT_IMPLEMENTED", ignoreCase = true)) {
-            return -1L
-        }
-        val parts = text.split(":")
-        if (parts.size != 3) return -1L
-        val hours = parts[0].toLongOrNull() ?: return -1L
-        val minutes = parts[1].toLongOrNull() ?: return -1L
-        val seconds = parts[2].substringBefore('.').toLongOrNull() ?: return -1L
-        if (hours < 0L || minutes !in 0L..59L || seconds !in 0L..59L) return -1L
-        return ((hours * 60L + minutes) * 60L + seconds) * 1_000L
+        val parts = raw?.trim().orEmpty()
+            .takeIf { it.isNotEmpty() && !it.equals("NOT_IMPLEMENTED", ignoreCase = true) }
+            ?.split(":")?.takeIf { it.size == 3 } ?: return -1L
+        val values = listOf(
+            parts[0].toLongOrNull(),
+            parts[1].toLongOrNull(),
+            parts[2].substringBefore('.').toLongOrNull(),
+        )
+        val (hours, minutes, seconds) = values
+            .takeIf { it.all { value -> value != null } }
+            ?.map { it!! } ?: return -1L
+        return listOf(hours, minutes, seconds)
+            .takeIf { hours >= 0L && minutes in 0L..59L && seconds in 0L..59L }
+            ?.let { ((hours * 60L + minutes) * 60L + seconds) * 1_000L }
+            ?: -1L
     }
 }

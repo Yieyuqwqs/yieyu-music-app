@@ -33,10 +33,14 @@ object PlaylistImportLinkParser {
 
     fun parse(raw: String): PlaylistImportLink {
         val text = raw.trim()
-        if (text.isEmpty()) return PlaylistImportLink.Invalid("先粘贴歌单链接或歌单 ID")
-
-        // 纯 id（整段就是数字）
-        if (TextScan.allMatch(text, 3, 20, TextScan::isDigit)) return PlaylistImportLink.BareId(text)
+        // 空输入 / 纯数字 id 先裁决，其余走链接解析
+        val immediate = listOfNotNull(
+            PlaylistImportLink.Invalid("先粘贴歌单链接或歌单 ID")
+                .takeIf { text.isEmpty() },
+            PlaylistImportLink.BareId(text)
+                .takeIf { TextScan.allMatch(text, 3, 20, TextScan::isDigit) },
+        ).firstOrNull()
+        immediate?.let { return it }
 
         // 分享文案里通常混着歌单名等文字，先把 URL 抠出来
         val url = TextScan.firstHttpUrl(text)?.trimEnd('.', ',', ')', ']', '}')
@@ -78,87 +82,97 @@ object PlaylistImportLinkParser {
         }
     }
 
+    // 拒绝表：标记组 -> 人话，顺序即优先级（单曲/专辑/歌手链接别拿 id 去查歌单）
+    private fun rejection(
+        lower: String,
+        rules: List<Pair<List<String>, String>>,
+    ): PlaylistImportLink.Invalid? = rules
+        .firstOrNull { (marks, _) -> marks.any { lower.contains(it) } }
+        ?.let { PlaylistImportLink.Invalid(it.second) }
+
+    private fun parsed(
+        platform: MusicPlatform,
+        id: String?,
+        missingReason: String,
+    ): PlaylistImportLink = id?.takeIf { it.isNotBlank() }
+        ?.let { PlaylistImportLink.Parsed(platform, it) }
+        ?: PlaylistImportLink.Invalid(missingReason)
+
     private fun parseNetease(url: String, lower: String): PlaylistImportLink {
-        // 单曲/专辑/歌手链接明确拒绝，别拿单曲 id 去查歌单查出个莫名其妙的东西
-        if (lower.contains("/song") || lower.contains("song?id")) {
-            return PlaylistImportLink.Invalid("这是网易云单曲链接，不是歌单链接")
-        }
-        if (lower.contains("/album")) {
-            return PlaylistImportLink.Invalid("这是网易云专辑链接，不是歌单链接")
-        }
-        if (lower.contains("/artist")) {
-            return PlaylistImportLink.Invalid("这是网易云歌手链接，不是歌单链接")
-        }
         // 形态：#/playlist?id=123、/playlist?id=123、/playlist/123、m/playlist?id=123
         val id = queryParam(url, "id")?.takeIf { it.all(Char::isDigit) }
             ?: TextScan.digitsAfter(lower, "/playlist/")
-        return if (id.isNullOrBlank()) {
-            PlaylistImportLink.Invalid("链接里没找到歌单 ID，确认这是歌单分享链接")
-        } else {
-            PlaylistImportLink.Parsed(MusicPlatform.NETEASE, id)
-        }
+        return rejection(
+            lower,
+            listOf(
+                listOf("/song", "song?id") to "这是网易云单曲链接，不是歌单链接",
+                listOf("/album") to "这是网易云专辑链接，不是歌单链接",
+                listOf("/artist") to "这是网易云歌手链接，不是歌单链接",
+            ),
+        ) ?: parsed(
+            MusicPlatform.NETEASE, id,
+            "链接里没找到歌单 ID，确认这是歌单分享链接",
+        )
     }
 
     private fun parseQq(url: String, lower: String): PlaylistImportLink {
-        if (lower.contains("/song/") || lower.contains("songmid=")) {
-            return PlaylistImportLink.Invalid("这是 QQ 单曲链接，不是歌单链接")
-        }
-        if (lower.contains("/album/") || lower.contains("albummid=")) {
-            return PlaylistImportLink.Invalid("这是 QQ 专辑链接，不是歌单链接")
-        }
+        val rejected = rejection(
+            lower,
+            listOf(
+                listOf("/song/", "songmid=") to "这是 QQ 单曲链接，不是歌单链接",
+                listOf("/album/", "albummid=") to "这是 QQ 专辑链接，不是歌单链接",
+            ),
+        )
         // 形态：y.qq.com/n/ryqq/playlist/123456 y.qq.com/n/yqq/
         // playlist/123456.html i.y.qq.com/n2/m/share/details/taoge.html?id=123456 c.y.qq.com/...?disstid=123456
         val id = TextScan.digitsAfter(lower, "/playlist/")
             ?: queryParam(url, QQ_DISSTID_PARAM)?.takeIf { it.all(Char::isDigit) }
             ?: queryParam(url, "id")?.takeIf { it.all(Char::isDigit) }
-        return if (id.isNullOrBlank()) {
-            PlaylistImportLink.Invalid("链接里没找到歌单 ID，确认这是歌单分享链接")
-        } else {
-            PlaylistImportLink.Parsed(MusicPlatform.QQ, id)
-        }
+        return rejected ?: parsed(
+            MusicPlatform.QQ, id,
+            "链接里没找到歌单 ID，确认这是歌单分享链接",
+        )
     }
 
     private fun parseKugou(lower: String): PlaylistImportLink {
-        if (lower.contains("/song/") || lower.contains("#hash=")) {
-            return PlaylistImportLink.Invalid("这是酷狗单曲链接，不是歌单链接")
-        }
         // 形态：www.kugou.com/yy/special/single/123.html、m.kugou.com/plist/list/123
         val id = TextScan.digitsAfter(lower, "/special/single/")
             ?: TextScan.digitsAfter(lower, "/plist/list/")
-        return if (id.isNullOrBlank()) {
-            PlaylistImportLink.Invalid("链接里没找到酷狗歌单 ID，确认这是歌单分享链接")
-        } else {
-            PlaylistImportLink.Parsed(MusicPlatform.KUGOU, id)
-        }
+        return rejection(
+            lower,
+            listOf(listOf("/song/", "#hash=") to "这是酷狗单曲链接，不是歌单链接"),
+        ) ?: parsed(
+            MusicPlatform.KUGOU, id,
+            "链接里没找到酷狗歌单 ID，确认这是歌单分享链接",
+        )
     }
 
     private fun parseKuwo(lower: String): PlaylistImportLink {
-        if (lower.contains("/play_detail/")) {
-            return PlaylistImportLink.Invalid("这是酷我单曲链接，不是歌单链接")
-        }
         // 形态：www.kuwo.cn/playlist_detail/123
         val id = TextScan.digitsAfter(lower, "/playlist_detail/")
-        return if (id.isNullOrBlank()) {
-            PlaylistImportLink.Invalid("链接里没找到酷我歌单 ID，确认这是歌单分享链接")
-        } else {
-            PlaylistImportLink.Parsed(MusicPlatform.KUWO, id)
-        }
+        return rejection(
+            lower,
+            listOf(listOf("/play_detail/") to "这是酷我单曲链接，不是歌单链接"),
+        ) ?: parsed(
+            MusicPlatform.KUWO, id,
+            "链接里没找到酷我歌单 ID，确认这是歌单分享链接",
+        )
     }
 
     private fun parseBilibili(url: String, lower: String): PlaylistImportLink {
-        if (lower.contains("/video/bv") || lower.contains("/video/av")) {
-            return PlaylistImportLink.Invalid(
-                "这是哔哩视频链接，不是收藏夹链接；单曲可以直接在搜索里找",
-            )
-        }
         // 形态：space.bilibili.com/{uid}/favlist?fid=123、www.bilibili.com/list/ml123
         val id = queryParam(url, "fid")?.takeIf { it.all(Char::isDigit) }
             ?: TextScan.digitsAfter(lower, "/list/ml")
-        return if (id.isNullOrBlank()) {
-            PlaylistImportLink.Invalid("链接里没找到哔哩收藏夹 ID（fid），确认这是收藏夹分享链接")
-        } else {
-            PlaylistImportLink.Parsed(MusicPlatform.BILIBILI, id)
-        }
+        return rejection(
+            lower,
+            listOf(
+                listOf("/video/bv", "/video/av") to
+                    "这是哔哩视频链接，不是收藏夹链接；单曲可以直接在搜索里找",
+            ),
+        ) ?: parsed(
+            MusicPlatform.BILIBILI, id,
+            "链接里没找到哔哩收藏夹 ID（fid），确认这是收藏夹分享链接",
+        )
     }
 
     /** host 本身或其子域名都算（数据层跟短链跳转时用同一判据） */
@@ -166,11 +180,11 @@ object PlaylistImportLinkParser {
         host != null && (host == domain || host.endsWith(".$domain"))
 
     internal fun hostOf(lowerUrl: String): String? {
-        val afterScheme = lowerUrl.substringAfter("://", "")
-        if (afterScheme.isEmpty()) return null
-        val host = afterScheme.substringBefore('/').substringBefore('?')
-            .substringBefore('#').substringBefore(':')
-        return host.takeIf { it.contains('.') }
+        return lowerUrl.substringAfter("://", "").takeIf { it.isNotEmpty() }
+            ?.let { afterScheme ->
+                afterScheme.substringBefore('/').substringBefore('?')
+                    .substringBefore('#').substringBefore(':')
+            }?.takeIf { it.contains('.') }
     }
 
     /** 从 query 与 hash 两段里找参数（网易云老分享链把参数放在 # 后面） */
@@ -179,17 +193,16 @@ object PlaylistImportLinkParser {
             url.substringAfter('?', ""),
             url.substringAfter('#', "").substringAfter('?', ""),
         )
-        for (segment in segments) {
-            if (segment.isEmpty()) continue
-            for (pair in segment.substringBefore('#').split('&')) {
-                val eq = pair.indexOf('=')
-                if (eq <= 0) continue
-                if (pair.substring(0, eq).equals(name, ignoreCase = true)) {
-                    return pair.substring(eq + 1).substringBefore('#').trim()
-                        .takeIf { it.isNotEmpty() }
+        return segments.asSequence()
+            .flatMap { it.substringBefore('#').split('&') }
+            .mapNotNull { pair ->
+                pair.indexOf('=').takeIf { it > 0 }?.let { eq ->
+                    pair.substring(eq + 1).substringBefore('#').trim()
+                        .takeIf {
+                            pair.substring(0, eq).equals(name, ignoreCase = true) &&
+                                it.isNotEmpty()
+                        }
                 }
-            }
-        }
-        return null
+            }.firstOrNull()
     }
 }

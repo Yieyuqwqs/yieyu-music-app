@@ -201,25 +201,18 @@ object ArtistRelationGraph {
                     collaboration[key] = (collaboration[key] ?: 0) + 1
                 }
             }
-            val albumKey = albumKeyOf(song)
-            if (albumKey != null) {
+            albumKeyOf(song)?.let { albumKey ->
                 albumArtists.getOrPut(albumKey) { LinkedHashSet() }.addAll(names)
             }
         }
 
-        val sameAlbum = LinkedHashMap<Pair<String, String>, Int>()
-        for ((_, names) in albumArtists) {
+        // 已有合作边的 pair 不再叠同专辑边：一条边一种依据，说得清
+        val sameAlbum = albumArtists.values.flatMap { names ->
             val list = names.toList()
-            for (i in list.indices) {
-                for (j in i + 1 until list.size) {
-                    val key = edgeKey(list[i], list[j])
-                    // 已有合作边的 pair 不再叠同专辑边：一条边一种依据，说得清
-                    if (key !in collaboration) {
-                        sameAlbum[key] = (sameAlbum[key] ?: 0) + 1
-                    }
-                }
+            list.indices.flatMap { i ->
+                (i + 1 until list.size).map { j -> edgeKey(list[i], list[j]) }
             }
-        }
+        }.filter { it !in collaboration }.groupingBy { it }.eachCount()
 
         val edges = (collaboration.map { (key, weight) ->
             Edge(key.first, key.second, EdgeKind.COLLABORATION, weight)
@@ -252,7 +245,8 @@ object ArtistRelationGraph {
         similar: List<ArtistSummary>,
     ): Graph {
         val center = centerName.trim()
-        if (center.isEmpty() || similar.isEmpty()) return Graph(emptyList(), emptyList())
+            .takeIf { it.isNotEmpty() && similar.isNotEmpty() }
+            ?: return Graph(emptyList(), emptyList())
         val nodes = listOf(
             Node(name = center, artistId = centerId, platform = platform, appearances = similar.size + 1),
         ) + similar.map { summary ->
@@ -282,21 +276,19 @@ object ArtistRelationGraph {
     /** 确定性布局（归一化坐标 0..1）：出现最多者居中，其余按权重顺时针排在圆环上。同一份数据永远同一张图，
      * 不用力导向模拟——省电、不抖、位置可单测。 */
     fun layout(graph: Graph): Map<String, Pair<Float, Float>> {
-        if (graph.nodes.isEmpty()) return emptyMap()
         val sorted = graph.nodes.sortedWith(
             compareByDescending<Node> { it.appearances }.thenBy { it.name },
         )
-        val result = LinkedHashMap<String, Pair<Float, Float>>()
-        result[sorted.first().name] = 0.5f to 0.5f
+        val center = sorted.firstOrNull() ?: return emptyMap()
         val ring = sorted.drop(1)
-        ring.forEachIndexed { index, node ->
+        val ringPositions = ring.mapIndexed { index, node ->
             val angle = -PI / 2 + 2 * PI * index / ring.size.coerceAtLeast(1)
             // 权重高者离中心近一点，层次一眼可读
             val radius = 0.34f + 0.08f * (index.toFloat() / ring.size.coerceAtLeast(1))
-            result[node.name] = (0.5f + radius * cos(angle).toFloat()) to
-                (0.5f + radius * sin(angle).toFloat())
+            node.name to ((0.5f + radius * cos(angle).toFloat()) to
+                (0.5f + radius * sin(angle).toFloat()))
         }
-        return result
+        return linkedMapOf(center.name to (0.5f to 0.5f)) + ringPositions
     }
 
     private fun artistNames(song: Song): List<String> =
@@ -305,12 +297,12 @@ object ArtistRelationGraph {
             .filter { it.isNotEmpty() }
             .distinct()
 
-    private fun albumKeyOf(song: Song): String? {
-        val albumId = song.albumId?.takeIf { it.isNotBlank() }
-        if (albumId != null) return "${song.source.name}:id:$albumId"
-        val album = song.album?.takeIf { it.isNotBlank() } ?: return null
-        return "${song.source.name}:name:$album"
-    }
+    private fun albumKeyOf(song: Song): String? = listOfNotNull(
+        song.albumId?.takeIf { it.isNotBlank() }
+            ?.let { "${song.source.name}:id:$it" },
+        song.album?.takeIf { it.isNotBlank() }
+            ?.let { "${song.source.name}:name:$it" },
+    ).firstOrNull()
 
     private fun edgeKey(a: String, b: String): Pair<String, String> =
         minOf(a, b) to maxOf(a, b)
@@ -346,40 +338,36 @@ object MoodCalendar {
             .mapNotNull { it?.let { day -> statByDay[day]?.listenedMs } }
             .maxOrNull() ?: 0L
         return gridDayStarts.map { dayStart ->
-            if (dayStart == null) {
-                Cell(dayStartMs = null)
-            } else {
-                val stat = statByDay[dayStart]
+            dayStart?.let { day ->
+                val stat = statByDay[day]
                 Cell(
-                    dayStartMs = dayStart,
-                    entry = entryByDay[dayStart],
+                    dayStartMs = day,
+                    entry = entryByDay[day],
                     stat = stat,
-                    intensity = if (maxListened > 0L && stat != null) {
-                        (stat.listenedMs.toDouble() / maxListened).toFloat()
-                            .coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    },
+                    intensity = stat?.takeIf { maxListened > 0L }
+                        ?.let {
+                            (it.listenedMs.toDouble() / maxListened).toFloat()
+                                .coerceIn(0f, 1f)
+                        } ?: 0f,
                 )
-            }
+            } ?: Cell(dayStartMs = null)
         }
     }
 
     /** 心情句的效价粗估（-1..1）：复用歌词情绪词典对用户自己写的话做关键词打分。没有命中词返回 null——宁可不标，
      * 也不猜心情；界面必须标注这是关键词粗估，不是情绪识别。 */
     fun noteValence(note: String): Float? {
-        val text = note.trim()
-        if (text.isEmpty()) return null
+        val text = note.trim().takeIf { it.isNotEmpty() } ?: return null
         val inputs = EmotionCurve.buildInputs(
             lines = listOf(LyricLine(timeMs = 0L, text = text)),
             durationMs = 60_000L,
             waveformPeaks = FloatArray(0),
             segmentCount = 4,
         )
-        val hitSegments = inputs.segments.filter { it.keywordHits > 0 }
-        if (hitSegments.isEmpty()) return null
-        return hitSegments.map { it.valence }.average().toFloat()
-            .coerceIn(-1f, 1f)
+        return inputs.segments.filter { it.keywordHits > 0 }
+            .takeIf { it.isNotEmpty() }
+            ?.let { it.map { segment -> segment.valence }.average().toFloat() }
+            ?.coerceIn(-1f, 1f)
     }
 }
 

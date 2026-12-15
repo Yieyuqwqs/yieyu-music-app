@@ -218,23 +218,19 @@ object StemSeparation {
         )
     }.getOrNull()
 
+    private val jsonEscapes = mapOf(
+        '"' to "\\\"", '\\' to "\\\\", '\n' to "\\n", '\r' to "\\r", '\t' to "\\t",
+    )
+
     private fun jsonString(value: String): String = buildString {
         append('"')
         value.forEach { char ->
-            when (char) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(
-                    if (char < ' ') {
-                        "\\u" + char.code.toString(16).padStart(4, '0')
-                    } else {
-                        char.toString()
-                    },
-                )
-            }
+            append(
+                jsonEscapes[char]
+                    ?: ("\\u" + char.code.toString(16).padStart(4, '0'))
+                        .takeIf { char < ' ' }
+                    ?: char.toString(),
+            )
         }
         append('"')
     }
@@ -295,15 +291,17 @@ object StemSeparation {
             ?.let { "${tier.modelVersion}-${it.take(32)}" }
 
     /** 清单自检：下载前先验，清单本身坏了就不该开始下 39MB。 */
-    fun manifestProblems(tier: StemModelTier): List<String> = buildList {
-        if (tier.files.isEmpty()) add("模型文件未发布")
-        tier.files.forEach { file ->
-            if (!file.url.startsWith("https://")) add("${file.name} 不是 https 直链")
-            if (file.sizeBytes <= 0L) add("${file.name} 大小不合法")
-            if (!isSha256Hex(file.sha256)) add("${file.name} 哈希不合法")
-        }
+    fun manifestProblems(tier: StemModelTier): List<String> {
         val names = tier.files.map { it.name }
-        if (names.size != names.toSet().size) add("模型文件名重复")
+        return listOfNotNull("模型文件未发布".takeIf { tier.files.isEmpty() }) +
+            tier.files.flatMap { file ->
+                listOfNotNull(
+                    "${file.name} 不是 https 直链".takeIf { !file.url.startsWith("https://") },
+                    "${file.name} 大小不合法".takeIf { file.sizeBytes <= 0L },
+                    "${file.name} 哈希不合法".takeIf { !isSha256Hex(file.sha256) },
+                )
+            } +
+            listOfNotNull("模型文件名重复".takeIf { names.size != names.toSet().size })
     }
 
     data class CacheEntry(val dirName: String, val bytes: Long, val lastUsedMs: Long)
@@ -317,18 +315,15 @@ object StemSeparation {
         budgetBytes: Long,
         protectedDirNames: Set<String>,
     ): List<String> {
-        var remaining = entries.sumOf { it.bytes }
-        val plan = mutableListOf<String>()
-        entries
+        val total = entries.sumOf { it.bytes }
+        return entries
             .filter { it.dirName !in protectedDirNames }
             .sortedWith(compareBy({ it.lastUsedMs }, { it.dirName }))
-            .forEach { entry ->
-                if (remaining > budgetBytes) {
-                    plan += entry.dirName
-                    remaining -= entry.bytes
-                }
-            }
-        return plan
+            .fold(total to emptyList<String>()) { (remaining, plan), entry ->
+                val evict = remaining > budgetBytes
+                val freed = entry.bytes.takeIf { evict } ?: 0L
+                (remaining - freed) to (plan + listOfNotNull(entry.dirName.takeIf { evict }))
+            }.second
     }
 
     /** 双轨缓存预计占用：时长 × 双轨码率，设置页提前告知，不分离完才发现爆存储。 */

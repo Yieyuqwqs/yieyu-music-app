@@ -25,21 +25,21 @@ data class AnalyzerSnapshot(
         const val MAX_POINTS = 256
 
         /** stats 布局与 C 侧 yieyu_session_analyze_stereo 约定一致 */
-        fun fromNative(stats: FloatArray, gonio: FloatArray, points: Int): AnalyzerSnapshot? {
-            if (stats.size < STATS_COUNT || points <= 0) return null
-            return AnalyzerSnapshot(
-                peakLDb = stats[0],
-                peakRDb = stats[1],
-                rmsLDb = stats[2],
-                rmsRDb = stats[3],
-                correlation = stats[4],
-                balance = stats[5],
-                midSideDb = stats[6],
-                crestDb = stats[7],
-                valid = stats[8] != 0f,
-                goniometer = gonio,
-                points = points.coerceAtMost(gonio.size / 2),
-            )
-        }
+        fun fromNative(stats: FloatArray, gonio: FloatArray, points: Int): AnalyzerSnapshot? =
+            (stats.size >= STATS_COUNT && points > 0).whenValid(null) {
+                AnalyzerSnapshot(
+                    peakLDb = stats[0],
+                    peakRDb = stats[1],
+                    rmsLDb = stats[2],
+                    rmsRDb = stats[3],
+                    correlation = stats[4],
+                    balance = stats[5],
+                    midSideDb = stats[6],
+                    crestDb = stats[7],
+                    valid = stats[8] != 0f,
+                    goniometer = gonio,
+                    points = points.coerceAtMost(gonio.size / 2),
+                )
+            }
     }
 }

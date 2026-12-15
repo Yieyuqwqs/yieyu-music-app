@@ -71,7 +71,7 @@ fun OnlinePlaylistRoute(
             title = state.header?.name ?: "歌单",
             onBack = onBack,
             actions = {
-                if (state.songs.isNotEmpty()) {
+                state.songs.isNotEmpty().takeIf { it }?.let { _ ->
                     androidx.compose.material3.IconButton(onClick = { viewModel.downloadAll() }) {
                         Icon(Icons.Filled.Download, contentDescription = "下载全部")
                     }
@@ -82,12 +82,12 @@ fun OnlinePlaylistRoute(
             },
         )
 
-        if (state.loading) {
+        state.loading.takeIf { it }?.let { _ ->
             CenterHint(text = "", loading = true)
             return@Column
         }
-        if (state.error != null) {
-            CenterHint(text = state.error.orEmpty(), onRetry = viewModel::load)
+        state.error?.let { error ->
+            CenterHint(text = error, onRetry = viewModel::load)
             return@Column
         }
 
@@ -99,7 +99,7 @@ fun OnlinePlaylistRoute(
             onSave = viewModel::saveToLibrary,
         )
 
-        if (state.songs.isEmpty()) {
+        state.songs.isEmpty().takeIf { it }?.let { _ ->
             CenterHint(text = "这个歌单还没有可播放的歌曲")
             return@Column
         }
@@ -107,7 +107,7 @@ fun OnlinePlaylistRoute(
         LazyColumn(
             state = rememberRetainedLazyListState(
                 "online:${viewModel.playlistId}",
-                itemCount = state.songs.size + if (state.hasMore) 1 else 0,
+                itemCount = state.songs.size + (1.takeIf { state.hasMore } ?: 0),
             ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -131,7 +131,7 @@ fun OnlinePlaylistRoute(
                     onToggleFavorite = ::toggleFavoriteWithUndo,
                 )
             }
-            if (state.hasMore) {
+            state.hasMore.takeIf { it }?.let { _ ->
                 item(key = "__more__") {
                     Surface(
                         onClick = viewModel::loadMore,
@@ -140,7 +140,7 @@ fun OnlinePlaylistRoute(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = if (state.loadingMore) "正在加载…" else "加载更多（已 ${state.songs.size} 首）",
+                            text = "正在加载…".takeIf { state.loadingMore } ?: "加载更多（已 ${state.songs.size} 首）",
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(vertical = 12.dp).fillMaxWidth(),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -195,7 +195,7 @@ private fun PlaylistHeader(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
             )
-            if (!creator.isNullOrBlank()) {
+            creator.isNullOrBlank().takeUnless { it }?.let { _ ->
                 Text(
                     text = "by $creator",
                     style = MaterialTheme.typography.labelSmall,
@@ -211,7 +211,7 @@ private fun PlaylistHeader(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
             ) {
                 Text(
-                    text = if (saving) "保存中…" else "存进我的歌单",
+                    text = "保存中…".takeIf { saving } ?: "存进我的歌单",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )

@@ -82,7 +82,7 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
     LaunchedEffect(Unit) {
         MusicAlarmStore.init(context)
         // 进设置页顺手校准排程（改过系统时间/被杀后 nextTrigger 可能过期）
-        if (MusicAlarmStore.settings.value.enabled) {
+        MusicAlarmStore.settings.value.enabled.takeIf { it }?.let { _ ->
             MusicAlarmScheduler.reschedule(context)
         }
     }
@@ -97,7 +97,7 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+            (event == Lifecycle.Event.ON_RESUME).takeIf { it }?.let { _ -> refreshTick++ }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -163,30 +163,27 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
         )
         SettingsToggleRow(
             title = "开启音乐闹钟",
-            hint = if (settings.enabled && settings.nextTriggerAtMs > 0L) {
-                "下次触发：" + SimpleDateFormat(
-                    "M月d日 HH:mm",
-                    Locale.getDefault(),
-                ).format(Date(settings.nextTriggerAtMs)) +
-                    "（${MusicAlarmMath.repeatLabel(settings.repeatMask)}）"
-            } else {
-                "开启后按下面时间排程"
-            },
+            hint = settings.nextTriggerAtMs
+                .takeIf { settings.enabled && it > 0L }
+                ?.let { triggerAt ->
+                    "下次触发：" + SimpleDateFormat(
+                        "M月d日 HH:mm",
+                        Locale.getDefault(),
+                    ).format(Date(triggerAt)) +
+                        "（${MusicAlarmMath.repeatLabel(settings.repeatMask)}）"
+                } ?: "开启后按下面时间排程",
             checked = settings.enabled,
             onChange = { on ->
                 apply {
-                    if (on) {
-                        it.copy(enabled = true)
-                    } else {
-                        // 关闹钟连贪睡链一起关，不留一个还会响的贪睡
-                        it.copy(
-                            enabled = false,
-                            snoozeTriggerAtMs = 0L,
-                            snoozeCount = 0,
-                        )
-                    }
+                    // 关闹钟连贪睡链一起关，不留一个还会响的贪睡
+                    it.copy(
+                        enabled = on,
+                        snoozeTriggerAtMs = it.snoozeTriggerAtMs
+                            .takeIf { on } ?: 0L,
+                        snoozeCount = it.snoozeCount.takeIf { on } ?: 0,
+                    )
                 }
-                if (!on) MusicAlarmNotifications.cancelSnooze(context)
+                on.takeUnless { it }?.let { _ -> MusicAlarmNotifications.cancelSnooze(context) }
             },
         )
 
@@ -224,11 +221,8 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
                     onClick = {
                         apply {
                             it.copy(
-                                repeatMask = if (selected) {
-                                    it.repeatMask and (1 shl index).inv()
-                                } else {
-                                    it.repeatMask or (1 shl index)
-                                },
+                                // 星期位翻转：xor 一式覆盖选中/取消
+                                repeatMask = it.repeatMask xor (1 shl index),
                             )
                         }
                     },
@@ -237,12 +231,12 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
         }
         SettingsNote(
             "当前：" + MusicAlarmMath.repeatLabel(settings.repeatMask) +
-                if (settings.repeatMask == 0) "（响完自动关闭）" else "",
+                ("（响完自动关闭）".takeIf { settings.repeatMask == 0 } ?: ""),
         )
 
         Text(
             "音量渐强时长：${settings.fadeSeconds} 秒" +
-                if (settings.fadeSeconds == 0) "（不渐强，直接满音量）" else "",
+                ("（不渐强，直接满音量）".takeIf { settings.fadeSeconds == 0 } ?: ""),
             style = MaterialTheme.typography.bodyMedium,
         )
         CapsuleSlider(
@@ -320,11 +314,12 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
                     selected = settings.snoozeMaxCount == maxCount,
                     onClick = { apply { it.copy(snoozeMaxCount = maxCount) } },
                 ) {
-                    Text(if (maxCount == 0) "不许贪睡" else "最多 $maxCount 次")
+                    Text("不许贪睡".takeIf { maxCount == 0 } ?: "最多 $maxCount 次")
                 }
             }
         }
-        if (settings.snoozeTriggerAtMs > System.currentTimeMillis()) {
+        (settings.snoozeTriggerAtMs > System.currentTimeMillis())
+            .takeIf { it }?.let { _ ->
             SettingsInfoRow(
                 "贪睡中",
                 SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -334,40 +329,31 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
             TextButton(
                 onClick = { MusicAlarmScheduler.cancelSnooze(context) },
             ) { Text("取消贪睡") }
-        } else {
-            SettingsNote(
-                "闹钟响时全屏页与通知里可贪睡，暂停后按上面时长重排；" +
-                    "达到次数上限后不再提供贪睡。",
-            )
-        }
+        } ?: SettingsNote(
+            "闹钟响时全屏页与通知里可贪睡，暂停后按上面时长重排；" +
+                "达到次数上限后不再提供贪睡。",
+        )
 
         SettingsInfoRow(
             "通知权限",
-            if (notificationGranted) {
-                "已允许（闹钟全屏提醒靠它）"
-            } else {
-                "未允许——闹钟响时可能没有全屏提醒，音乐仍会尝试播放"
-            },
+            "已允许（闹钟全屏提醒靠它）".takeIf { notificationGranted }
+                ?: "未允许——闹钟响时可能没有全屏提醒，音乐仍会尝试播放",
         )
-        if (!notificationGranted &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        ) {
+        (!notificationGranted &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU).takeIf { it }?.let { _ ->
             TextButton(
                 onClick = {
                     permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
             ) { Text("请求通知权限") }
         }
-        if (Build.VERSION.SDK_INT >= 34) {
+        (Build.VERSION.SDK_INT >= 34).takeIf { it }?.let { _ ->
             SettingsInfoRow(
                 "全屏通知权限",
-                if (fullScreenGranted) {
-                    "已允许（锁屏上能弹出闹钟页）"
-                } else {
-                    "未允许——锁屏上只会显示普通通知，音乐仍会播放"
-                },
+                "已允许（锁屏上能弹出闹钟页）".takeIf { fullScreenGranted }
+                    ?: "未允许——锁屏上只会显示普通通知，音乐仍会播放",
             )
-            if (!fullScreenGranted) {
+            fullScreenGranted.takeUnless { it }?.let { _ ->
                 TextButton(
                     onClick = {
                         runCatching {
@@ -385,7 +371,7 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
             }
         }
     }
-    if (pickingSong) {
+    pickingSong.takeIf { it }?.let { _ ->
         AlarmSongPickerDialog(
             pool = songPool,
             onDismiss = { pickingSong = false },
@@ -395,7 +381,7 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
             },
         )
     }
-    if (pickingPlaylist) {
+    pickingPlaylist.takeIf { it }?.let { _ ->
         AlarmPlaylistPickerDialog(
             playlists = library.playlists,
             onDismiss = { pickingPlaylist = false },
@@ -422,13 +408,9 @@ private fun AlarmSongPickerDialog(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(pool, query) {
-        if (query.isBlank()) {
-            pool
-        } else {
-            pool.filter {
-                it.title.contains(query, ignoreCase = true) ||
-                    it.artist.contains(query, ignoreCase = true)
-            }
+        pool.takeIf { query.isBlank() } ?: pool.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artist.contains(query, ignoreCase = true)
         }
     }
     AlertDialog(
@@ -444,18 +426,15 @@ private fun AlarmSongPickerDialog(
                     shape = YieYuShapes.card,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (filtered.isEmpty()) {
+                filtered.isEmpty().takeIf { it }?.let { _ ->
                     Text(
-                        if (pool.isEmpty()) {
-                            "资料库里还没有歌，先收藏几首再来。"
-                        } else {
-                            "没找到，换个关键词试试。"
-                        },
+                        "资料库里还没有歌，先收藏几首再来。"
+                            .takeIf { pool.isEmpty() }
+                            ?: "没找到，换个关键词试试。",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
-                } else {
-                    LazyColumn(Modifier.height(360.dp)) {
+                } ?: LazyColumn(Modifier.height(360.dp)) {
                         itemsIndexed(
                             filtered,
                             key = { index, song ->
@@ -470,7 +449,6 @@ private fun AlarmSongPickerDialog(
                         }
                     }
                 }
-            }
         },
         confirmButton = {},
         dismissButton = {
@@ -490,13 +468,12 @@ private fun AlarmPlaylistPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text("闹钟指定歌单") },
         text = {
-            if (playlists.isEmpty()) {
+            playlists.isEmpty().takeIf { it }?.let { _ ->
                 Text(
                     "还没有自建歌单，先去资料库建一个再来。",
                     style = MaterialTheme.typography.bodySmall,
                 )
-            } else {
-                LazyColumn(Modifier.height(360.dp)) {
+            } ?: LazyColumn(Modifier.height(360.dp)) {
                     itemsIndexed(
                         playlists,
                         key = { _, playlist -> playlist.id },
@@ -512,11 +489,9 @@ private fun AlarmPlaylistPickerDialog(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 Text(
-                                    if (playlist.songs.isEmpty()) {
-                                        "空歌单——到点会回退当前队列并通知"
-                                    } else {
-                                        "${playlist.songs.size} 首，从第一首播"
-                                    },
+                                    "空歌单——到点会回退当前队列并通知"
+                                        .takeIf { playlist.songs.isEmpty() }
+                                        ?: "${playlist.songs.size} 首，从第一首播",
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
@@ -526,7 +501,6 @@ private fun AlarmPlaylistPickerDialog(
                         }
                     }
                 }
-            }
         },
         confirmButton = {},
         dismissButton = {

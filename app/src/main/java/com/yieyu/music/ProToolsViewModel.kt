@@ -135,11 +135,10 @@ class ProToolsViewModel @Inject constructor(
         wave: WaveformState,
         playback: PlaybackState,
     ) {
-        val song = playback.currentSong
         val duration = playback.durationMs.takeIf { it > 0L }
-            ?: song?.durationMs ?: 0L
-        if (song == null || duration <= 0L) {
-            _emotion.value = EmotionUiState(song = song)
+            ?: playback.currentSong?.durationMs ?: 0L
+        val song = playback.currentSong?.takeIf { duration > 0L } ?: run {
+            _emotion.value = EmotionUiState(song = playback.currentSong)
             return
         }
         val inputs = EmotionCurve.buildInputs(
@@ -174,7 +173,7 @@ class ProToolsViewModel @Inject constructor(
 
     /** 进分析仪页启动 15fps 轮询；离开页面 [stopAnalyzer] */
     fun startAnalyzer() {
-        if (analyzerJob?.isActive == true) return
+        (analyzerJob?.isActive == true).takeIf { it }?.let { _ -> return }
         analyzerJob = viewModelScope.launch {
             while (isActive) {
                 // 无新数据保留上一帧，不清零闪烁
@@ -228,8 +227,8 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun startTuner() {
-        if (_tuner.value.running || tunerJob?.isActive == true) return
-        if (!hasMicPermission()) {
+        (_tuner.value.running || tunerJob?.isActive == true).takeIf { it }?.let { _ -> return }
+        hasMicPermission().takeUnless { it }?.let { _ ->
             _tuner.update { it.copy(error = "还没有麦克风权限，授权后才能测音高") }
             return
         }
@@ -272,7 +271,7 @@ class ProToolsViewModel @Inject constructor(
             tunerFailed("麦克风打开失败：${e.message ?: "未知错误"}")
             return
         }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        (recorder.state != AudioRecord.STATE_INITIALIZED).takeIf { it }?.let { _ ->
             recorder.release()
             tunerFailed("麦克风初始化失败，可能被其他应用占用")
             return
@@ -285,7 +284,8 @@ class ProToolsViewModel @Inject constructor(
             while (!tunerStopRequested) {
                 val read = recorder.read(hopBuffer, 0, hop)
                 if (read <= 0) {
-                    if (read < 0) tunerFailed("录音读取出错（$read）")
+                    read.takeIf { it < 0 }
+                        ?.let { tunerFailed("录音读取出错（$read）") }
                     break
                 }
                 System.arraycopy(frame, hop, frame, 0, frameSize - hop)
@@ -296,26 +296,25 @@ class ProToolsViewModel @Inject constructor(
                 if (filled >= frameSize) {
                     val pitch = NativeTuner.detect(frame, sampleRate)
                     withContext(Dispatchers.Main) {
-                        if (pitch == null) {
-                            _tuner.update {
-                                it.copy(error = "音高内核不可用（so 未加载），调音器暂时不能用")
-                            }
-                        } else {
+                        pitch?.let { detected ->
                             _tuner.update {
                                 it.copy(
-                                    hz = pitch.hz,
-                                    clarity = pitch.clarity,
-                                    rms = pitch.rms,
+                                    hz = detected.hz,
+                                    clarity = detected.clarity,
+                                    rms = detected.rms,
                                     error = null,
                                 )
                             }
+                        } ?: _tuner.update {
+                            it.copy(error = "音高内核不可用（so 未加载），调音器暂时不能用")
                         }
                     }
-                    if (pitch == null) break
+                    pitch ?: break
                 }
             }
         } catch (e: Exception) {
-            if (!tunerStopRequested) tunerFailed("调音器出错：${e.message ?: "未知错误"}")
+            tunerStopRequested.takeUnless { it }
+                ?.let { tunerFailed("调音器出错：${e.message ?: "未知错误"}") }
         } finally {
             runCatching { recorder.stop() }
             recorder.release()
@@ -358,14 +357,11 @@ class ProToolsViewModel @Inject constructor(
     fun tapTempo(nowMs: Long = SystemClock.elapsedRealtime()) {
         val continuing = tapTimesMs.lastOrNull()
             ?.let { nowMs - it <= TAP_MAX_GAP_MS } == true
-        tapTimesMs = ((if (continuing) tapTimesMs else emptyList()) + nowMs)
+        tapTimesMs = (tapTimesMs.takeIf { continuing }.orEmpty() + nowMs)
             .takeLast(TAP_KEEP)
-        val measured = TunerLogic.tapTempoBpm(tapTimesMs)
-        if (measured != null) {
-            applyMetronomeBpm(measured, tapCount = tapTimesMs.size)
-        } else {
-            _metronome.update { it.copy(tapCount = tapTimesMs.size) }
-        }
+        TunerLogic.tapTempoBpm(tapTimesMs)
+            ?.let { applyMetronomeBpm(it, tapCount = tapTimesMs.size) }
+            ?: _metronome.update { it.copy(tapCount = tapTimesMs.size) }
     }
 
     fun resetTapTempo() {
@@ -394,9 +390,9 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun startMetronome() {
-        if (_metronome.value.running || metronomeJob?.isActive == true) return
+        (_metronome.value.running || metronomeJob?.isActive == true).takeIf { it }?.let { _ -> return }
         val core = NativeMetronome(METRONOME_SAMPLE_RATE, channels = 1)
-        if (!core.isReady) {
+        core.isReady.takeUnless { it }?.let { _ ->
             core.close()
             _metronome.update {
                 it.copy(error = "节拍器内核不可用（so 未加载），暂时不能用")
@@ -454,7 +450,7 @@ class ProToolsViewModel @Inject constructor(
                 }
             }
             core.close()
-            if (metronomeCore === core) metronomeCore = null
+            metronomeCore = metronomeCore.takeUnless { it === core }
             return
         }
         try {
@@ -466,9 +462,9 @@ class ProToolsViewModel @Inject constructor(
                 if (rendered <= 0) break
                 track.write(buffer, 0, rendered)
                 chunks++
-                if (chunks % 2 == 0) {
+                (chunks % 2 == 0).takeIf { it }?.let { _ ->
                     val beat = core.beatState()
-                    if (beat != null) {
+                    beat?.let { beat ->
                         withContext(Dispatchers.Main) {
                             _metronome.update {
                                 it.copy(beatInBar = beat.beatInBar, beatPhase = beat.phase)
@@ -478,7 +474,7 @@ class ProToolsViewModel @Inject constructor(
                 }
             }
         } catch (e: Exception) {
-            if (!metronomeStopRequested) {
+            metronomeStopRequested.takeUnless { it }?.let {
                 withContext(Dispatchers.Main) {
                     _metronome.update {
                         it.copy(error = "节拍器出错：${e.message ?: "未知错误"}")
@@ -489,7 +485,7 @@ class ProToolsViewModel @Inject constructor(
             runCatching { track.stop() }
             track.release()
             core.close()
-            if (metronomeCore === core) metronomeCore = null
+            metronomeCore = metronomeCore.takeUnless { it === core }
             withContext(Dispatchers.Main) {
                 _metronome.update { it.copy(running = false, beatInBar = -1) }
             }

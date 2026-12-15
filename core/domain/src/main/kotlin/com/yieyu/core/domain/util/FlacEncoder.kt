@@ -73,7 +73,7 @@ class FlacEncoder(
 
     /** 收尾：把不足一块的尾巴写成最后一帧（可小于 BLOCK_SIZE） */
     fun finish() {
-        if (blockFrames > 0) flushBlock()
+        flushBlock() // 空块在 flushBlock 内自然无-op
         output.flush()
     }
 
@@ -138,7 +138,7 @@ class FlacEncoder(
                 out += 0xFF.toByte()
                 out += 0xF8.toByte()
                 // 块长码：4096 = 256*2^4 → 码 12；其它块长走 16bit 显式（码 7）
-                val blockCode = if (frames == BLOCK_SIZE) 12 else 7
+                val blockCode = mapOf(BLOCK_SIZE to 12)[frames] ?: 7
                 out += (blockCode shl 4).toByte() // 采样率码 0 = 取 STREAMINFO
                 // 声道分配（独立声道 = 声道数-1）/ 位深码 4 = 16bit / 保留 0
                 out += (((channels - 1) shl 4) or (4 shl 1)).toByte()
@@ -156,21 +156,20 @@ class FlacEncoder(
         internal fun codedNumber(value: Int): ByteArray {
             require(value >= 0)
             if (value < 0x80) return byteArrayOf(value.toByte())
-            for (extra in 1..6) {
-                val capacityBits = if (extra < 6) 6 + 5 * extra else 31
-                if (value < (1 shl capacityBits)) {
-                    val firstBits = capacityBits - 6 * extra
-                    val firstValue = (value ushr (6 * extra)) and ((1 shl firstBits) - 1)
-                    val lead = (0xFF shl (8 - (extra + 1))) and 0xFF
-                    val out = ByteArray(extra + 1)
-                    out[0] = (lead or firstValue).toByte()
-                    for (i in extra - 1 downTo 0) {
-                        out[extra - i] = (0x80 or ((value ushr (6 * i)) and 0x3F)).toByte()
-                    }
-                    return out
-                }
+            // 各档容量位数表（extra=1..6），取首个装得下的档
+            val capacities = listOf(11, 16, 21, 26, 31, 31)
+            val extra = (1..6).firstOrNull { value < (1 shl capacities[it - 1]) }
+                ?: throw IllegalArgumentException("帧号过大：$value")
+            val capacityBits = capacities[extra - 1]
+            val firstBits = capacityBits - 6 * extra
+            val firstValue = (value ushr (6 * extra)) and ((1 shl firstBits) - 1)
+            val lead = (0xFF shl (8 - (extra + 1))) and 0xFF
+            val out = ByteArray(extra + 1)
+            out[0] = (lead or firstValue).toByte()
+            for (i in extra - 1 downTo 0) {
+                out[extra - i] = (0x80 or ((value ushr (6 * i)) and 0x3F)).toByte()
             }
-            throw IllegalArgumentException("帧号过大：$value")
+            return out
         }
 
         private val FIXED_COEFFICIENTS = arrayOf(
@@ -190,28 +189,18 @@ class FlacEncoder(
                 writer.writeSigned(samples[0], BITS_PER_SAMPLE)
                 return
             }
-            // 选残差编码代价最小的固定预测阶数
-            var bestOrder = 0
-            var bestResiduals: IntArray? = null
-            var bestParam = 0
-            var bestCost = Long.MAX_VALUE
-            for (order in 0..4) {
-                if (samples.size <= order) continue
-                val residuals = residuals(samples, order)
-                val param = riceParameter(residuals)
-                var cost = order.toLong() * BITS_PER_SAMPLE
-                for (residual in residuals) {
-                    val unsigned = zigzag(residual)
-                    cost += (unsigned ushr param) + 1L + param
+            // 选残差编码代价最小的固定预测阶数（并列取低阶，与逐个扫描同口径）
+            val best = (0..4).filter { samples.size > it }.map { order ->
+                val candidateResiduals = residuals(samples, order)
+                val param = riceParameter(candidateResiduals)
+                val cost = candidateResiduals.fold(order.toLong() * BITS_PER_SAMPLE) { acc, residual ->
+                    acc + (zigzag(residual) ushr param) + 1L + param
                 }
-                if (cost < bestCost) {
-                    bestCost = cost
-                    bestOrder = order
-                    bestResiduals = residuals
-                    bestParam = param
-                }
-            }
-            val residuals = bestResiduals
+                cost to Triple(order, candidateResiduals, param)
+            }.minByOrNull { it.first }
+            val bestCost = best?.first ?: Long.MAX_VALUE
+            val (bestOrder, residuals, bestParam) = best?.second
+                ?: Triple(0, null, 0)
             // 不可压（白噪声）：verbatim 逐样本写，保证体积不膨胀
             if (residuals == null ||
                 bestCost + 16 >= samples.size.toLong() * BITS_PER_SAMPLE
@@ -234,9 +223,8 @@ class FlacEncoder(
             for (residual in residuals) {
                 val unsigned = zigzag(residual)
                 writer.writeUnary(unsigned ushr bestParam)
-                if (bestParam > 0) {
-                    writer.write(unsigned and ((1 shl bestParam) - 1), bestParam)
-                }
+                // bestParam=0 时写 0 位自然无-op
+                writer.write(unsigned and ((1 shl bestParam) - 1), bestParam)
             }
         }
 
@@ -254,46 +242,35 @@ class FlacEncoder(
 
         /** Rice 参数：按残差 zigzag 均值取 log2，钳 0..14（15 是逃逸码，不能用） */
         internal fun riceParameter(residuals: IntArray): Int {
-            if (residuals.isEmpty()) return 0
-            var sum = 0L
-            for (residual in residuals) sum += zigzag(residual)
-            val mean = sum.toDouble() / residuals.size
-            if (mean < 1.0) return 0
-            return floor(log2(mean)).toInt().coerceIn(0, 14)
+            val sum = residuals.fold(0L) { acc, residual -> acc + zigzag(residual) }
+            // 空残差均值 NaN、均值 <1 都落 0
+            return (sum.toDouble() / residuals.size).takeIf { it >= 1.0 }
+                ?.let { floor(log2(it)).toInt().coerceIn(0, 14) } ?: 0
         }
 
         /** 有符号 → 无符号 zigzag（FLAC 残差映射） */
         internal fun zigzag(value: Int): Int = (value shl 1) xor (value shr 31)
 
-        internal fun crc8(bytes: ByteArray): Int {
-            var crc = 0
-            for (byte in bytes) {
-                crc = crc xor (byte.toInt() and 0xFF)
-                repeat(8) {
-                    crc = if (crc and 0x80 != 0) {
-                        ((crc shl 1) xor 0x07) and 0xFF
-                    } else {
-                        (crc shl 1) and 0xFF
-                    }
-                }
+        // CRC 查表（多项式 0x07 / 0x8005）：表项由移位异或折叠生成，运行时逐字节查表
+        private val crc8Table = IntArray(256) { start ->
+            (0 until 8).fold(start) { crc, _ ->
+                ((crc shl 1) xor (0x07 and -(crc ushr 7))) and 0xFF
             }
-            return crc
         }
 
-        internal fun crc16(bytes: ByteArray): Int {
-            var crc = 0
-            for (byte in bytes) {
-                crc = crc xor ((byte.toInt() and 0xFF) shl 8)
-                repeat(8) {
-                    crc = if (crc and 0x8000 != 0) {
-                        ((crc shl 1) xor 0x8005) and 0xFFFF
-                    } else {
-                        (crc shl 1) and 0xFFFF
-                    }
-                }
+        private val crc16Table = IntArray(256) { start ->
+            (0 until 8).fold(start shl 8) { crc, _ ->
+                ((crc shl 1) xor (0x8005 and -(crc ushr 15))) and 0xFFFF
             }
-            return crc
         }
+
+        internal fun crc8(bytes: ByteArray): Int =
+            bytes.fold(0) { crc, byte -> crc8Table[crc xor (byte.toInt() and 0xFF)] }
+
+        internal fun crc16(bytes: ByteArray): Int =
+            bytes.fold(0) { crc, byte ->
+                ((crc shl 8) xor crc16Table[(crc ushr 8) xor (byte.toInt() and 0xFF)]) and 0xFFFF
+            }
 
         private fun putU16(target: ByteArray, offset: Int, value: Int) {
             target[offset] = (value ushr 8).toByte()

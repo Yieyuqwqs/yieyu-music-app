@@ -28,16 +28,12 @@ data class SongStory(
         if (!hasListeningData) {
             return listOf("还没留下收听记录", "听完这首，故事就开始了")
         }
-        return buildList {
-            add("听过 $playCount 次 · 累计 ${formatListened(listenedMs)}")
-            rankByListened?.let { add("在你的歌单里排第 $it 位") }
-            if (lastPlayedAtMs > 0L) {
-                add("最近一次 ${formatDate(lastPlayedAtMs)}")
-            }
-            if (noteCount > 0) {
-                add("在这首歌上留了 $noteCount 条笔记")
-            }
-        }
+        return listOfNotNull(
+            "听过 $playCount 次 · 累计 ${formatListened(listenedMs)}",
+            rankByListened?.let { "在你的歌单里排第 $it 位" },
+            "最近一次 ${formatDate(lastPlayedAtMs)}".takeIf { lastPlayedAtMs > 0L },
+            "在这首歌上留了 $noteCount 条笔记".takeIf { noteCount > 0 },
+        )
     }
 
     companion object {
@@ -96,14 +92,13 @@ object SongStoryLogic {
         val candidates = lyric.lines
             .map { it.text.trim() }
             .filter { it.isNotEmpty() && !isCreditLine(it) }
-        if (candidates.isEmpty()) return null
         val substantial = candidates.filter { it.length >= MIN_LINE_LENGTH }
-        if (substantial.isEmpty()) return candidates.first()
-        // 中段优先：掐头去尾各 1/6，避开前奏念白与结尾重复淡出
-        val head = substantial.size / 6
-        val middle = substantial.subList(head, substantial.size - head)
-            .ifEmpty { substantial }
-        return middle.maxByOrNull { it.length }
+        return substantial.takeIf { it.isNotEmpty() }?.let { lines ->
+            // 中段优先：掐头去尾各 1/6，避开前奏念白与结尾重复淡出
+            val head = lines.size / 6
+            lines.subList(head, lines.size - head).ifEmpty { lines }
+                .maxByOrNull { it.length }
+        } ?: candidates.firstOrNull()
     }
 
     fun isCreditLine(text: String): Boolean {

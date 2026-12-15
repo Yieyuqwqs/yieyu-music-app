@@ -59,17 +59,18 @@ class TapSkipController @Inject constructor(
 
     /** App 启动时调：开关开着才注册传感器 */
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         detector.sensitivity = _state.value.sensitivity
-        if (_state.value.enabled) registration.register()
+        _state.value.enabled.takeIf { it }?.let { registration.register() }
     }
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
         _state.value = _state.value.copy(enabled = enabled)
-        if (!started) return
-        if (enabled) registration.register() else registration.unregister()
+        started.takeUnless { it }?.let { _ -> return }
+        enabled.takeIf { it }?.let { registration.register() }
+            ?: registration.unregister()
     }
 
     fun setSensitivity(sensitivity: TapSensitivity) {
@@ -85,18 +86,18 @@ class TapSkipController @Inject constructor(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+        (event.sensor.type != Sensor.TYPE_ACCELEROMETER).takeIf { it }?.let { _ -> return }
         val values = event.values
-        if (values.size < 3) return
+        (values.size < 3).takeIf { it }?.let { _ -> return }
         val fired = detector.onSample(
             nowMs = SystemClock.elapsedRealtime(),
             x = values[0],
             y = values[1],
             z = values[2],
         )
-        if (!fired) return
+        fired.takeUnless { it }?.let { _ -> return }
         // 队列没有下一首就不切、不震动：反馈必须对应真实动作
-        if (!player.state.value.hasNext) return
+        player.state.value.hasNext.takeUnless { it }?.let { _ -> return }
         player.next()
         vibrateOnce()
         _state.value = _state.value.copy(

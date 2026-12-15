@@ -66,6 +66,7 @@ import com.yieyu.core.domain.model.Mood
 import com.yieyu.core.domain.model.OutputKind
 import com.yieyu.core.domain.model.SceneKind
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.player.EarState
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
@@ -241,7 +242,8 @@ private fun MoodPage(
         viewModel.moodRadio(mood, seed)
     }
     val fallback = remember(library, showFallback) {
-        if (showFallback) viewModel.fallbackRecent() else emptyList()
+        showFallback.takeIf { it }?.let { viewModel.fallbackRecent() }
+            ?: emptyList()
     }
 
     LazyColumn(
@@ -262,22 +264,22 @@ private fun MoodPage(
                             Surface(
                                 onClick = { moodName = entry.name },
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                                },
+                                color = listOf(
+                                    MaterialTheme.colorScheme.surface
+                                        .copy(alpha = 0.84f),
+                                    MaterialTheme.colorScheme.primary
+                                        .copy(alpha = 0.18f),
+                                )[selected.asBit()],
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                     Text(
                                         entry.label,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
+                                        color = listOf(
+                                            MaterialTheme.colorScheme.onSurface,
+                                            MaterialTheme.colorScheme.primary,
+                                        )[selected.asBit()],
                                     )
                                     Text(
                                         entry.tagline,
@@ -288,7 +290,9 @@ private fun MoodPage(
                                 }
                             }
                         }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                        (row.size == 1).takeIf { it }?.let {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -306,7 +310,7 @@ private fun MoodPage(
                             "不拿没测过的歌冒充。先正常听一段时间歌，播放时会在本地慢慢分析，" +
                             "攒够了这里自然就有歌了。",
                     )
-                    if (!showFallback) {
+                    showFallback.takeUnless { it }?.let {
                         OutlinedButton(
                             onClick = { showFallback = true },
                             modifier = Modifier.padding(horizontal = 20.dp),
@@ -371,7 +375,7 @@ private fun MoodPage(
                 }
             }
         }
-        if (showFallback && fallback.isNotEmpty()) {
+        (showFallback && fallback.isNotEmpty()).takeIf { it }?.let {
             item { SectionLabel("最近常听（未按情绪筛，只是垫一垫）") }
             item {
                 TextButton(
@@ -427,7 +431,7 @@ private fun TimeMachinePage(
         openGroup != null -> Triple(openGroup.label, openGroup.songs, "era:${openGroup.label}")
         else -> null
     }
-    if (detail != null) {
+    detail?.let { detail ->
         val closeDetail = {
             selectedYear = null
             openDecade = null
@@ -461,10 +465,10 @@ private fun TimeMachinePage(
                     "从专辑页重新收藏/加入歌单后会带上。",
             )
         }
-        if (result.poolCount == 0) {
+        (result.poolCount == 0).takeIf { it }?.let {
             item { HintText("资料库里还没有歌。先收藏几首，再回来坐时光机。") }
         }
-        if (years.isNotEmpty()) {
+        years.isNotEmpty().takeIf { it }?.let {
             item { SectionLabel("按年份") }
             item {
                 LazyRow(
@@ -513,15 +517,12 @@ private fun TimeMachinePage(
                     Column(Modifier.weight(1f)) {
                         Text(group.label, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            buildString {
-                                append("${group.songs.size} 首")
-                                group.yearSpan?.let {
-                                    append(" · ${it.first}–${it.last}")
-                                }
-                                if (group.decade == null) {
-                                    append(" · 平台没给年份，不硬猜")
-                                }
-                            },
+                            listOfNotNull(
+                                "${group.songs.size} 首",
+                                group.yearSpan?.let { " · ${it.first}–${it.last}" },
+                                " · 平台没给年份，不硬猜"
+                                    .takeIf { group.decade == null },
+                            ).joinToString(""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -558,7 +559,7 @@ private fun TimeMachineSongList(
                 Text("播放全部")
             }
         }
-        if (songs.isEmpty()) {
+        songs.isEmpty().takeIf { it }?.let {
             HintText("这一组现在没有歌了，返回再挑一个年份或年代吧。")
         }
         LazyColumn(
@@ -621,7 +622,7 @@ private fun DualEarPage(
                     "通知栏/锁屏有左右耳各自的播停与下一首（需通知权限）。",
             )
         }
-        if (sameSong) {
+        sameSong.takeIf { it }?.let {
             item {
                 HintText("左右耳现在是同一首，换一首才有双耳的乐趣哦。")
             }
@@ -702,7 +703,7 @@ private fun DualEarPage(
     }
 
     val side = EarSide.entries.firstOrNull { it.name == pickingSide }
-    if (side != null) {
+    side?.let { side ->
         SongPickerDialog(
             title = "给${side.label}选一首",
             pool = pool,
@@ -743,17 +744,20 @@ internal fun EarCard(
                     onClick = onPick,
                     modifier = Modifier.testTag("dualEarPick-${side.name}"),
                 ) {
-                    Text(if (state.song == null) "选一首" else "换一首")
+                    Text(
+                        listOf("换一首", "选一首")[(state.song == null).asBit()],
+                    )
                 }
             }
             val song = state.song
-            if (song == null) {
+            (song == null).takeIf { it }?.let {
                 Text(
                     "还没选歌",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
+            }
+            song?.let { song ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CoverImage(
                         model = song.coverUrl,
@@ -782,12 +786,13 @@ internal fun EarCard(
                         modifier = Modifier.testTag("dualEarToggle-${side.name}"),
                     ) {
                         Icon(
-                            imageVector = if (state.isPlaying) {
-                                Icons.Filled.Pause
-                            } else {
-                                Icons.Filled.PlayArrow
-                            },
-                            contentDescription = if (state.isPlaying) "暂停" else "播放",
+                            imageVector = listOf(
+                                Icons.Filled.PlayArrow,
+                                Icons.Filled.Pause,
+                            )[state.isPlaying.asBit()],
+                            contentDescription = listOf("播放", "暂停")[
+                                state.isPlaying.asBit()
+                            ],
                         )
                     }
                     IconButton(
@@ -801,7 +806,7 @@ internal fun EarCard(
                         )
                     }
                 }
-                if (state.isBuffering) {
+                state.isBuffering.takeIf { it }?.let {
                     Text(
                         "缓冲中…",
                         style = MaterialTheme.typography.labelSmall,
@@ -827,17 +832,15 @@ internal fun EarCard(
                     mutableFloatStateOf(-1f)
                 }
                 val duration = state.durationMs.coerceAtLeast(1L)
-                val progress = if (dragValue >= 0f) {
-                    dragValue
-                } else {
-                    (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
-                }
+                val progress = dragValue.takeIf { it >= 0f }
+                    ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
                 Slider(
                     value = progress,
                     modifier = Modifier.testTag("dualEarProgress-${side.name}"),
                     onValueChange = { dragValue = it },
                     onValueChangeFinished = {
-                        if (dragValue >= 0f) onSeek((dragValue * duration).toLong())
+                        dragValue.takeIf { it >= 0f }
+                            ?.let { onSeek((it * duration).toLong()) }
                         dragValue = -1f
                     },
                 )
@@ -857,13 +860,15 @@ internal fun EarCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (state.queueSize > 1) {
-                        "队列 ${state.queueIndex + 1}/${state.queueSize} · 播完自动下一首"
-                    } else if (state.song != null) {
-                        "单曲队列（资料库里多收藏几首就能续播）"
-                    } else {
-                        "选歌后按资料库队列续播"
-                    },
+                    // 队列文案表：0 没选歌 / 1 单曲 / 2 多首队列
+                    text = listOf(
+                        "选歌后按资料库队列续播",
+                        "单曲队列（资料库里多收藏几首就能续播）",
+                        "队列 ${state.queueIndex + 1}/${state.queueSize} · 播完自动下一首",
+                    )[
+                        (state.queueSize > 1).asBit() * 2 +
+                            (state.queueSize <= 1 && state.song != null).asBit()
+                    ],
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -903,14 +908,12 @@ private fun SongPickerDialog(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(pool, query) {
-        if (query.isBlank()) {
-            pool
-        } else {
+        query.takeIf { it.isNotBlank() }?.let { keyword ->
             pool.filter {
-                it.title.contains(query, ignoreCase = true) ||
-                    it.artist.contains(query, ignoreCase = true)
+                it.title.contains(keyword, ignoreCase = true) ||
+                    it.artist.contains(keyword, ignoreCase = true)
             }
-        }
+        } ?: pool
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -925,17 +928,17 @@ private fun SongPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                if (filtered.isEmpty()) {
+                filtered.isEmpty().takeIf { it }?.let {
                     Text(
-                        if (pool.isEmpty()) {
-                            "资料库里还没有歌，先收藏几首再来。"
-                        } else {
-                            "没找到，换个关键词试试。"
-                        },
+                        listOf(
+                            "没找到，换个关键词试试。",
+                            "资料库里还没有歌，先收藏几首再来。",
+                        )[pool.isEmpty().asBit()],
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
+                }
+                filtered.isNotEmpty().takeIf { it }?.let {
                     LazyColumn(Modifier.height(360.dp)) {
                         itemsIndexed(
                             filtered,
@@ -975,8 +978,9 @@ private fun DiaryPage(
     }
     // 已保存的日记被外部更新（如重进页面）时同步输入框，避免旧文本盖新
     LaunchedEffect(todayEntry?.updatedAtMs) {
-        val saved = todayEntry?.moodNote.orEmpty()
-        if (note.isBlank() && saved.isNotBlank()) note = saved
+        todayEntry?.moodNote.orEmpty()
+            .takeIf { note.isBlank() && it.isNotBlank() }
+            ?.let { note = it }
     }
 
     LazyColumn(
@@ -1033,7 +1037,11 @@ private fun DiaryPage(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (todayEntry == null) "记下今天" else "更新今天的日记")
+                        Text(
+                            listOf("更新今天的日记", "记下今天")[
+                                (todayEntry == null).asBit()
+                            ],
+                        )
                     }
                     Text(
                         "日记只存在本机，不上传。",
@@ -1046,7 +1054,7 @@ private fun DiaryPage(
         }
         item { SectionLabel("往日") }
         val past = entries.filter { it.dayStartMs != today.dayStartMs }
-        if (past.isEmpty()) {
+        past.isEmpty().takeIf { it }?.let {
             item { HintText("还没有往日的日记。写下今天，明天这里就有了第一页。") }
         }
         items(past, key = { it.dayStartMs }) { entry ->
@@ -1067,9 +1075,9 @@ private fun DiaryPage(
                             Text("删除")
                         }
                     }
-                    if (entry.moodNote.isNotBlank()) {
+                    entry.moodNote.takeIf { it.isNotBlank() }?.let { shown ->
                         Text(
-                            entry.moodNote,
+                            shown,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -1095,17 +1103,17 @@ private fun diarySummaryLine(
     playCount: Int,
     topTitle: String?,
     topArtist: String?,
-): String = buildString {
-    if (playCount <= 0 && listenedMs <= 0L) {
-        append("这天没有听歌记录")
-    } else {
-        append("听了 ${formatDuration(listenedMs)} · $playCount 次有效播放")
-    }
-    if (!topTitle.isNullOrBlank()) {
-        append(" · 最常听「$topTitle」")
-        if (!topArtist.isNullOrBlank()) append("（$topArtist）")
-    }
-}
+): String = listOfNotNull(
+    listOf(
+        "听了 ${formatDuration(listenedMs)} · $playCount 次有效播放",
+        "这天没有听歌记录",
+    )[(playCount <= 0 && listenedMs <= 0L).asBit()],
+    topTitle?.takeIf { it.isNotBlank() }?.let { title ->
+        " · 最常听「$title」" +
+            topArtist?.takeIf { it.isNotBlank() }
+                ?.let { "（$it）" }.orEmpty()
+    },
+).joinToString("")
 
 // 蓝牙场景
 
@@ -1132,22 +1140,22 @@ private fun ScenePage(
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     val current = output
-                    if (current == null) {
+                    (current == null).takeIf { it }?.let {
                         Text(
                             "没读到输出设备",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    } else {
+                    }
+                    current?.let { current ->
                         Text(current.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             when {
                                 current.hasDeviceProfile ->
                                     "已套用这台设备的专属档案（优先于场景）" +
-                                        if (current.keyIsAddress) {
-                                            "，按蓝牙地址识别"
-                                        } else {
-                                            "，系统没给地址、按名字识别（同名共用）"
-                                        }
+                                        listOf(
+                                            "，系统没给地址、按名字识别（同名共用）",
+                                            "，按蓝牙地址识别",
+                                        )[current.keyIsAddress.asBit()]
                                 current.kind == OutputKind.BLUETOOTH &&
                                     current.scene == null ->
                                     "蓝牙设备还没归类：告诉我它是耳机还是音箱，" +
@@ -1159,47 +1167,47 @@ private fun ScenePage(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (current.kind == OutputKind.BLUETOOTH &&
-                            current.deviceKey != null
-                        ) {
+                        (current.kind == OutputKind.BLUETOOTH &&
+                            current.deviceKey != null).takeIf { it }?.let {
                             Spacer(Modifier.height(8.dp))
                             OutlinedButton(
                                 onClick = {
-                                    if (viewModel.deviceSaveCurrentProfile()) {
-                                        onMessage(
-                                            "已把当前音量与 EQ 存为「${current.name}」" +
-                                                "的专属档案，之后连接自动套用",
-                                        )
-                                    } else {
-                                        onMessage(
+                                    onMessage(
+                                        listOf(
                                             "认不出这台设备（系统没给名字/地址），" +
                                                 "建不了专属档案",
-                                        )
-                                    }
+                                            "已把当前音量与 EQ 存为「${current.name}」" +
+                                                "的专属档案，之后连接自动套用",
+                                        )[
+                                            viewModel.deviceSaveCurrentProfile()
+                                                .asBit()
+                                        ],
+                                    )
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    if (current.hasDeviceProfile) {
-                                        "用当前音量与 EQ 更新专属档案"
-                                    } else {
-                                        "为这台设备建专属档案（当前音量与 EQ）"
-                                    },
+                                    listOf(
+                                        "为这台设备建专属档案（当前音量与 EQ）",
+                                        "用当前音量与 EQ 更新专属档案",
+                                    )[current.hasDeviceProfile.asBit()],
                                 )
                             }
                         }
-                        if (current.kind == OutputKind.BLUETOOTH) {
+                        (current.kind == OutputKind.BLUETOOTH)
+                            .takeIf { it }?.let {
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SceneKind.entries.forEach { kind ->
                                     val assigned =
                                         config.bluetoothAssignments[current.name] == kind
-                                    if (assigned) {
+                                    assigned.takeIf { it }?.let {
                                         Button(
                                             onClick = {},
                                             modifier = Modifier.weight(1f),
                                         ) { Text("它是${kind.label}") }
-                                    } else {
+                                    }
+                                    assigned.takeUnless { it }?.let {
                                         OutlinedButton(
                                             onClick = {
                                                 viewModel.sceneAssign(current.name, kind)
@@ -1254,7 +1262,7 @@ private fun ScenePage(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (output?.scene == kind) {
+                            (output?.scene == kind).takeIf { it }?.let {
                                 Text(
                                     "使用中",
                                     style = MaterialTheme.typography.labelSmall,
@@ -1263,7 +1271,7 @@ private fun ScenePage(
                             }
                         }
                         Text(
-                            "EQ：${if (profile.eqEnabled) "开" else "关"}" +
+                            "EQ：${listOf("关", "开")[profile.eqEnabled.asBit()]}" +
                                 (profile.eqCustomName?.let { " · $it" }
                                     ?: profile.eqPresetName?.let { " · 预设 $it" }
                                     ?: ""),
@@ -1308,7 +1316,7 @@ private fun ScenePage(
                 }
             }
         }
-        if (config.deviceProfiles.isNotEmpty()) {
+        config.deviceProfiles.isNotEmpty().takeIf { it }?.let {
             item { SectionLabel("每台设备的专属档案") }
             items(
                 config.deviceProfiles.values.toList(),
@@ -1329,12 +1337,14 @@ private fun ScenePage(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    (if (device.keyIsAddress) {
-                                        "按蓝牙地址识别"
-                                    } else {
-                                        "按名字识别（同名共用）"
-                                    }) +
-                                        " · EQ：${if (device.profile.eqEnabled) "开" else "关"}" +
+                                    listOf(
+                                        "按名字识别（同名共用）",
+                                        "按蓝牙地址识别",
+                                    )[device.keyIsAddress.asBit()] +
+                                        " · EQ：" +
+                                        listOf("关", "开")[
+                                            device.profile.eqEnabled.asBit()
+                                        ] +
                                         (device.profile.eqCustomName?.let { " · $it" }
                                             ?: device.profile.eqPresetName
                                                 ?.let { " · 预设 $it" }
@@ -1344,7 +1354,8 @@ private fun ScenePage(
                                         .onSurfaceVariant,
                                 )
                             }
-                            if (output?.deviceKey == device.deviceKey) {
+                            (output?.deviceKey == device.deviceKey)
+                                .takeIf { it }?.let {
                                 Text(
                                     "使用中",
                                     style = MaterialTheme.typography.labelSmall,
@@ -1406,7 +1417,7 @@ private fun ScenePage(
                 }
             }
         }
-        if (config.bluetoothAssignments.isNotEmpty()) {
+        config.bluetoothAssignments.isNotEmpty().takeIf { it }?.let {
             item { SectionLabel("已归类的蓝牙设备") }
             items(
                 config.bluetoothAssignments.entries.toList(),

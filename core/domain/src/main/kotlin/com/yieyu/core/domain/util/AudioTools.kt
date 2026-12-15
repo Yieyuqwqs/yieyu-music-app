@@ -64,22 +64,22 @@ object ClipPlanner {
         fadeInMs: Long,
         fadeOutMs: Long,
     ): Float {
-        if (sampleRate <= 0 || frameIndex < 0L) return 0f
-        var gain = 1f
+        frameIndex.takeIf { sampleRate > 0 && it >= 0L } ?: return 0f
         val fadeInFrames = fadeInMs * sampleRate / 1000L
-        if (fadeInFrames > 0L && frameIndex < fadeInFrames) {
-            val phase = frameIndex.toDouble() / fadeInFrames
-            gain = minOf(gain, sinGain(phase))
-        }
         val fadeOutFrames = fadeOutMs * sampleRate / 1000L
-        if (fadeOutFrames > 0L && totalFrames > 0L) {
-            val framesLeft = totalFrames - frameIndex
-            if (framesLeft <= fadeOutFrames) {
-                val phase = framesLeft.toDouble() / fadeOutFrames
-                gain = minOf(gain, sinGain(phase.coerceIn(0.0, 1.0)))
-            }
-        }
-        return gain.coerceIn(0f, 1f)
+        val framesLeft = totalFrames - frameIndex
+        // 增益候选取最小：常态 1 / 淡入曲线 / 淡出曲线
+        return listOfNotNull(
+            1f,
+            sinGain(frameIndex.toDouble() / fadeInFrames)
+                .takeIf { fadeInFrames > 0L && frameIndex < fadeInFrames },
+            sinGain(
+                (framesLeft.toDouble() / fadeOutFrames).coerceIn(0.0, 1.0),
+            ).takeIf {
+                fadeOutFrames > 0L && totalFrames > 0L &&
+                    framesLeft <= fadeOutFrames
+            },
+        ).min().coerceIn(0f, 1f)
     }
 
     /** sin(π/2 · x)：x=0 → 0，x=1 → 1，中段比线性更饱满 */
@@ -146,7 +146,8 @@ object TranscodePlanner {
         sourceSampleRate: Int,
         sourceChannels: Int,
     ): OutputSpec? {
-        if (sourceSampleRate <= 0 || sourceChannels <= 0) return null
+        sourceSampleRate.takeIf { it > 0 && sourceChannels > 0 }
+            ?: return null
         val channels = sourceChannels.coerceAtMost(MAX_OUTPUT_CHANNELS)
         val sampleRate = when (target) {
             TranscodeTarget.M4A_AAC -> when {
@@ -177,16 +178,13 @@ object TranscodePlanner {
         sampleRate: Int,
         channels: Int,
     ): Long? {
-        if (durationMs <= 0L) return null
+        durationMs.takeIf { it > 0L } ?: return null
         return when (target) {
             TranscodeTarget.M4A_AAC ->
                 durationMs * clampAacBitrate(aacBitrateBps) / 8000L
             TranscodeTarget.WAV_PCM16 ->
-                if (sampleRate <= 0 || channels <= 0) {
-                    null
-                } else {
-                    WAV_HEADER_BYTES + durationMs * sampleRate * channels * 2L / 1000L
-                }
+                (WAV_HEADER_BYTES + durationMs * sampleRate * channels * 2L / 1000L)
+                    .takeIf { sampleRate > 0 && channels > 0 }
         }
     }
 
@@ -261,8 +259,8 @@ class LinearResampler(
 
     /** 处理一块交织 PCM，返回重采样后的交织 PCM。恒等变换（同采样率）直接返回入参，不拷贝。 */
     fun process(input: FloatArray, frameCount: Int): FloatArray {
-        if (isIdentity) return input
-        if (frameCount <= 0) return FloatArray(0)
+        input.takeIf { isIdentity }?.let { return it }
+        frameCount.takeIf { it > 0 } ?: return FloatArray(0)
         val tail = tailFrame
         // 可用源帧 = tail（位置 consumedFrames-1）+ 本块 frameCount 帧
         val firstAvailablePos = consumedFrames - (tail != null).asBit()

@@ -60,7 +60,7 @@ object StemEngine {
             interleaved.size < channels -> "音频太短，无法分离"
             else -> null
         }
-        if (problem != null) return Result.Failure(problem)
+        problem?.let { return Result.Failure(it) }
         return withContext(Dispatchers.Default) {
             runSeparation(
                 vocalsModel, accompanimentModel, interleaved,
@@ -117,24 +117,23 @@ object StemEngine {
             NativeStem(accompanimentFile.absolutePath, threads)
         try {
             val loadError = vocalsSession.error ?: accompanimentSession.error
-            if (loadError != null) return Result.Failure(loadError)
+            loadError?.let { return Result.Failure(it) }
             for (chunk in 0 until chunkCount) {
                 coroutineContext.ensureActive()
                 fillPlanar(pcm, channels, frames, chunk, planar)
-                if (NativeStem.stft(planar, magnitude, real, imag) !=
-                    NativeStem.STATUS_OK
-                ) {
+                (NativeStem.stft(planar, magnitude, real, imag) !=
+                    NativeStem.STATUS_OK).takeIf { it }?.let { _ ->
                     return Result.Failure(NativeStem.lastError())
                 }
                 coroutineContext.ensureActive()
                 val vocalsStatus = vocalsSession.runChunk(magnitude, estimateVocals)
-                if (vocalsStatus != NativeStem.STATUS_OK) {
+                (vocalsStatus != NativeStem.STATUS_OK).takeIf { it }?.let { _ ->
                     return Result.Failure(NativeStem.lastError())
                 }
                 coroutineContext.ensureActive()
                 val accompanimentStatus =
                     accompanimentSession.runChunk(magnitude, estimateAccompaniment)
-                if (accompanimentStatus != NativeStem.STATUS_OK) {
+                (accompanimentStatus != NativeStem.STATUS_OK).takeIf { it }?.let { _ ->
                     return Result.Failure(NativeStem.lastError())
                 }
                 val istftStatus = NativeStem.istftPair(
@@ -142,7 +141,7 @@ object StemEngine {
                     carryVocals, carryAccompaniment, normCarry,
                     outVocals, outAccompaniment,
                 )
-                if (istftStatus != NativeStem.STATUS_OK) {
+                (istftStatus != NativeStem.STATUS_OK).takeIf { it }?.let { _ ->
                     return Result.Failure(NativeStem.lastError())
                 }
                 writeInterleaved(outVocals, vocals, chunk, frames)
@@ -171,7 +170,8 @@ object StemEngine {
             val left = pcm[(start + i) * channels]
             planar[i] = left
             planar[NativeStem.CHUNK_SAMPLES + i] =
-                if (channels == 2) pcm[(start + i) * channels + 1] else left
+                pcm.getOrElse((start + i) * channels + 1) { left }
+                    .takeIf { channels == 2 } ?: left
         }
     }
 

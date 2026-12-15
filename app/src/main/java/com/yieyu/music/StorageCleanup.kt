@@ -28,6 +28,7 @@ import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.FontStore
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.domain.util.asBit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -126,16 +127,13 @@ class StorageCleanupViewModel @Inject constructor(
                 backgroundLuminanceLow = null,
                 backgroundLuminanceHigh = null,
                 backgroundAccentArgb = null,
-                accentMode = if (it.accentMode == AccentMode.BACKGROUND) {
-                    AccentMode.MANUAL
-                } else {
-                    it.accentMode
-                },
-                accentArgb = if (it.accentMode == AccentMode.BACKGROUND) {
-                    it.manualAccentArgb
-                } else {
-                    it.accentArgb
-                },
+                // 背景强调色回退表：下标 = 原模式是 BACKGROUND asBit
+                accentMode = listOf(it.accentMode, AccentMode.MANUAL)[
+                    (it.accentMode == AccentMode.BACKGROUND).asBit()
+                ],
+                accentArgb = listOf(it.accentArgb, it.manualAccentArgb)[
+                    (it.accentMode == AccentMode.BACKGROUND).asBit()
+                ],
             )
         }
         deleteThemeFile(old.backgroundImagePath)
@@ -157,7 +155,8 @@ class StorageCleanupViewModel @Inject constructor(
             val ok = withContext(Dispatchers.IO) {
                 runCatching { block() }.getOrDefault(false)
             }
-            _message.value = if (ok) successMessage else "没能完成，文件可能正被占用"
+            _message.value = successMessage.takeIf { ok }
+                ?: "没能完成，文件可能正被占用"
             refresh()
         }
     }
@@ -168,12 +167,8 @@ class StorageCleanupViewModel @Inject constructor(
         val fonts = AppFont.entries
             .filter { it.downloadable }
             .mapNotNull { font ->
-                val file = FontStore.fileFor(context, font)
-                if (file?.isFile == true) {
-                    FontStorageItem(font, file.length(), font in inUseFonts)
-                } else {
-                    null
-                }
+                FontStore.fileFor(context, font)?.takeIf { it.isFile }
+                    ?.let { FontStorageItem(font, it.length(), font in inUseFonts) }
             }
         val partBytes = FontStore.dir(context).listFiles()
             ?.filter { it.isFile && it.name.endsWith(".part") }
@@ -218,12 +213,10 @@ class StorageCleanupViewModel @Inject constructor(
 
     /** 只删主题目录自己的文件，防路径被改过时误删别处 */
     private fun deleteThemeFile(path: String?) {
-        if (path.isNullOrBlank()) return
-        val file = File(path)
         val themeDir = File(context.filesDir, "theme").absolutePath
-        if (file.parentFile?.absolutePath == themeDir) {
-            runCatching { file.delete() }
-        }
+        path?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?.takeIf { it.parentFile?.absolutePath == themeDir }
+            ?.let { file -> runCatching { file.delete() } }
     }
 
     private companion object {
@@ -251,17 +244,15 @@ fun StorageCleanupSection(
 
     SettingsSectionTitle("字体占用")
     val current = usage
-    if (current == null) {
-        SettingsNote("正在统计…")
-    } else {
-        if (current.fonts.isEmpty() && current.fontPartBytes == 0L) {
+    current?.let { current ->
+        (current.fonts.isEmpty() && current.fontPartBytes == 0L).takeIf { it }?.let { _ ->
             SettingsNote("还没有下载字体（默认系统字体不占空间）")
         }
         current.fonts.forEach { item ->
             StorageRow(
                 title = item.font.label,
                 detail = formatSettingsBytes(item.sizeBytes) +
-                    if (item.inUse) " · 使用中，先在字体设置里切走才能删" else "",
+                    (" · 使用中，先在字体设置里切走才能删".takeIf { item.inUse } ?: ""),
                 actionLabel = "删除",
                 enabled = !item.inUse,
                 onAction = {
@@ -272,7 +263,7 @@ fun StorageCleanupSection(
                 },
             )
         }
-        if (current.fontPartBytes > 0) {
+        (current.fontPartBytes > 0).takeIf { it }?.let { _ ->
             StorageRow(
                 title = "字体下载残留",
                 detail = "${formatSettingsBytes(current.fontPartBytes)} · 未下完的半截文件",
@@ -288,10 +279,10 @@ fun StorageCleanupSection(
         SettingsInfoRow("字体合计", formatSettingsBytes(current.fontBytes))
 
         SettingsSectionTitle("背景与视频壁纸占用")
-        if (current.wallpaperBytes == 0L) {
+        (current.wallpaperBytes == 0L).takeIf { it }?.let { _ ->
             SettingsNote("没有背景图/视频壁纸（强调色渐变底不占空间）")
         }
-        if (current.backgroundImageBytes > 0) {
+        (current.backgroundImageBytes > 0).takeIf { it }?.let { _ ->
             StorageRow(
                 title = "背景图",
                 detail = formatSettingsBytes(current.backgroundImageBytes),
@@ -304,7 +295,7 @@ fun StorageCleanupSection(
                 },
             )
         }
-        if (current.videoWallpaperBytes > 0 || current.videoPosterBytes > 0) {
+        (current.videoWallpaperBytes > 0 || current.videoPosterBytes > 0).takeIf { it }?.let { _ ->
             StorageRow(
                 title = "视频壁纸",
                 detail = "视频 ${formatSettingsBytes(current.videoWallpaperBytes)}" +
@@ -318,7 +309,7 @@ fun StorageCleanupSection(
                 },
             )
         }
-        if (current.orphanThemeCount > 0) {
+        (current.orphanThemeCount > 0).takeIf { it }?.let { _ ->
             StorageRow(
                 title = "主题残留文件",
                 detail = "${current.orphanThemeCount} 个 · " +
@@ -334,10 +325,9 @@ fun StorageCleanupSection(
         }
 
         SettingsSectionTitle("崩溃日志占用")
-        if (current.crashLogCount == 0) {
+        (current.crashLogCount == 0).takeIf { it }?.let { _ ->
             SettingsNote("没有崩溃日志")
-        } else {
-            StorageRow(
+        } ?: StorageRow(
                 title = "崩溃日志",
                 detail = "${current.crashLogCount} 份 · " +
                     formatSettingsBytes(current.crashLogBytes),
@@ -349,8 +339,7 @@ fun StorageCleanupSection(
                     ) { viewModel.clearCrashLogs() }
                 },
             )
-        }
-    }
+    } ?: SettingsNote("正在统计…")
 
     message?.let { text ->
         Text(

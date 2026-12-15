@@ -26,28 +26,25 @@ object RecorderAudio {
 
     val SILENCE = Level(METER_FLOOR_DB, METER_FLOOR_DB)
 
-    fun levelOf(samples: ShortArray, count: Int): Level {
-        if (count <= 0) return SILENCE
-        var peak = 0
-        var sumSquares = 0.0
-        for (i in 0 until count) {
-            val value = samples[i].toInt()
-            val magnitude = if (value == Short.MIN_VALUE.toInt()) {
-                32768
-            } else {
-                kotlin.math.abs(value)
-            }
-            if (magnitude > peak) peak = magnitude
-            sumSquares += value.toDouble() * value
-        }
-        val peakDb = dbfs(peak / 32768.0)
-        val rmsDb = dbfs(sqrt(sumSquares / count) / 32768.0)
-        return Level(peakDb, rmsDb)
-    }
+    fun levelOf(samples: ShortArray, count: Int): Level =
+        count.takeIf { it > 0 }?.let { frames ->
+            // Int 域 abs(-32768)=32768，不必特判 Short.MIN_VALUE
+            val (peak, sumSquares) = (0 until frames)
+                .fold(0 to 0.0) { (peak, sum), i ->
+                    val value = samples[i].toInt()
+                    maxOf(peak, kotlin.math.abs(value)) to
+                        (sum + value.toDouble() * value)
+                }
+            Level(
+                peakDb = dbfs(peak / 32768.0),
+                rmsDb = dbfs(sqrt(sumSquares / frames) / 32768.0),
+            )
+        } ?: SILENCE
 
     private fun dbfs(ratio: Double): Float =
-        if (ratio <= 0.0) METER_FLOOR_DB
-        else (20.0 * log10(ratio)).toFloat().coerceIn(METER_FLOOR_DB, 0f)
+        ratio.takeIf { it > 0.0 }
+            ?.let { (20.0 * log10(it)).toFloat().coerceIn(METER_FLOOR_DB, 0f) }
+            ?: METER_FLOOR_DB
 
     /** 峰值保持衰减：每 tick 向当前峰值回落（电平表不闪烁的通例） */
     fun decayPeak(heldDb: Float, currentDb: Float, decayDbPerTick: Float = 1.5f): Float =
@@ -95,36 +92,34 @@ object RecorderAudio {
         ByteArray(4) { i -> (value ushr (8 * i)).toByte() }
 
     /** 从 WAV 头字节解析时长（录音列表用）；不是 WAV 返回 null */
-    fun wavDurationMs(header: ByteArray, fileBytes: Long): Long? {
-        if (header.size < 44) return null
-        if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-            String(header, 8, 4, Charsets.US_ASCII) != "WAVE"
-        ) {
-            return null
+    fun wavDurationMs(header: ByteArray, fileBytes: Long): Long? =
+        header.takeIf {
+            it.size >= 44 &&
+                String(it, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(it, 8, 4, Charsets.US_ASCII) == "WAVE"
+        }?.let { bytes ->
+            (0 until 4).fold(0L) { acc, i ->
+                acc or ((bytes[28 + i].toLong() and 0xFF) shl (8 * i))
+            }.takeIf { it > 0L }
+                ?.let { byteRate -> (fileBytes - 44).coerceAtLeast(0L) * 1000L / byteRate }
         }
-        val byteRate = (0 until 4).fold(0L) { acc, i ->
-            acc or ((header[28 + i].toLong() and 0xFF) shl (8 * i))
-        }
-        if (byteRate <= 0L) return null
-        val dataBytes = (fileBytes - 44).coerceAtLeast(0L)
-        return dataBytes * 1000L / byteRate
-    }
 
     /** 从 FLAC 头解析时长：STREAMINFO 的采样率 + 总样本数。总样本为 0（录制中未回填/异常中断）返回 null，
      * 界面不编造时长。 */
-    fun flacDurationMs(header: ByteArray): Long? {
-        if (header.size < 4 + 4 + FlacEncoder.STREAMINFO_SIZE) return null
-        if (String(header, 0, 4, Charsets.US_ASCII) != "fLaC") return null
-        var packed = 0L
-        for (i in 0 until 8) {
-            packed = (packed shl 8) or
-                (header[FlacEncoder.TOTAL_SAMPLES_OFFSET + i].toLong() and 0xFF)
+    fun flacDurationMs(header: ByteArray): Long? =
+        header.takeIf {
+            it.size >= 4 + 4 + FlacEncoder.STREAMINFO_SIZE &&
+                String(it, 0, 4, Charsets.US_ASCII) == "fLaC"
+        }?.let { bytes ->
+            val packed = (0 until 8).fold(0L) { acc, i ->
+                (acc shl 8) or
+                    (bytes[FlacEncoder.TOTAL_SAMPLES_OFFSET + i].toLong() and 0xFF)
+            }
+            val sampleRate = (packed ushr 44).toInt()
+            val totalSamples = packed and ((1L shl 36) - 1)
+            totalSamples.takeIf { sampleRate > 0 && it > 0L }
+                ?.let { it * 1000L / sampleRate }
         }
-        val sampleRate = (packed ushr 44).toInt()
-        val totalSamples = packed and ((1L shl 36) - 1)
-        if (sampleRate <= 0 || totalSamples <= 0L) return null
-        return totalSamples * 1000L / sampleRate
-    }
 
     /** 录音文件名：录音_20261212_013045.wav（本地时间由调用方格式化传入） */
     fun recordingFileName(timestampLabel: String, format: RecordingFormat): String =
@@ -136,11 +131,9 @@ object RecorderAudio {
         val hours = totalSeconds / 3600
         val minutes = (totalSeconds % 3600) / 60
         val seconds = totalSeconds % 60
-        return if (hours > 0) {
-            "%d:%02d:%02d".format(hours, minutes, seconds)
-        } else {
-            "%d:%02d".format(minutes, seconds)
-        }
+        return hours.takeIf { it > 0 }
+            ?.let { "%d:%02d:%02d".format(it, minutes, seconds) }
+            ?: "%d:%02d".format(minutes, seconds)
     }
 }
 

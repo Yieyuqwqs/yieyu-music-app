@@ -176,11 +176,8 @@ class PracticeHearingViewModel @Inject constructor(
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         _state.update {
             it.copy(
-                systemVolumeRatio = if (max > 0) {
-                    current.toFloat() / max
-                } else {
-                    0f
-                },
+                systemVolumeRatio = max.takeIf { it > 0 }
+                    ?.let { current.toFloat() / it } ?: 0f,
             )
         }
     }
@@ -392,11 +389,9 @@ class PracticeHearingViewModel @Inject constructor(
                         )
                     }
                     message(
-                        if (outcome.ready.fromCache) {
-                            "《${song.title}》双轨已在缓存，可直接切换人声/伴奏"
-                        } else {
-                            "《${song.title}》分离完成，可切换人声/伴奏"
-                        },
+                        "《${song.title}》双轨已在缓存，可直接切换人声/伴奏"
+                            .takeIf { outcome.ready.fromCache }
+                            ?: "《${song.title}》分离完成，可切换人声/伴奏",
                     )
                 }
                 is StemSeparator.Outcome.Failure -> _state.update {
@@ -461,26 +456,25 @@ class PracticeHearingViewModel @Inject constructor(
 
     /** 伴奏开关：开 = 人声消除档；关 = 恢复进入前的人声设置 */
     fun setAccompaniment(on: Boolean) {
-        if (on) {
-            val options = audioEffectSettings.options()
-            if (options.vocalMode != 1) {
-                prefs.edit()
-                    .putInt(KEY_PREV_VOCAL_MODE, options.vocalMode)
-                    .putFloat(KEY_PREV_VOCAL_STRENGTH, options.vocalStrength)
-                    .apply()
-            }
+        on.takeIf { it }?.let { _ ->
+            audioEffectSettings.options().takeIf { it.vocalMode != 1 }
+                ?.let { options ->
+                    prefs.edit()
+                        .putInt(KEY_PREV_VOCAL_MODE, options.vocalMode)
+                        .putFloat(KEY_PREV_VOCAL_STRENGTH, options.vocalStrength)
+                        .apply()
+                }
             player.setVocal(1, _state.value.vocalStrength)
-        } else {
-            player.setVocal(
-                prefs.getInt(KEY_PREV_VOCAL_MODE, 0),
-                prefs.getFloat(KEY_PREV_VOCAL_STRENGTH, 0.8f),
-            )
-        }
+        } ?: player.setVocal(
+            prefs.getInt(KEY_PREV_VOCAL_MODE, 0),
+            prefs.getFloat(KEY_PREV_VOCAL_STRENGTH, 0.8f),
+        )
     }
 
     fun setVocalStrength(strength: Float) {
         _state.update { it.copy(vocalStrength = strength) }
-        if (_state.value.accompanimentOn) player.setVocal(1, strength)
+        _state.value.accompanimentOn.takeIf { it }
+            ?.let { player.setVocal(1, strength) }
     }
 
     /** 进入 K歌前伴奏是否本来就开着（退出时据此决定是否恢复） */
@@ -488,7 +482,7 @@ class PracticeHearingViewModel @Inject constructor(
 
     /** 一键 K歌：伴奏（人声消除）+ 大字歌词（界面）+ 录音打分一键组合进入。 */
     fun enterKaraoke() {
-        if (_state.value.karaokeOn) return
+        _state.value.karaokeOn.takeIf { it }?.let { _ -> return }
         karaokePrevAccompaniment = _state.value.accompanimentOn
         setAccompaniment(true)
         _state.update { it.copy(karaokeOn = true) }
@@ -501,19 +495,21 @@ class PracticeHearingViewModel @Inject constructor(
 
     /** 退出 K歌：停录音打分，恢复进入前的人声设置 */
     fun exitKaraoke() {
-        if (!_state.value.karaokeOn) return
-        if (_state.value.isRecording) stopRecording()
-        if (!karaokePrevAccompaniment) setAccompaniment(false)
+        _state.value.karaokeOn.takeUnless { it }?.let { _ -> return }
+        _state.value.isRecording.takeIf { it }?.let { stopRecording() }
+        karaokePrevAccompaniment.takeUnless { it }
+            ?.let { setAccompaniment(false) }
         _state.update { it.copy(karaokeOn = false) }
         message("已退出 K歌，恢复进入前的人声设置")
     }
 
     fun toggleRecording() {
-        if (_state.value.isRecording) stopRecording() else startRecording()
+        _state.value.isRecording.takeIf { it }
+            ?.let { stopRecording() } ?: startRecording()
     }
 
     private fun startRecording() {
-        if (!hasMicPermission()) {
+        hasMicPermission().takeUnless { it }?.let { _ ->
             message("还没有麦克风权限，点「开始练歌」时授权后才能录音打分")
             return
         }
@@ -569,7 +565,7 @@ class PracticeHearingViewModel @Inject constructor(
             }
             return
         }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        (recorder.state != AudioRecord.STATE_INITIALIZED).takeIf { it }?.let { _ ->
             recorder.release()
             withContext(Dispatchers.Main) {
                 _state.update { it.copy(isRecording = false) }
@@ -598,7 +594,8 @@ class PracticeHearingViewModel @Inject constructor(
                     ) {
                         val read = recorder.read(hopBuffer, 0, hop)
                         if (read <= 0) {
-                            if (read < 0) failure = "录音读取出错（$read）"
+                            failure = "录音读取出错（$read）"
+                                .takeIf { read < 0 } ?: failure
                             break
                         }
                         for (i in 0 until read) {
@@ -615,16 +612,13 @@ class PracticeHearingViewModel @Inject constructor(
                         filled += read
                         totalSamples += read
                         hopCount++
-                        if (filled >= frameSize) {
+                        (filled >= frameSize).takeIf { it }?.let { _ ->
                             val atSeconds = totalSamples.toFloat() / sampleRate
                             val pitch = PitchDetection.detect(frame, sampleRate)
                             scorer.add(pitch, atSeconds)
-                            if (hopCount % 4 == 0) {
-                                val result = if (hopCount % 20 == 0) {
-                                    scorer.result()
-                                } else {
-                                    null
-                                }
+                            (hopCount % 4 == 0).takeIf { it }?.let { _ ->
+                                val result = hopCount.takeIf { it % 20 == 0 }
+                                    ?.let { scorer.result() }
                                 withContext(Dispatchers.Main) {
                                     _state.update {
                                         it.copy(
@@ -703,17 +697,17 @@ class PracticeHearingViewModel @Inject constructor(
         File(File(context.cacheDir, "practice"), "last-practice.wav")
 
     fun toggleRecordingPlayback() {
-        if (_state.value.isPlayingRecording) {
+        _state.value.isPlayingRecording.takeIf { it }?.let { _ ->
             stopRecordingPlayback()
             return
         }
         val file = recordingFile()
-        if (!file.exists()) {
+        file.exists().takeUnless { it }?.let { _ ->
             message("还没有录音，先练一次")
             return
         }
         // 回放录音时暂停伴奏，避免两路声音叠在一起
-        if (player.state.value.isPlaying) player.pause()
+        player.state.value.isPlaying.takeIf { it }?.let { player.pause() }
         val mp = MediaPlayer()
         try {
             mp.setDataSource(file.absolutePath)
@@ -742,14 +736,14 @@ class PracticeHearingViewModel @Inject constructor(
     // ------------------------------------------------------------ 现场模式
 
     fun setLiveVenue(venue: LiveMode.Venue?) {
-        if (venue == null) {
+        venue ?: run {
             restoreEffectSnapshot()
             prefs.edit().remove(KEY_LIVE_VENUE).apply()
             _state.update { it.copy(liveVenue = null) }
             message("现场模式已关，已恢复之前的混响/环绕设置")
             return
         }
-        if (_state.value.liveVenue == null) saveEffectSnapshot()
+        _state.value.liveVenue ?: saveEffectSnapshot()
         prefs.edit().putString(KEY_LIVE_VENUE, venue.name).apply()
         _state.update { it.copy(liveVenue = venue) }
         applyLiveRecipe(venue, _state.value.liveIntensity)
@@ -757,7 +751,7 @@ class PracticeHearingViewModel @Inject constructor(
 
     fun setLiveIntensity(intensity: Float, commit: Boolean) {
         _state.update { it.copy(liveIntensity = intensity) }
-        if (!commit) return
+        commit.takeUnless { it }?.let { _ -> return }
         prefs.edit().putFloat(KEY_LIVE_INTENSITY, intensity).apply()
         _state.value.liveVenue?.let { applyLiveRecipe(it, intensity) }
     }
@@ -787,7 +781,7 @@ class PracticeHearingViewModel @Inject constructor(
     }
 
     private fun restoreEffectSnapshot() {
-        if (!prefs.contains(KEY_SNAP_REVERB_PRESET)) return
+        prefs.contains(KEY_SNAP_REVERB_PRESET).takeUnless { it }?.let { _ -> return }
         player.setReverb(
             prefs.getInt(KEY_SNAP_REVERB_PRESET, 0),
             prefs.getFloat(KEY_SNAP_REVERB_WET, 0.35f),
@@ -813,7 +807,7 @@ class PracticeHearingViewModel @Inject constructor(
     // ------------------------------------------------------------ 听力测试
 
     fun startHearingTest() {
-        if (player.state.value.isPlaying) {
+        player.state.value.isPlaying.takeIf { it }?.let {
             player.pause()
             message("已暂停音乐，安静环境下测更准；请戴好耳机")
         }
@@ -841,13 +835,10 @@ class PracticeHearingViewModel @Inject constructor(
 
     fun answerHearing(heard: Boolean) {
         val session = hearingSession ?: return
-        if (_state.value.hearingPhase != HearingPhase.AWAITING_ANSWER) return
+        (_state.value.hearingPhase != HearingPhase.AWAITING_ANSWER).takeIf { it }?.let { _ -> return }
         session.answer(heard)
-        if (session.isFinished) {
-            finishHearingTest(session)
-        } else {
-            playCurrentTone()
-        }
+        session.isFinished.takeIf { it }
+            ?.let { finishHearingTest(session) } ?: playCurrentTone()
     }
 
     private fun finishHearingTest(session: HearingCare.HearingTestSession) {
@@ -870,11 +861,9 @@ class PracticeHearingViewModel @Inject constructor(
         }
         val spread = HearingCare.thresholdSpreadDb(session.thresholds)
         message(
-            if (spread < 10f) {
-                "各频段阈值接近，个人 EQ 接近平坦（听力均衡）"
-            } else {
-                "测试完成，可应用个人 EQ 补偿不敏感的频段"
-            },
+            "各频段阈值接近，个人 EQ 接近平坦（听力均衡）"
+                .takeIf { spread < 10f }
+                ?: "测试完成，可应用个人 EQ 补偿不敏感的频段",
         )
     }
 
@@ -893,9 +882,8 @@ class PracticeHearingViewModel @Inject constructor(
         }
         viewModelScope.launch {
             playTone(freq, levelDb)
-            if (hearingSession === session &&
-                _state.value.hearingPhase == HearingPhase.PLAYING_TONE
-            ) {
+            (hearingSession === session &&
+                _state.value.hearingPhase == HearingPhase.PLAYING_TONE).takeIf { it }?.let { _ ->
                 _state.update { it.copy(hearingPhase = HearingPhase.AWAITING_ANSWER) }
             }
         }
@@ -952,13 +940,14 @@ class PracticeHearingViewModel @Inject constructor(
 
     /** 应用个人 EQ：先快照当前 EQ，恢复时原样还回 */
     fun applyPersonalEq() {
-        val raw = prefs.getString(KEY_PERSONAL_EQ_GAINS, null)
-        val gains = raw?.split(",")?.mapNotNull { it.toFloatOrNull() }
-        if (gains == null || gains.size != 31) {
-            message("还没有听力测试结果，先完成一次测试")
-            return
-        }
-        if (!prefs.getBoolean(KEY_PERSONAL_EQ_APPLIED, false)) {
+        val gains = prefs.getString(KEY_PERSONAL_EQ_GAINS, null)
+            ?.split(",")?.mapNotNull { it.toFloatOrNull() }
+            ?.takeIf { it.size == 31 }
+            ?: run {
+                message("还没有听力测试结果，先完成一次测试")
+                return
+            }
+        prefs.getBoolean(KEY_PERSONAL_EQ_APPLIED, false).takeUnless { it }?.let {
             val o = audioEffectSettings.options()
             prefs.edit()
                 .putBoolean(KEY_SNAP_EQ_ENABLED, o.eqEnabled)
@@ -984,10 +973,11 @@ class PracticeHearingViewModel @Inject constructor(
     fun restorePreviousEq() {
         val gains = prefs.getString(KEY_SNAP_EQ_GAINS, null)
             ?.split(",")?.mapNotNull { it.toFloatOrNull() }
-        if (gains == null || gains.size != 31) {
-            message("没有可恢复的 EQ 快照")
-            return
-        }
+            ?.takeIf { it.size == 31 }
+            ?: run {
+                message("没有可恢复的 EQ 快照")
+                return
+            }
         player.setEq(
             enabled = prefs.getBoolean(KEY_SNAP_EQ_ENABLED, false),
             gainsDb = gains.toFloatArray(),
@@ -1001,7 +991,7 @@ class PracticeHearingViewModel @Inject constructor(
 
     override fun onCleared() {
         // 页面销毁时 K歌还没退出：恢复人声设置，别把伴奏留给日常播放
-        if (_state.value.karaokeOn && !karaokePrevAccompaniment) {
+        (_state.value.karaokeOn && !karaokePrevAccompaniment).takeIf { it }?.let { _ ->
             runCatching { setAccompaniment(false) }
         }
         stopRequested = true

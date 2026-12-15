@@ -63,16 +63,16 @@ object SongNoteLogic {
 
     private fun sanitizeOne(note: SongNote): SongNote? {
         val text = note.text.trim().take(MAX_TEXT_LENGTH)
-        if (text.isEmpty() || note.id.isBlank() || note.songId.isBlank()) return null
-        return note.copy(
-            sourceName = note.sourceName.trim().ifBlank { "NETEASE" },
-            songTitle = note.songTitle.trim().take(200),
-            songArtist = note.songArtist.trim().take(200),
-            positionMs = note.positionMs.coerceIn(0L, MAX_POSITION_MS),
-            text = text,
-            createdAtMs = note.createdAtMs.coerceAtLeast(0L),
-            updatedAtMs = note.updatedAtMs.coerceAtLeast(0L),
-        )
+        return note.takeIf { text.isNotEmpty() && it.id.isNotBlank() && it.songId.isNotBlank() }
+            ?.copy(
+                sourceName = note.sourceName.trim().ifBlank { "NETEASE" },
+                songTitle = note.songTitle.trim().take(200),
+                songArtist = note.songArtist.trim().take(200),
+                positionMs = note.positionMs.coerceIn(0L, MAX_POSITION_MS),
+                text = text,
+                createdAtMs = note.createdAtMs.coerceAtLeast(0L),
+                updatedAtMs = note.updatedAtMs.coerceAtLeast(0L),
+            )
     }
 
     private fun trim(notes: List<SongNote>): List<SongNote> {
@@ -118,12 +118,11 @@ object SongNoteCodec {
             ).joinToString(FIELD.toString())
         }
 
-    fun decode(raw: String?): List<SongNote> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return SongNoteLogic.sanitize(
-            raw.lineSequence().mapNotNull { line ->
-                val f = line.split(FIELD)
-                if (f.size < 9) return@mapNotNull null
+    fun decode(raw: String?): List<SongNote> =
+        SongNoteLogic.sanitize(
+            raw.orEmpty().lineSequence().mapNotNull { line ->
+                val f = line.split(FIELD).takeIf { it.size >= 9 }
+                    ?: return@mapNotNull null
                 SongNote(
                     id = unescape(f[0]),
                     sourceName = unescape(f[1]),
@@ -137,7 +136,6 @@ object SongNoteCodec {
                 )
             }.toList(),
         )
-    }
 
     private fun escape(value: String): String = TabFieldCodec.escape(value)
 

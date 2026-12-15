@@ -71,7 +71,7 @@ class CustomSourceStore(
     suspend fun updateFromOrigin(id: String): CustomSource {
         val existing = _sources.value.firstOrNull { it.id == id }
             ?: throw CustomSourceException("这个自定义源不存在了")
-        if (existing.originUrl.isBlank()) {
+        existing.originUrl.takeIf { it.isBlank() }?.let {
             throw CustomSourceException("这个源不是链接导入的，没有可更新的地址")
         }
         return try {
@@ -103,7 +103,7 @@ class CustomSourceStore(
         } catch (e: CustomSourceException) {
             throw CustomSourceException("${action}失败（下载脚本）：${e.message}")
         }
-        if (response.statusCode !in 200..299) {
+        response.statusCode.takeIf { it !in 200..299 }?.let {
             throw CustomSourceException(
                 "${action}失败（下载脚本）：HTTP ${response.statusCode}" +
                     " ${response.statusMessage}"
@@ -124,8 +124,11 @@ class CustomSourceStore(
                 throw CustomSourceException("${action}失败：${e.message}")
             }
         } ?: response.bodyText
-        if (text.isBlank()) throw CustomSourceException("${action}失败：链接里没有脚本内容")
-        if (text.trimStart { it.isWhitespace() || it == '\uFEFF' }.startsWith("<")) {
+        text.takeIf { it.isBlank() }?.let {
+            throw CustomSourceException("${action}失败：链接里没有脚本内容")
+        }
+        text.trimStart { it.isWhitespace() || it == '\uFEFF' }
+            .takeIf { it.startsWith("<") }?.let {
             throw CustomSourceException(
                 "${action}失败：链接返回的是网页不是脚本文件" +
                     "（GitHub 等站点要用 raw 原始文件链接）",
@@ -138,8 +141,10 @@ class CustomSourceStore(
      * 补 https 而不是让沙箱策略回一句「已拒绝未知协议」；带了别的协议或混有空格则点名说清。 */
     private fun normalizeImportUrl(url: String): String {
         val trimmed = url.trim()
-        if (trimmed.isEmpty()) throw CustomSourceException("链接导入失败：链接是空的")
-        if (trimmed.any { it.isWhitespace() }) {
+        trimmed.takeIf { it.isEmpty() }?.let {
+            throw CustomSourceException("链接导入失败：链接是空的")
+        }
+        trimmed.takeIf { it.any { ch -> ch.isWhitespace() } }?.let {
             throw CustomSourceException("链接导入失败：链接里混有空格，请检查是否复制完整")
         }
         return when {
@@ -160,19 +165,16 @@ class CustomSourceStore(
     }
 
     private fun percentDecode(text: String): String {
-        if ('%' !in text) return text
+        text.takeIf { '%' !in it }?.let { return it }
         val bytes = java.io.ByteArrayOutputStream()
         var i = 0
         while (i < text.length) {
-            val hex = if (text[i] == '%' && i + 2 < text.length) {
-                text.substring(i + 1, i + 3).toIntOrNull(16)
-            } else {
-                null
-            }
-            if (hex != null) {
-                bytes.write(hex)
+            val hex = text[i].takeIf { it == '%' && i + 2 < text.length }
+                ?.let { text.substring(i + 1, i + 3).toIntOrNull(16) }
+            hex?.let {
+                bytes.write(it)
                 i += 3
-            } else {
+            } ?: run {
                 bytes.write(text[i].toString().toByteArray(Charsets.UTF_8))
                 i++
             }
@@ -320,7 +322,7 @@ class CustomSourceStore(
         }
         // 索引先落盘再删文件：反过来索引写失败回滚后，源还在、
         // 脚本却没了。文件删不掉只是留个孤儿，不影响一致性。
-        if (deleted) {
+        deleted.takeIf { it }?.let {
             withContext(Dispatchers.IO) { runCatching { scriptFile(id).delete() } }
         }
     }
@@ -381,12 +383,12 @@ class CustomSourceStore(
         withContext(NonCancellable + Dispatchers.IO) {
             val previous = _sources.value
             val updated = transform(previous)
-            if (updated == previous) return@withContext
+            updated.takeIf { it == previous }?.let { return@withContext }
             _sources.value = updated
             try {
                 persistLocked()
             } catch (e: Exception) {
-                if (!bestEffort) {
+                bestEffort.takeUnless { it }?.let {
                     _sources.value = previous
                     throw CustomSourceException(
                         "保存失败：${e.message ?: e.javaClass.simpleName}",
@@ -398,9 +400,9 @@ class CustomSourceStore(
 
     /** 读脚本正文；文件丢了返回 null（索引与文件不一致时如实暴露） */
     suspend fun readScript(id: String): String? = withContext(Dispatchers.IO) {
-        val file = scriptFile(id)
-        if (!file.isFile) return@withContext null
-        if (file.length() > SandboxLimits.MAX_SCRIPT_BYTES) {
+        val file = scriptFile(id).takeIf { it.isFile }
+            ?: return@withContext null
+        file.length().takeIf { it > SandboxLimits.MAX_SCRIPT_BYTES }?.let {
             throw CustomSourceException(
                 "自定义源脚本文件异常过大（${file.length() / 1024}KB），" +
                     "请删除后重新导入",
@@ -434,13 +436,14 @@ class CustomSourceStore(
         // 构造期调用（Hilt 注入即触发）：索引损坏/读失败只降级，
         // 绝不能让设置页入口因为一份坏索引崩掉
         val loaded = readIndex(indexFile()) ?: readIndex(backupIndexFile())
-        if (loaded == null) {
+            ?: run {
             // 索引与备份都读不开：把坏索引留一份副本再降级为空，
             // 免得下一次导入落盘直接把唯一的数据痕迹覆盖掉
             runCatching {
                 val index = indexFile()
                 val corrupt = File(directory, "index.json.corrupt")
-                if (index.isFile && !corrupt.exists()) index.copyTo(corrupt)
+                index.takeIf { it.isFile && !corrupt.exists() }
+                    ?.let { it.copyTo(corrupt) }
             }
             _sources.value = emptyList()
             return
@@ -454,9 +457,8 @@ class CustomSourceStore(
             }
             .distinctBy { it.id }
             .map { source ->
-                if (scriptFile(source.id).isFile) {
-                    source
-                } else {
+                scriptFile(source.id).takeIf { it.isFile }?.let { source }
+                    ?: run {
                     // 脚本文件丢了如实留着这条（禁用 + 点名原因），用户还能更新恢复或删除；以前静默过滤，
                     // 源凭空消失且下次落盘把索引里的痕迹也抹掉
                     source.copy(
@@ -471,9 +473,9 @@ class CustomSourceStore(
 
     /** 读一份索引；文件不存在/不是 JSON 对象/结构不对都返回 null 交给备份兜底 */
     private fun readIndex(file: File): List<CustomSource>? = runCatching {
-        if (!file.isFile || file.length() > SandboxLimits.MAX_IMPORTED_BYTES * 2) {
-            return null
-        }
+        file.takeUnless {
+            it.isFile && it.length() <= SandboxLimits.MAX_IMPORTED_BYTES * 2
+        }?.let { return null }
         val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject
             ?: return null
         val array = root["sources"] as? JsonArray ?: return null
@@ -492,8 +494,8 @@ class CustomSourceStore(
         // 替换前把当前这份好索引轮换成 .bak：新索引写坏/写一半断电时，启动还能按上一份恢复，
         // 而不是全部源凭空消失。当前索引本身已坏时不轮换，免得把好备份冲掉。
         val index = indexFile()
-        if (index.isFile && readIndex(index) != null) {
-            runCatching { index.copyTo(backupIndexFile(), overwrite = true) }
+        index.takeIf { it.isFile && readIndex(it) != null }?.let {
+            runCatching { it.copyTo(backupIndexFile(), overwrite = true) }
         }
         replaceFile(tmp, index)
     }
@@ -501,9 +503,9 @@ class CustomSourceStore(
     /** 临时文件替换目标：rename 在同目录内是原子的。个别文件系统不允许覆盖 rename 时退回删后
      * rename——中间断电也还有 .bak 兜底；绝不直写截断目标文件，那正是索引写坏一半的来源。 */
     private fun replaceFile(tmp: File, target: File) {
-        if (tmp.renameTo(target)) return
+        tmp.renameTo(target).takeIf { it }?.let { return }
         target.delete()
-        if (!tmp.renameTo(target)) {
+        tmp.renameTo(target).takeUnless { it }?.let {
             tmp.delete()
             throw IOException("无法写入 ${target.name}")
         }

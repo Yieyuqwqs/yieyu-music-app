@@ -68,52 +68,47 @@ object SongMatcher {
     /** 判断 [candidate] 是否与 [target] 同曲；不同曲返回 null。同平台同 id 不是「换源候选」，
      * 也返回 null（调用方按平台过滤，这里再兜一层，免得手动列表里出现自己）。 */
     fun assess(target: Song, candidate: Song): MatchAssessment? {
-        if (target.source == candidate.source && target.id == candidate.id) return null
-
         val targetTitle = parseTitle(target.title)
         val candidateTitle = parseTitle(candidate.title)
-        if (targetTitle.core.isEmpty() || targetTitle.core != candidateTitle.core) return null
-
-        // 不同录音的版本标记单边出现 → 不是同一版本，直接否决
-        if (targetTitle.recordingTags != candidateTitle.recordingTags) return null
-
-        val downgrades = mutableListOf<MatchDowngrade>()
-        if (targetTitle.qualifiers != candidateTitle.qualifiers) {
-            downgrades += MatchDowngrade.VERSION_QUALIFIER
-        }
+        // 否决表：同平台同 id / 核心名对不上 / 不同录音版本标记单边出现
+        val vetoed = listOf(
+            target.source == candidate.source && target.id == candidate.id,
+            targetTitle.core.isEmpty() || targetTitle.core != candidateTitle.core,
+            targetTitle.recordingTags != candidateTitle.recordingTags,
+        ).any { it }
+        if (vetoed) return null
 
         // 歌手：两边都已知且无交集 = 同名异曲，否决；一方未知只降级
         val targetArtists = parseArtists(target.artist) + targetTitle.featured
         val candidateArtists = parseArtists(candidate.artist) + candidateTitle.featured
-        when {
-            targetArtists.isEmpty() || candidateArtists.isEmpty() ->
-                downgrades += MatchDowngrade.UNKNOWN_ARTIST
-            targetArtists.intersect(candidateArtists).isEmpty() -> return null
-        }
+        val artistUnknown = targetArtists.isEmpty() || candidateArtists.isEmpty()
+        val artistVeto = !artistUnknown &&
+            targetArtists.intersect(candidateArtists).isEmpty()
 
-        var durationDiffMs: Long? = null
-        if (target.durationMs > 0 && candidate.durationMs > 0) {
-            val diff = abs(target.durationMs - candidate.durationMs)
-            durationDiffMs = diff
-            // 比例基数是目标曲时长：用较长一方会让候选越长容差越大，
-            // 边界表（240s 的 1.5%=3.6s）随候选时长漂移
-            val base = target.durationMs.toDouble()
-            when {
-                diff <= minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong())) -> Unit
-                diff <= maxOf(WEAK_DIFF_MS, (base * WEAK_RATIO).toLong()) ->
-                    downgrades += MatchDowngrade.DURATION_GAP
-                else -> return null
-            }
-        } else {
-            downgrades += MatchDowngrade.MISSING_DURATION
-        }
+        val durationDiffMs = listOf(target.durationMs, candidate.durationMs)
+            .takeIf { durations -> durations.all { it > 0 } }
+            ?.let { abs(target.durationMs - candidate.durationMs) }
+        // 比例基数是目标曲时长：用较长一方会让候选越长容差越大，
+        // 边界表（240s 的 1.5%=3.6s）随候选时长漂移
+        val base = target.durationMs.toDouble()
+        val strongLimit = minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong()))
+        val weakLimit = maxOf(WEAK_DIFF_MS, (base * WEAK_RATIO).toLong())
+        val durationVeto = durationDiffMs?.let { it > weakLimit } ?: false
+        if (artistVeto || durationVeto) return null
 
+        val downgrades = listOfNotNull(
+            MatchDowngrade.VERSION_QUALIFIER
+                .takeIf { targetTitle.qualifiers != candidateTitle.qualifiers },
+            MatchDowngrade.UNKNOWN_ARTIST.takeIf { artistUnknown },
+            MatchDowngrade.DURATION_GAP
+                .takeIf { durationDiffMs?.let { it > strongLimit } ?: false },
+            MatchDowngrade.MISSING_DURATION.takeIf { durationDiffMs == null },
+        )
         return MatchAssessment(
-            confidence = if (downgrades.isEmpty()) {
-                MatchConfidence.HIGH
-            } else {
-                MatchConfidence.MEDIUM
-            },
+            // 降级数 0 -> HIGH，>=1 -> MEDIUM
+            confidence = listOf(MatchConfidence.HIGH, MatchConfidence.MEDIUM)[
+                downgrades.size.coerceAtMost(1)
+            ],
             downgrades = downgrades,
             durationDiffMs = durationDiffMs,
         )
@@ -213,14 +208,12 @@ object SongMatcher {
             featured += parseArtists(feat.second)
             text = text.substring(0, feat.first)
         }
-        if (text.contains('-')) {
-            val tail = text.substringAfterLast('-').trim().lowercase()
-            val tailTag = recordingTagOf(tail)
-            if (tailTag != null) {
+        text.takeIf { '-' in it }
+            ?.let { recordingTagOf(it.substringAfterLast('-').trim().lowercase()) }
+            ?.let { tailTag ->
                 tags += tailTag
                 text = text.substringBeforeLast('-').trim()
             }
-        }
 
         return ParsedTitle(
             core = normalize(text),
@@ -235,9 +228,8 @@ object SongMatcher {
 
     /** 歌手串 → 归一化名集合；未知/群星视为「不知道」返回空集 */
     internal fun parseArtists(raw: String): Set<String> {
-        val cleaned = raw.trim()
-        if (cleaned.isEmpty()) return emptySet()
-        return cleaned
+        // 空串 split 后归一化过滤自然落空集
+        return raw.trim()
             .split('/', '、', '&', ',', '，', ';', '；', '+')
             .map { part ->
                 // 「甲 feat. 乙」在歌手栏里也常见，拆开分别算
@@ -260,7 +252,7 @@ object SongMatcher {
         val close = TextScan.runEnd(text, index + 1) { it !in "）)】]" }
         val valid = text[index] in "（(【[" && close in (index + 1)..<text.length
         // replacement 有副作用（记版本标记/feat 歌手），只在真命中时调用
-        if (valid) close + 1 to replacement(text.substring(index + 1, close)) else null
+        valid.takeIf { it }?.let { close + 1 to replacement(text.substring(index + 1, close)) }
     }
 
     /**
@@ -300,11 +292,12 @@ object SongMatcher {
             .filter { TextScan.startsWithIgnoreCase(text, start, it) }
             .flatMap { word ->
                 val afterWord = start + word.length
-                if (afterWord < text.length && text[afterWord] == '.') {
-                    listOf(afterWord + 1, afterWord)
-                } else {
-                    listOf(afterWord)
-                }
+                listOfNotNull(
+                    (afterWord + 1).takeIf {
+                        afterWord < text.length && text[afterWord] == '.'
+                    },
+                    afterWord,
+                )
             }
 
     /**
@@ -333,16 +326,14 @@ object SongMatcher {
     )
 
     /** 文本归一化：全角转半角、转小写、去掉空白与标点。只做等价变换，不做繁简/同音等猜测——猜错就是换错歌。 */
-    internal fun normalize(raw: String): String {
-        val builder = StringBuilder(raw.length)
-        for (ch in raw) {
-            val half = when (ch) {
+    internal fun normalize(raw: String): String = raw
+        .map { ch ->
+            when (ch) {
                 in '！'..'～' -> (ch.code - 0xFEE0).toChar()
                 '　' -> ' '
                 else -> ch
             }
-            if (half.isLetterOrDigit()) builder.append(half.lowercaseChar())
         }
-        return builder.toString()
-    }
+        .filter { it.isLetterOrDigit() }
+        .joinToString("") { it.lowercaseChar().toString() }
 }

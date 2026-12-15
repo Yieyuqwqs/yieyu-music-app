@@ -65,16 +65,13 @@ class PlaylistCoverStore @Inject constructor(
                 .coerceAtMost(source.height - top)
                 .coerceAtLeast(1)
             cropped = Bitmap.createBitmap(source, left, top, size, size)
-            scaled = if (size == PlaylistCoverCrop.OUTPUT_EDGE_PX) {
-                cropped
-            } else {
-                Bitmap.createScaledBitmap(
+            scaled = cropped.takeIf { size == PlaylistCoverCrop.OUTPUT_EDGE_PX }
+                ?: Bitmap.createScaledBitmap(
                     cropped,
                     PlaylistCoverCrop.OUTPUT_EDGE_PX,
                     PlaylistCoverCrop.OUTPUT_EDGE_PX,
                     true,
                 )
-            }
             val file = File(
                 dir,
                 "cover_${sanitizeId(playlistId)}_${System.currentTimeMillis()}.jpg",
@@ -82,7 +79,7 @@ class PlaylistCoverStore @Inject constructor(
             val written = FileOutputStream(file).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
             }
-            if (!written) {
+            written.takeUnless { it }?.let {
                 file.delete()
                 return@withContext null
             }
@@ -122,7 +119,8 @@ class PlaylistCoverStore @Inject constructor(
         val path = coverPath?.takeIf { it.isNotBlank() } ?: return
         runCatching {
             val file = File(Uri.parse(path).path ?: return)
-            if (file.parentFile?.absolutePath == dir.absolutePath) file.delete()
+            file.takeIf { it.parentFile?.absolutePath == dir.absolutePath }
+                ?.delete()
         }
     }
 
@@ -138,11 +136,11 @@ class PlaylistCoverStore @Inject constructor(
             input.use { stream ->
                 FileOutputStream(temp).use { out ->
                     val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read == -1) break
+                    generateSequence { stream.read(buffer) }
+                        .takeWhile { it != -1 }
+                        .forEach { read ->
                         total += read
-                        if (total > MAX_RAW_BYTES) {
+                        (total > MAX_RAW_BYTES).takeIf { it }?.let { _ ->
                             temp.delete()
                             return null
                         }
@@ -160,7 +158,7 @@ class PlaylistCoverStore @Inject constructor(
     private fun decodeDownsampled(file: File): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        (bounds.outWidth <= 0 || bounds.outHeight <= 0).takeIf { it }?.let { _ -> return null }
         val options = BitmapFactory.Options().apply {
             inSampleSize = PlaylistCoverCrop.sampleSize(
                 bounds.outWidth,
@@ -172,16 +170,16 @@ class PlaylistCoverStore @Inject constructor(
         val decoded = BitmapFactory.decodeFile(file.absolutePath, options)
             ?: return null
         val longEdge = maxOf(decoded.width, decoded.height)
-        if (longEdge <= PlaylistCoverCrop.DECODE_EDGE_PX) return decoded
-        val scale = PlaylistCoverCrop.DECODE_EDGE_PX.toFloat() / longEdge
-        val scaled = Bitmap.createScaledBitmap(
-            decoded,
-            (decoded.width * scale).toInt().coerceAtLeast(1),
-            (decoded.height * scale).toInt().coerceAtLeast(1),
-            true,
-        )
-        decoded.recycleUnlessSameAs(scaled)
-        return scaled
+        return decoded.takeIf { longEdge <= PlaylistCoverCrop.DECODE_EDGE_PX }
+            ?: run {
+                val scale = PlaylistCoverCrop.DECODE_EDGE_PX.toFloat() / longEdge
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                ).also { decoded.recycleUnlessSameAs(it) }
+            }
     }
 
     private fun applyExifRotation(file: File, bitmap: Bitmap): Bitmap {
@@ -211,5 +209,5 @@ class PlaylistCoverStore @Inject constructor(
 
 /** 与 [other] 是同一块图时不回收（调用方还要用），不同才回收自己。 */
 private fun Bitmap?.recycleUnlessSameAs(other: Bitmap?) {
-    if (this !== other) this?.recycle()
+    this?.takeUnless { it === other }?.recycle()
 }

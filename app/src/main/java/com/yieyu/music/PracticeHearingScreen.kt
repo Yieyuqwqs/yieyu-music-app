@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.util.HearingCare
 import com.yieyu.core.domain.util.LiveMode
 import com.yieyu.core.domain.util.SingingScorer
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -61,11 +62,11 @@ internal fun PracticeHearingPage(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micDenied = !granted
-        if (granted) viewModel.toggleRecording()
+        granted.takeIf { it }?.let { viewModel.toggleRecording() }
     }
 
     LaunchedEffect(state.message) {
-        if (state.message != null) {
+        state.message?.let {
             delay(4_000)
             viewModel.consumeMessage()
         }
@@ -89,11 +90,12 @@ internal fun PracticeHearingPage(
         "一键组合：伴奏（消人声）+ 大字歌词 + 录音打分。退出恢复进入前的人声设置；" +
             "伴奏是中置软掩蔽而非 AI 分离，残留人声属正常。建议戴耳机唱。",
     )
-    if (!state.karaokeOn) {
+    state.karaokeOn.takeUnless { it }?.let {
         Button(onClick = { viewModel.enterKaraoke() }) {
             Text("进入 K歌模式")
         }
-    } else {
+    }
+    state.karaokeOn.takeIf { it }?.let {
         KaraokeBigLyric(viewModel)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -103,7 +105,7 @@ internal fun PracticeHearingPage(
             Button(onClick = { viewModel.exitKaraoke() }) {
                 Text("退出 K歌（恢复原设置）")
             }
-            if (state.isRecording) {
+            state.isRecording.takeIf { it }?.let {
                 SettingsNote("录音打分中 ${state.recordElapsedSeconds.roundToInt()}s")
             }
         }
@@ -125,7 +127,7 @@ internal fun PracticeHearingPage(
         state.songTitle?.let { title ->
             title + (state.songArtist?.takeIf { it.isNotBlank() }
                 ?.let { " · $it" } ?: "") +
-                if (state.isPlaying) "（播放中）" else "（未播放）"
+                listOf("（未播放）", "（播放中）")[state.isPlaying.asBit()]
         } ?: "未选歌，先去播一首再回来练",
     )
     SettingsToggleRow(
@@ -158,15 +160,19 @@ internal fun PracticeHearingPage(
                 else -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }) {
-            Text(if (state.isRecording) "停止并打分" else "开始练歌（录音）")
+            Text(
+                listOf("开始练歌（录音）", "停止并打分")[state.isRecording.asBit()],
+            )
         }
-        if (state.hasRecording && !state.isRecording) {
+        (state.hasRecording && !state.isRecording).takeIf { it }?.let {
             OutlinedButton(onClick = { viewModel.toggleRecordingPlayback() }) {
-                Text(if (state.isPlayingRecording) "停止回放" else "回放录音")
+                Text(
+                    listOf("回放录音", "停止回放")[state.isPlayingRecording.asBit()],
+                )
             }
         }
     }
-    if (micDenied && !viewModel.hasMicPermission()) {
+    (micDenied && !viewModel.hasMicPermission()).takeIf { it }?.let {
         SettingsNote("麦克风权限被拒绝，录音打分用不了；伴奏开关不受影响。")
         TextButton(onClick = {
             runCatching {
@@ -179,21 +185,22 @@ internal fun PracticeHearingPage(
             }
         }) { Text("去系统设置授权") }
     }
-    if (state.isRecording || state.scoreResult != null) {
+    (state.isRecording || state.scoreResult != null).takeIf { it }?.let {
         val result = state.scoreResult
         SettingsInfoRow(
-            if (state.isRecording) "录音中" else "本次成绩",
+            listOf("本次成绩", "录音中")[state.isRecording.asBit()],
             buildString {
                 append("${state.recordElapsedSeconds.roundToInt()}s")
                 val score = result?.totalScore ?: state.liveScore
                 append(
-                    if (score != null) " · 总分 $score" else " · 分数累积中（唱满约 1 秒出分）",
+                    score?.let { " · 总分 $it" }
+                        ?: " · 分数累积中（唱满约 1 秒出分）",
                 )
                 result?.intonationScore?.let { append(" · 音准 $it") }
                 result?.stabilityScore?.let { append(" · 稳定 $it") }
                 result?.meanCentsOff?.let {
                     append(
-                        " · 整体${if (it >= 0) "偏高" else "偏低"}" +
+                        " · 整体${listOf("偏低", "偏高")[(it >= 0).asBit()]}" +
                             "${kotlin.math.abs(it).roundToInt()} 音分",
                     )
                 }
@@ -202,22 +209,22 @@ internal fun PracticeHearingPage(
                 }
             },
         )
-        if (state.isRecording) {
+        state.isRecording.takeIf { it }?.let {
             Text(
                 text = state.currentNote?.let { note ->
                     val cents = state.currentCentsOff?.roundToInt() ?: 0
-                    "当前音高 $note（${if (cents >= 0) "+" else ""}$cents 音分）"
+                    "当前音高 $note（${listOf("", "+")[(cents >= 0).asBit()]}$cents 音分）"
                 } ?: "当前音高 —（没测到明确音高）",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 color = tokens.onBackground,
             )
         }
-        if (state.curve.size >= 2) {
+        (state.curve.size >= 2).takeIf { it }?.let {
             PitchCurve(state.curve)
             SettingsNote("音高曲线（纵轴音高、横轴时间；断开处是换气/无声段）")
         }
-        if (result != null && result.totalScore == null) {
+        result?.takeIf { it.totalScore == null }?.let {
             SettingsNote("发声太少，没给分——多唱几句再停，分数才有意义。")
         }
     }
@@ -307,11 +314,9 @@ internal fun PracticeHearingPage(
     SettingsInfoRow(
         "系统媒体音量",
         "${(state.systemVolumeRatio * 100).roundToInt()}%" +
-            if (state.systemVolumeRatio > HearingCare.SYSTEM_VOLUME_WARN_RATIO) {
-                " · 偏高，长时间大音量伤耳，建议调低"
-            } else {
-                ""
-            },
+            " · 偏高，长时间大音量伤耳，建议调低".takeIf {
+                state.systemVolumeRatio > HearingCare.SYSTEM_VOLUME_WARN_RATIO
+            }.orEmpty(),
     )
 
     // ---------------------------------------------------------- 听力测试
@@ -325,11 +330,9 @@ internal fun PracticeHearingPage(
         PracticeHearingViewModel.HearingPhase.IDLE -> {
             Button(onClick = { viewModel.startHearingTest() }) {
                 Text(
-                    if (state.thresholdsSummary == null) {
-                        "开始听力测试"
-                    } else {
-                        "重新测试"
-                    },
+                    listOf("重新测试", "开始听力测试")[
+                        (state.thresholdsSummary == null).asBit()
+                    ],
                 )
             }
         }
@@ -343,13 +346,11 @@ internal fun PracticeHearingPage(
                     " · 电平 ${state.hearingLevelDb.roundToInt()}dB",
             )
             Text(
-                text = if (state.hearingPhase ==
-                    PracticeHearingViewModel.HearingPhase.PLAYING_TONE
-                ) {
-                    "正在播放纯音…"
-                } else {
-                    "刚才的纯音听到了吗？"
-                },
+                text = listOf("刚才的纯音听到了吗？", "正在播放纯音…")[
+                    (state.hearingPhase ==
+                        PracticeHearingViewModel.HearingPhase.PLAYING_TONE)
+                        .asBit()
+                ],
                 style = MaterialTheme.typography.titleMedium,
                 color = tokens.onBackground,
             )
@@ -384,11 +385,12 @@ internal fun PracticeHearingPage(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!state.personalEqApplied) {
+            state.personalEqApplied.takeUnless { it }?.let {
                 Button(onClick = { viewModel.applyPersonalEq() }) {
                     Text("应用个人 EQ")
                 }
-            } else {
+            }
+            state.personalEqApplied.takeIf { it }?.let {
                 OutlinedButton(onClick = { viewModel.restorePreviousEq() }) {
                     Text("恢复之前的 EQ")
                 }
@@ -425,18 +427,16 @@ private fun PitchCurve(points: List<SingingScorer.CurvePoint>) {
             semitone++
         }
         val path = Path()
-        var penDown = false
         var lastTime = -1f
-        for (point in points) {
+        // 落笔动作表：首点或换气断开处 moveTo，其余 lineTo
+        points.forEachIndexed { index, point ->
             val x = point.atSeconds / maxTime * size.width
             val y = size.height -
                 (point.midi - minMidi) / midiSpan * size.height
-            if (!penDown || point.atSeconds - lastTime > 0.4f) {
-                path.moveTo(x, y)
-                penDown = true
-            } else {
-                path.lineTo(x, y)
-            }
+            listOf(
+                { path.lineTo(x, y) },
+                { path.moveTo(x, y) },
+            )[(index == 0 || point.atSeconds - lastTime > 0.4f).asBit()]()
             lastTime = point.atSeconds
         }
         drawPath(path, accent, style = Stroke(width = 3f))

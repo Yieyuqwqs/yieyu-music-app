@@ -619,12 +619,8 @@ object AudioTagCodec {
         return value
     }
 
-    private fun indexOfZero(bytes: ByteArray, from: Int): Int {
-        for (i in from until bytes.size) {
-            if (bytes[i] == 0.toByte()) return i
-        }
-        return -1
-    }
+    private fun indexOfZero(bytes: ByteArray, from: Int): Int =
+        (from until bytes.size).firstOrNull { bytes[it] == 0.toByte() } ?: -1
 
     private fun ByteArray.startsWithAscii(prefix: String): Boolean =
         size >= prefix.length &&

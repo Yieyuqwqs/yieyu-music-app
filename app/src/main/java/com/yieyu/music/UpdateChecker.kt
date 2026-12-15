@@ -53,12 +53,12 @@ object UpdateChecker {
                 }
                 val conn = checkNotNull(connection)
                 val code = conn.responseCode
-                if (code == 404) {
+                (code == 404).takeIf { it }?.let { _ ->
                     return@withContext UpdateCheckResult.Failed(
                         "GitHub 上还没有发布版本（releases 为空）",
                     )
                 }
-                if (code !in 200..299) {
+                (code !in 200..299).takeIf { it }?.let { _ ->
                     return@withContext UpdateCheckResult.Failed(
                         "检查失败：GitHub 回 HTTP $code",
                     )
@@ -71,12 +71,12 @@ object UpdateChecker {
                 }
                 val json = JSONObject(body)
                 val tag = json.optString("tag_name").trim()
-                if (tag.isEmpty()) {
+                tag.isEmpty().takeIf { it }?.let { _ ->
                     return@withContext UpdateCheckResult.Failed(
                         "检查失败：发布信息里没有版本号",
                     )
                 }
-                if (isNewer(tag, currentVersionName)) {
+                isNewer(tag, currentVersionName).takeIf { it }?.let { _ ->
                     val asset = selectApkAsset(
                         assets = parseApkAssets(json),
                         supportedAbis = Build.SUPPORTED_ABIS.toList(),
@@ -141,18 +141,17 @@ object UpdateChecker {
     internal fun isNewer(tag: String, currentVersionName: String): Boolean {
         val latest = parseVersion(tag) ?: return false
         val current = parseVersion(currentVersionName) ?: return false
-        for (i in 0 until maxOf(latest.size, current.size)) {
-            val a = latest.getOrElse(i) { 0 }
-            val b = current.getOrElse(i) { 0 }
-            if (a != b) return a > b
-        }
-        return false
+        // 逐段比：第一个不同的段决定新旧，全同则不算新版
+        return (0 until maxOf(latest.size, current.size)).asSequence()
+            .map { latest.getOrElse(it) { 0 } to current.getOrElse(it) { 0 } }
+            .firstOrNull { (a, b) -> a != b }
+            ?.let { (a, b) -> a > b } ?: false
     }
 
     private fun parseVersion(raw: String): List<Int>? {
         val core = raw.trim().removePrefix("v").removePrefix("V")
             .substringBefore('-').substringBefore('+')
-        if (core.isEmpty()) return null
+        core.isEmpty().takeIf { it }?.let { _ -> return null }
         val parts = core.split('.').map { it.toIntOrNull() ?: return null }
         return parts.takeIf { it.isNotEmpty() }
     }

@@ -54,7 +54,7 @@ internal fun LxImportSection(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val failure = withContext(Dispatchers.IO) {
@@ -84,7 +84,7 @@ internal fun LxImportSection(
                 "预览后同步合并：收藏进收藏、同名歌单合并曲目、新歌单才新建，" +
                 "重复导入只补新歌。只带歌单与收藏，LX 的设置与自定义音源脚本不导入；" +
                 "咪咕/本地来源本 App 没有对应平台，会跳过并明示首数。" +
-                if (showPasteHint) "也可以把 LX 导出的 JSON 直接粘到下方输入框。" else "",
+                ("也可以把 LX 导出的 JSON 直接粘到下方输入框。".takeIf { showPasteHint } ?: ""),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -94,13 +94,11 @@ internal fun LxImportSection(
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            if (busy) {
+            busy.takeIf { it }?.let { _ ->
                 CircularProgressIndicator(modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("解析中…")
-            } else {
-                Text("选 LX 导出文件导入")
-            }
+            } ?: Text("选 LX 导出文件导入")
         }
 
         when (val current = state) {
@@ -142,14 +140,14 @@ internal fun LxImportSection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (data.playlists.size > 8) {
+                        (data.playlists.size > 8).takeIf { it }?.let { _ ->
                             Text(
                                 "… 等 ${data.playlists.size} 个歌单",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (data.qqStrMediaMidDiffCount > 0) {
+                        (data.qqStrMediaMidDiffCount > 0).takeIf { it }?.let { _ ->
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "QQ 歌曲 ${data.qqStrMediaMidCount} 首带 strMediaMid" +
@@ -160,17 +158,17 @@ internal fun LxImportSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (data.unsupportedCount > 0 || data.skippedCount > 0) {
+                        (data.unsupportedCount > 0 || data.skippedCount > 0).takeIf { it }?.let { _ ->
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 buildString {
-                                    if (data.unsupportedCount > 0) {
+                                    (data.unsupportedCount > 0).takeIf { it }?.let { _ ->
                                         append(
                                             "${data.unsupportedCount} 首咪咕/本地来源" +
                                                 "本 App 没有对应平台，将跳过。",
                                         )
                                     }
-                                    if (data.skippedCount > 0) {
+                                    (data.skippedCount > 0).takeIf { it }?.let { _ ->
                                         append("${data.skippedCount} 首字段残缺，将跳过。")
                                     }
                                 },
@@ -205,7 +203,8 @@ private fun lxFallbackName(context: Context, uri: Uri): String {
             uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
         )?.use { cursor ->
             val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+            index.takeIf { it >= 0 && cursor.moveToFirst() }
+                ?.let { cursor.getString(it) }
         }
     }.getOrNull()
     return displayName

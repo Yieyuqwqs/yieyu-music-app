@@ -29,16 +29,16 @@ object PlaybackCodec {
     }
 
     fun decodeQueue(raw: String?): List<Song> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return raw.split(RECORD)
+        val text = raw?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return text.split(RECORD)
             .filter { it.isNotBlank() }
             .mapNotNull { record ->
                 val parts = record.split(FIELD)
-                if (parts.size < LEGACY_FIELDS) return@mapNotNull null
+                    .takeIf { it.size >= LEGACY_FIELDS }
+                    ?: return@mapNotNull null
                 val f = parts.map { unescape(it) }
-                // id 空的记录取不到链、定位不了当前曲，留着只会让恢复
-                // 停在一首播不了的歌上报错；丢弃它，其余队列照常恢复
-                if (f[0].isBlank()) return@mapNotNull null
+                // id 空的记录取不到链：丢弃它，其余队列照常恢复
+                f[0].takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 Song(
                     id = f[0],
                     title = f[1],

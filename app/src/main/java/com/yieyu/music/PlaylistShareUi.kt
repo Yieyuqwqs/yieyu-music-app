@@ -50,7 +50,7 @@ internal fun PlaylistShareDialog(
         PlaylistShareCodec.encode(playlist)
     }
     val qrBitmap = remember(encoded.code) {
-        if (encoded.fitsQr) encodeQrBitmap(encoded.code) else null
+        encoded.takeIf { it.fitsQr }?.let { encodeQrBitmap(it.code) }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -62,18 +62,15 @@ internal fun PlaylistShareDialog(
             ) {
                 Text(
                     text = "共 ${encoded.songCount} 首进分享码" +
-                        if (encoded.skippedLocalCount > 0) {
-                            "（${encoded.skippedLocalCount} 首本地文件不在码里，别人播不了）"
-                        } else {
-                            ""
-                        },
+                        ("（${encoded.skippedLocalCount} 首本地文件不在码里，别人播不了）"
+                            .takeIf { encoded.skippedLocalCount > 0 } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
-                if (qrBitmap != null) {
+                qrBitmap?.let { bitmap ->
                     Image(
-                        bitmap = qrBitmap.asImageBitmap(),
+                        bitmap = bitmap.asImageBitmap(),
                         contentDescription = "歌单分享二维码",
                         modifier = Modifier.size(220.dp),
                     )
@@ -83,13 +80,11 @@ internal fun PlaylistShareDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    Text(
-                        text = "歌单歌曲较多，二维码装不下，请复制下方文本分享码发送",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                } ?: Text(
+                    text = "歌单歌曲较多，二维码装不下，请复制下方文本分享码发送",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Spacer(Modifier.height(12.dp))
                 SelectionContainer {
                     Text(
@@ -132,7 +127,7 @@ internal fun encodeQrBitmap(content: String, size: Int = 640): Bitmap? = runCatc
     Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565).apply {
         for (x in 0 until size) {
             for (y in 0 until size) {
-                setPixel(x, y, if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+                setPixel(x, y, 0xFF000000.toInt().takeIf { matrix[x, y] } ?: 0xFFFFFFFF.toInt())
             }
         }
     }

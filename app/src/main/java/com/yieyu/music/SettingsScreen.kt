@@ -306,7 +306,7 @@ fun SettingsRoute(
     // 消息显示 4 秒后自动消失；以序号为键，同文案连发也能重置计时；
     // 进行中的提示（连接测试/拉取）不自动消失，等结果消息替换
     LaunchedEffect(state.messageSeq) {
-        if (state.message != null && state.messageAutoDismiss) {
+        state.message?.takeIf { state.messageAutoDismiss }?.let { _ ->
             delay(4_000)
             viewModel.consumeMessage(state.messageSeq)
         }
@@ -316,7 +316,7 @@ fun SettingsRoute(
         mutableStateOf(initialPage?.name)
     }
     LaunchedEffect(resetToListTick) {
-        if (resetToListTick > 0) pageName = null
+        (resetToListTick > 0).takeIf { it }?.let { _ -> pageName = null }
     }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName }
     var query by rememberSaveable { mutableStateOf("") }
@@ -329,17 +329,13 @@ fun SettingsRoute(
         pageName = null
     }
 
-    if (page == null) {
-        SettingsList(
-            query = query,
-            onQueryChange = { query = it },
-            message = state.message?.takeIf { state.messageAnchor == null },
-            onOpen = { pageName = it.name },
-        )
-    } else {
-        SettingsSubPageScaffold(title = tr(page.title, page.titleEn), onBack = { pageName = null }) {
+    page?.let { current ->
+        SettingsSubPageScaffold(
+            title = tr(current.title, current.titleEn),
+            onBack = { pageName = null },
+        ) {
             SettingsPageContent(
-                page = page,
+                page = current,
                 state = state,
                 viewModel = viewModel,
                 onNavigate = { pageName = it.name },
@@ -347,9 +343,14 @@ fun SettingsRoute(
                 onDeleteDownloadsRequest = { showDeleteDownloadsConfirm = true },
             )
         }
-    }
+    } ?: SettingsList(
+        query = query,
+        onQueryChange = { query = it },
+        message = state.message?.takeIf { state.messageAnchor == null },
+        onOpen = { pageName = it.name },
+    )
 
-    if (showClearCacheConfirm) {
+    showClearCacheConfirm.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { showClearCacheConfirm = false },
             title = { Text("清理缓存？") },
@@ -371,7 +372,7 @@ fun SettingsRoute(
         )
     }
 
-    if (showDeleteDownloadsConfirm) {
+    showDeleteDownloadsConfirm.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { showDeleteDownloadsConfirm = false },
             title = { Text("删除已完成下载？") },
@@ -424,19 +425,17 @@ private fun SettingsList(
 ) {
     val tokens = LocalYieYuTokens.current
     val keyword = query.trim()
-    val filteredGroups = if (keyword.isEmpty()) {
-        SETTINGS_GROUPS
-    } else {
+    val filteredGroups = keyword.takeIf { it.isNotEmpty() }?.let {
         SETTINGS_GROUPS.mapNotNull { group ->
-            val entries = group.entries.filter { entry ->
+            group.entries.filter { entry ->
                 entry.page.title.contains(keyword, ignoreCase = true) ||
                     entry.subtitle.contains(keyword, ignoreCase = true) ||
                     entry.keywords.contains(keyword, ignoreCase = true) ||
                     group.title.contains(keyword, ignoreCase = true)
-            }
-            if (entries.isEmpty()) null else group.copy(entries = entries)
+            }.takeIf { entries -> entries.isNotEmpty() }
+                ?.let { entries -> group.copy(entries = entries) }
         }
-    }
+    } ?: SETTINGS_GROUPS
 
     LazyColumn(
         state = rememberRetainedLazyListState(
@@ -469,19 +468,15 @@ private fun SettingsList(
                         tint = tokens.onBackground,
                     )
                 },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "清空搜索",
-                                tint = tokens.onBackgroundVariant,
-                            )
-                        }
+                trailingIcon = ({
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "清空搜索",
+                            tint = tokens.onBackgroundVariant,
+                        )
                     }
-                } else {
-                    null
-                },
+                }).takeIf { query.isNotEmpty() },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 shape = YieYuShapes.pill,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -505,7 +500,7 @@ private fun SettingsList(
             }
         }
 
-        if (filteredGroups.isEmpty()) {
+        filteredGroups.isEmpty().takeIf { it }?.let { _ ->
             item {
                 Text(
                     text = "没有找到「$keyword」相关的设置，换个关键词试试",
@@ -773,28 +768,20 @@ internal fun SettingsTechField(
                 color = tokens.onBackground,
             ),
             keyboardOptions = keyboardOptions,
-            visualTransformation = if (isPassword && !passwordVisible) {
-                PasswordVisualTransformation()
-            } else {
-                VisualTransformation.None
-            },
-            trailingIcon = if (isPassword) {
-                {
-                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                        Icon(
-                            imageVector = if (passwordVisible) {
-                                Icons.Filled.VisibilityOff
-                            } else {
-                                Icons.Filled.Visibility
-                            },
-                            contentDescription = if (passwordVisible) "隐藏密钥" else "显示密钥",
-                            tint = tokens.onBackgroundVariant,
-                        )
-                    }
+            visualTransformation = PasswordVisualTransformation()
+                .takeIf { isPassword && !passwordVisible }
+                ?: VisualTransformation.None,
+            trailingIcon = ({
+                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff
+                            .takeIf { passwordVisible }
+                            ?: Icons.Filled.Visibility,
+                            contentDescription = "隐藏密钥".takeIf { passwordVisible } ?: "显示密钥",
+                        tint = tokens.onBackgroundVariant,
+                    )
                 }
-            } else {
-                null
-            },
+            }).takeIf { isPassword },
             shape = YieYuShapes.card,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = tokens.glassTint.copy(alpha = 0.28f),
@@ -810,12 +797,11 @@ internal fun SettingsTechField(
 
 /** 字节数人话格式：B / KB / MB / GB，保留一位小数 */
 internal fun formatSettingsBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
+    (bytes < 1024L).takeIf { it }?.let { _ -> return "$bytes B" }
     val units = listOf("KB", "MB", "GB", "TB")
     var value = bytes.toDouble()
     var unit = "B"
-    for (next in units) {
-        if (value < 1024.0) break
+    units.takeWhile { value >= 1024.0 }.forEach { next ->
         value /= 1024.0
         unit = next
     }

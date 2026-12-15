@@ -35,10 +35,10 @@ internal fun UsbDacDsdPage(
     val tokens = LocalYieYuTokens.current
 
     SettingsSectionTitle("USB 音频设备")
-    if (bitPerfect.devicePresent) {
+    bitPerfect.devicePresent.takeIf { it }?.let { _ ->
         SettingsInfoRow("已检测到", bitPerfect.deviceName ?: "USB 音频设备")
         SettingsInfoRow("报告能力", bitPerfect.capabilityLabel ?: "未报告")
-    } else {
+    } ?: run {
         SettingsInfoRow("已检测到", "未检测到 USB DAC")
         SettingsNote(
             "插上 USB DAC / USB 耳机后这里自动显示（不用重启 App）。" +
@@ -70,10 +70,10 @@ internal fun UsbDacDsdPage(
         style = MaterialTheme.typography.bodyMedium,
         color = tokens.onBackground,
     )
-    if (bitPerfect.detail.isNotEmpty()) {
+    bitPerfect.detail.isNotEmpty().takeIf { it }?.let { _ ->
         SettingsNote(bitPerfect.detail)
     }
-    if (bitPerfect.active) {
+    bitPerfect.active.takeIf { it }?.let { _ ->
         SettingsInfoRow("音效链", "已全部旁路（频谱/波形分析同时冻结）")
         SettingsInfoRow("音量", "系统媒体音量 / DAC 硬件音量（本 App 不做软件衰减）")
     }
@@ -91,12 +91,12 @@ internal fun UsbDacDsdPage(
         checked = bitPerfect.dopEnabled,
         // 不可用时不给开（认不出的 DoP 是满幅噪声）；已开着时允许关
         onChange = { enabled ->
-            if (!enabled || bitPerfect.dopAvailable) {
+            (!enabled || bitPerfect.dopAvailable).takeIf { it }?.let { _ ->
                 viewModel.setDopEnabled(enabled)
             }
         },
     )
-    if (!bitPerfect.dopAvailable && !bitPerfect.dopEnabled) {
+    (!bitPerfect.dopAvailable && !bitPerfect.dopEnabled).takeIf { it }?.let { _ ->
         SettingsNote("当前条件不满足，开关拨不动——原因见上面一行，不做假开关。")
     }
 
@@ -112,11 +112,9 @@ internal fun UsbDacDsdPage(
     SettingsInfoRow(
         "当前曲",
         state.currentSong?.let { song ->
-            if (bitPerfect.outputFormatLabel != null) {
-                "${song.title} · 输出 ${bitPerfect.outputFormatLabel}"
-            } else {
-                song.title
-            }
+            bitPerfect.outputFormatLabel?.let { label ->
+                "${song.title} · 输出 $label"
+            } ?: song.title
         } ?: "没有在播的歌",
     )
 }

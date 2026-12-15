@@ -13,11 +13,11 @@ internal fun InputStream.readBytesCapped(maxBytes: Int, tooLargeMessage: String)
     val buffer = ByteArrayOutputStream()
     val chunk = ByteArray(64 * 1024)
     var total = 0
-    while (true) {
-        val read = read(chunk)
-        if (read < 0) break
+    generateSequence { read(chunk) }
+        .takeWhile { it >= 0 }
+        .forEach { read ->
         total += read
-        if (total > maxBytes) error(tooLargeMessage)
+        (total > maxBytes).takeIf { it }?.let { _ -> error(tooLargeMessage) }
         buffer.write(chunk, 0, read)
     }
     return buffer.toByteArray()

@@ -85,52 +85,40 @@ object PlaylistShareCodec {
     /** 从任意文本里找分享码并解码（分享文案里夹着码也能认）。不是分享码/校验不过/结构残缺返回 null，
      * 调用方据此走其他导入路径。 */
     fun decode(text: String): Decoded? {
-        val start = text.indexOf(PREFIX)
-        if (start < 0) return null
-        val payload = text.substring(start + PREFIX.length)
-            .takeWhile { it.isLetterOrDigit() || it == '-' || it == '_' }
-        if (payload.isEmpty() || payload.length > MAX_CODE_CHARS) return null
+        val payload = text.indexOf(PREFIX).takeIf { it >= 0 }
+            ?.let { start ->
+                text.substring(start + PREFIX.length)
+                    .takeWhile { it.isLetterOrDigit() || it == '-' || it == '_' }
+            }?.takeIf { it.isNotEmpty() && it.length <= MAX_CODE_CHARS }
+            ?: return null
         val compressed = base64UrlDecode(payload) ?: return null
         val plainBytes = inflate(compressed) ?: return null
-        val plain = plainBytes.toString(Charsets.UTF_8)
-        val lines = plain.split('\n')
-        if (lines.size < 2) return null
-        val crcLine = lines.last()
-        if (!crcLine.startsWith("#")) return null
-        val expectedCrc = crcLine.drop(1).toLongOrNull(16) ?: return null
+        val lines = plainBytes.toString(Charsets.UTF_8).split('\n')
+            .takeIf { it.size >= 2 && it.last().startsWith("#") } ?: return null
+        val expectedCrc = lines.last().drop(1).toLongOrNull(16) ?: return null
         val body = lines.dropLast(1).joinToString("\n")
-        val actualCrc = CRC32().apply { update(body.toByteArray(Charsets.UTF_8)) }.value
-        if (actualCrc != expectedCrc) return null
+            .takeIf {
+                CRC32().apply { update(it.toByteArray(Charsets.UTF_8)) }.value ==
+                    expectedCrc
+            } ?: return null
 
         val bodyLines = body.split('\n')
         val name = bodyLines.firstOrNull()?.trim()?.take(MAX_FIELD_CHARS)
             ?.takeIf { it.isNotBlank() } ?: "分享的歌单"
-        val songs = mutableListOf<Song>()
-        var skipped = 0
-        for (line in bodyLines.drop(1)) {
-            if (songs.size >= MAX_SONGS) {
-                skipped++
-                continue
-            }
-            val song = parseSongLine(line)
-            if (song == null) skipped++ else songs += song
-        }
-        if (songs.isEmpty()) return null
-        // 同平台同 id 去重（码里重复不该导入两份）
+        val songLines = bodyLines.drop(1)
+        val songs = songLines.mapNotNull { parseSongLine(it) }.take(MAX_SONGS)
+        // 同平台同 id 去重（码里重复不该导入两份）；跳过数 = 总行数 - 入选数
         val deduped = songs.distinctBy { "${it.source.name}|${it.id}" }
-        return Decoded(
-            name = name,
-            songs = deduped,
-            skippedCount = skipped + (songs.size - deduped.size),
-        )
+        return deduped.takeIf { it.isNotEmpty() }?.let {
+            Decoded(name = name, songs = it, skippedCount = songLines.size - it.size)
+        }
     }
 
     /** 文本里是否含分享码（导入页据此决定走哪条路，不必先全量解码） */
     fun containsCode(text: String): Boolean = text.contains(PREFIX)
 
     private fun parseSongLine(line: String): Song? {
-        val fields = line.split('\t')
-        if (fields.size < 4) return null
+        val fields = line.split('\t').takeIf { it.size >= 4 } ?: return null
         val platform = fields[0].singleOrNull()?.let { codePlatforms[it] } ?: return null
         val id = fields[1].trim().take(MAX_FIELD_CHARS).takeIf { it.isNotBlank() } ?: return null
         val title = fields[2].trim().take(MAX_FIELD_CHARS).takeIf { it.isNotBlank() } ?: return null

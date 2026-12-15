@@ -196,9 +196,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppPrefs.init(this)
-        if (intent?.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false) == true) {
-            openPlayerRequests.value = true
-        }
+        intent?.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false)
+            ?.takeIf { it }?.let { openPlayerRequests.value = true }
         handleOpenAudioIntent(intent)
         handleShareIntent(intent)
         enableEdgeToEdge()
@@ -211,21 +210,18 @@ class MainActivity : ComponentActivity() {
             // 之后「随背景图」文字模式与遮罩兜底才有依据；只跑一次，零常驻开销
             LaunchedEffect(themeSettings.backgroundImagePath) {
                 val path = themeSettings.backgroundImagePath ?: return@LaunchedEffect
-                if (themeSettings.backgroundLuminance != null) return@LaunchedEffect
+                themeSettings.backgroundLuminance?.let { _ -> return@LaunchedEffect }
                 val luminance = backgroundImageStore.analyzeFile(path)
                     ?: return@LaunchedEffect
                 themeSettingsRepository.update { current ->
-                    if (current.backgroundImagePath == path &&
-                        current.backgroundLuminance == null
-                    ) {
-                        current.copy(
-                            backgroundLuminance = luminance.mean,
-                            backgroundLuminanceLow = luminance.low,
-                            backgroundLuminanceHigh = luminance.high,
-                        )
-                    } else {
-                        current
-                    }
+                    current.takeIf {
+                        it.backgroundImagePath == path &&
+                            it.backgroundLuminance == null
+                    }?.copy(
+                        backgroundLuminance = luminance.mean,
+                        backgroundLuminanceLow = luminance.low,
+                        backgroundLuminanceHigh = luminance.high,
+                    ) ?: current
                 }
             }
             // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走。
@@ -244,7 +240,7 @@ class MainActivity : ComponentActivity() {
             val currentCoverUrl by coverFlow
                 .collectAsStateWithLifecycle(initialValue = null)
             LaunchedEffect(themeSettings.accentMode, currentCoverUrl) {
-                if (themeSettings.accentMode != AccentMode.COVER) {
+                (themeSettings.accentMode != AccentMode.COVER).takeIf { it }?.let { _ ->
                     return@LaunchedEffect
                 }
                 val cover = currentCoverUrl?.takeIf { it.isNotBlank() }
@@ -252,11 +248,8 @@ class MainActivity : ComponentActivity() {
                 val accent = CoverAccentCache.accentFor(this@MainActivity, cover)
                     ?: return@LaunchedEffect
                 themeSettingsRepository.update { current ->
-                    if (current.accentMode == AccentMode.COVER) {
-                        current.copy(accentArgb = accent)
-                    } else {
-                        current
-                    }
+                    current.takeIf { it.accentMode == AccentMode.COVER }
+                        ?.copy(accentArgb = accent) ?: current
                 }
             }
             CompositionLocalProvider(LocalAppLanguage provides appPrefs.language) {
@@ -280,27 +273,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false)) {
-            openPlayerRequests.value = true
-        }
+        intent.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false)
+            .takeIf { it }?.let { openPlayerRequests.value = true }
         handleOpenAudioIntent(intent)
         handleShareIntent(intent)
     }
 
     /** 其他 App 分享文本进来：只取 EXTRA_TEXT，跳导入页预填（不自动拉取） */
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        if (intent.type?.startsWith("text/") != true) return
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-        if (!text.isNullOrEmpty()) {
-            sharedImportTexts.value = text
-        }
+        (intent?.action != Intent.ACTION_SEND).takeIf { it }?.let { _ -> return }
+        (intent.type?.startsWith("text/") != true).takeIf { it }?.let { _ -> return }
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { sharedImportTexts.value = it }
     }
 
     /** 文件管理器点音频文件打开：只读这一个文件（Intent 授权），读元数据后直接播放并跳播放页；
      * 不扫描它所在的目录。 */
     private fun handleOpenAudioIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
+        (intent?.action != Intent.ACTION_VIEW).takeIf { it }?.let { _ -> return }
         val uri = intent.data ?: return
         openPlayerRequests.value = true
         Thread {
@@ -315,12 +306,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU).takeIf { it }?.let { _ -> return }
         val granted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
+        granted.takeUnless { it }?.let {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -353,8 +344,8 @@ private fun MusicAppRoot(
     // 通知点击 -> 播放页（冷/热启动统一走这里）
     val openPlayer by openPlayerRequests.collectAsStateWithLifecycle()
     LaunchedEffect(openPlayer) {
-        if (openPlayer) {
-            if (navController.currentDestination?.route != AppRoute.Player.route) {
+        openPlayer.takeIf { it }?.let { _ ->
+            (navController.currentDestination?.route != AppRoute.Player.route).takeIf { it }?.let { _ ->
                 navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
             }
             onOpenPlayerConsumed()
@@ -364,9 +355,9 @@ private fun MusicAppRoot(
     // 消费后清掉流，旋转/重组不重复跳）
     val sharedImportText by sharedImportTexts.collectAsStateWithLifecycle()
     LaunchedEffect(sharedImportText) {
-        if (sharedImportText != null &&
+        sharedImportText?.takeIf {
             navController.currentDestination?.route != AppRoute.Library.route
-        ) {
+        }?.let { _ ->
             navController.navigate(AppRoute.Library.route) {
                 popUpTo(AppRoute.Search.route) { saveState = true }
                 launchSingleTop = true
@@ -381,15 +372,14 @@ private fun MusicAppRoot(
 
     // 返回连点守卫：只有当前目的地还是这一页才退，防止第二下把上一页也退掉
     fun popIf(route: String) {
-        if (navController.currentDestination?.route == route) {
-            navController.popBackStack()
-        }
+        route.takeIf { navController.currentDestination?.route == it }
+            ?.let { navController.popBackStack() }
     }
 
     /** 专辑/歌手详情导航防叠栈：栈里已有同类详情页时先把它（含它上面的页）弹掉再进新的，专辑↔歌手交替点不会无限涨栈；
      * 已经在目标页（同平台同 id）则什么都不做。代价是交替链的历史不保留，返回直接回父页面——这正是想要的。 */
     fun navigateDetail(route: String, pattern: String, alreadyThere: Boolean) {
-        if (alreadyThere) return
+        alreadyThere.takeIf { it }?.let { _ -> return }
         navController.navigate(route) {
             launchSingleTop = true
             popUpTo(pattern) { inclusive = true }
@@ -398,17 +388,17 @@ private fun MusicAppRoot(
 
     fun isOnDetail(pattern: String, platform: String, id: String?, idArg: String): Boolean {
         val entry = navController.currentBackStackEntry ?: return false
-        if (entry.destination.route != pattern) return false
         val currentPlatform = entry.arguments?.getString(AppRoute.Album.ARG_PLATFORM)
         val currentId = entry.arguments?.getString(idArg)
         val targetId = id?.takeIf { it.isNotBlank() } ?: "-"
-        return currentPlatform == platform && currentId == targetId
+        return entry.destination.route == pattern &&
+            currentPlatform == platform && currentId == targetId
     }
 
     // 专辑/歌手入口统一从这里走：有 id 用 id，没有 id 靠名字降级搜，
     // 名字也没有才不跳（调用方已按这个规则决定可不可点，不会点了没反应）
     fun openAlbum(song: Song) {
-        if (song.albumId.isNullOrBlank() && song.album.isNullOrBlank()) return
+        (song.albumId.isNullOrBlank() && song.album.isNullOrBlank()).takeIf { it }?.let { _ -> return }
         navigateDetail(
             route = AppRoute.Album.route(song.source.apiValue, song.albumId, song.album),
             pattern = AppRoute.Album.route,
@@ -419,7 +409,7 @@ private fun MusicAppRoot(
     fun openArtist(song: Song) {
         // 合唱串「甲/乙」取第一位：artistId 本来就是第一位歌手的
         val name = song.artist.split("/", "、", "&").firstOrNull()?.trim()
-        if (song.artistId.isNullOrBlank() && name.isNullOrBlank()) return
+        (song.artistId.isNullOrBlank() && name.isNullOrBlank()).takeIf { it }?.let { _ -> return }
         navigateDetail(
             route = AppRoute.Artist.route(song.source.apiValue, song.artistId, name),
             pattern = AppRoute.Artist.route,
@@ -648,10 +638,10 @@ private fun MusicAppRoot(
                     .navigationBarsPadding()
                     .onSizeChanged { size ->
                         val height = with(density) { size.height.toDp() }
-                        if (height > 0.dp) bottomBarHeight = height
+                        (height > 0.dp).takeIf { it }?.let { _ -> bottomBarHeight = height }
                     },
             ) {
-                if (appPrefs.miniPlayerEnabled) {
+                appPrefs.miniPlayerEnabled.takeIf { it }?.let { _ ->
                     MiniPlayerRoute(
                         onOpenPlayer = {
                             navController.navigate(AppRoute.Player.route) {
@@ -683,7 +673,7 @@ private fun MusicAppRoot(
                                 if (selectedTabRoute == tab.route) {
                                     // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；设置子页是内部状态、当前路由恒为设置模板，弹栈条件永远不成立，
                                     // 改发回列表信号
-                                    if (appPrefs.retapTabToRoot) {
+                                    appPrefs.retapTabToRoot.takeIf { it }?.let { _ ->
                                         when {
                                             tab.route == AppRoute.Settings.route &&
                                                 currentRoute == tab.route ->
@@ -700,7 +690,7 @@ private fun MusicAppRoot(
                                     val popped = navController.popBackStack(
                                         AppRoute.Search.route, false,
                                     )
-                                    if (!popped) {
+                                    popped.takeUnless { it }?.let { _ ->
                                         navController.navigate(tab.navigateRoute) {
                                             launchSingleTop = true
                                         }
@@ -766,19 +756,19 @@ private fun HapticsGate(content: @Composable () -> Unit) {
     }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "haptics_enabled") {
+            (key == "haptics_enabled").takeIf { it }?.let { _ ->
                 enabled = prefs.getBoolean("haptics_enabled", true)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    if (enabled) {
+    enabled.takeIf { it }?.let { _ ->
         content()
-    } else {
-        CompositionLocalProvider(LocalHapticFeedback provides NoOpHapticFeedback) {
-            content()
-        }
+    } ?: CompositionLocalProvider(
+        LocalHapticFeedback provides NoOpHapticFeedback,
+    ) {
+        content()
     }
 }
 

@@ -67,7 +67,7 @@ class MusicApp : Application() {
         CrashHandler.install(this)
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
         // 不拉远程配置、不拉起桌面歌词/小组件等主进程的东西
-        if (isCrashProcess()) return
+        isCrashProcess().takeIf { it }?.let { _ -> return }
         // 防篡改自检（签名/注入）：结论写 SecurityState，网络层据此摘凭据头；
         // debug 构建与软信号只记日志不降级，口径见 TamperCheck
         runCatching { TamperCheck.run(this) }
@@ -102,7 +102,7 @@ class MusicApp : Application() {
         runCatching { timeCapsuleStore.get().start() }
         // 缓存上限：后台执行一次淘汰（设置里改上限时也会立即执行）
         val cacheLimitMb = AppPrefs.cacheLimitMb(this)
-        if (cacheLimitMb > 0) {
+        (cacheLimitMb > 0).takeIf { it }?.let { _ ->
             Thread {
                 runCatching { cacheManager.get().enforceLimit(cacheLimitMb) }
             }.start()
@@ -111,7 +111,7 @@ class MusicApp : Application() {
         // 后台进程启动等场景拉不起来也静默（进设置页会再恢复）
         runCatching {
             DesktopLyricStore.init(this)
-            if (DesktopLyricStore.settings.value.enabled) {
+            DesktopLyricStore.settings.value.enabled.takeIf { it }?.let { _ ->
                 DesktopLyricController.start(this)
             }
         }

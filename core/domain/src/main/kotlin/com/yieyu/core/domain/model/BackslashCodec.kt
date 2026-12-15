@@ -9,13 +9,7 @@ internal class BackslashCodec(private val escapes: Map<Char, Char>) {
 
     fun escape(value: String): String = buildString(value.length) {
         for (char in value) {
-            val code = escapes[char]
-            if (code == null) {
-                append(char)
-            } else {
-                append('\\')
-                append(code)
-            }
+            append(escapes[char]?.let { "\\$it" } ?: char.toString())
         }
     }
 
@@ -24,18 +18,9 @@ internal class BackslashCodec(private val escapes: Map<Char, Char>) {
         var i = 0
         while (i < value.length) {
             val char = value[i]
-            val raw = if (char == '\\' && i + 1 < value.length) {
-                unescapes[value[i + 1]]
-            } else {
-                null
-            }
-            if (raw == null) {
-                out.append(char)
-                i++
-            } else {
-                out.append(raw)
-                i += 2
-            }
+            val raw = char.takeIf { it == '\\' }?.let { unescapes[value.getOrNull(i + 1)] }
+            out.append(raw ?: char)
+            i += raw?.let { 2 } ?: 1
         }
         return out.toString()
     }

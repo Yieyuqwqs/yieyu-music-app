@@ -22,28 +22,24 @@ object EqCurves {
         TextScan.collapseSpaces(raw.trim()).take(NAME_MAX)
 
     /** 清洗增益表：段数不对返回 null（不能猜该补哪一段）；越界夹回 ±12 */
-    fun sanitizeGains(raw: List<Float>): List<Float>? {
-        if (raw.size != BANDS) return null
-        if (raw.any { !it.isFinite() }) return null
-        return raw.map { it.coerceIn(-RANGE_DB, RANGE_DB) }
-    }
+    fun sanitizeGains(raw: List<Float>): List<Float>? =
+        raw.takeIf { it.size == BANDS && it.all { gain -> gain.isFinite() } }
+            ?.map { it.coerceIn(-RANGE_DB, RANGE_DB) }
 
     /** 规整一条曲线；不合格返回 null（调用方据此拒绝保存，而不是存一条废数据） */
     fun normalize(curve: EqCurve): EqCurve? {
-        val name = sanitizeName(curve.name)
-        if (name.isEmpty()) return null
+        val name = sanitizeName(curve.name).takeIf { it.isNotEmpty() } ?: return null
         val gains = sanitizeGains(curve.gainsDb) ?: return null
         return EqCurve(name = name, gainsDb = gains)
     }
 
     /** 规整一整个列表：丢掉不合格的；同名保留**最后一条**（后存的赢） */
     fun normalizeAll(curves: List<EqCurve>): List<EqCurve> {
-        val byName = LinkedHashMap<String, EqCurve>()
-        for (curve in curves) {
-            val clean = normalize(curve) ?: continue
-            byName.remove(clean.name)
-            byName[clean.name] = clean
-        }
-        return byName.values.toList()
+        return curves.mapNotNull { normalize(it) }
+            .fold(LinkedHashMap<String, EqCurve>()) { byName, clean ->
+                byName.remove(clean.name)
+                byName[clean.name] = clean
+                byName
+            }.values.toList()
     }
 }

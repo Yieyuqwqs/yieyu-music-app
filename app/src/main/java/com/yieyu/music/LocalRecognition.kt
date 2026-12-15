@@ -70,11 +70,8 @@ class LocalRecognition @Inject constructor(
 
     /** 本地扫描 + 已完成下载合并成识别曲库（去重：同 uri 只留一份） */
     fun libraryEntries(localSongs: List<LocalSong>): List<RecognitionEntry> {
-        val entries = mutableListOf<RecognitionEntry>()
-        val seenUris = mutableSetOf<String>()
-        for (song in localSongs) {
-            if (!seenUris.add(song.uri)) continue
-            entries += RecognitionEntry(
+        val local = localSongs.distinctBy { it.uri }.map { song ->
+            RecognitionEntry(
                 key = "local:" + song.uri,
                 song = song.toSong(),
                 sourceLabel = "本地扫描",
@@ -83,23 +80,28 @@ class LocalRecognition @Inject constructor(
                 sizeBytes = song.sizeBytes,
             )
         }
+        val seenUris = local.map { it.uri }.toMutableSet()
         val fileInfo = downloads.downloadedFiles().associateBy { it.taskId }
-        for (task in downloads.tasks.value) {
-            if (task.state != DownloadState.DONE) continue
-            val info = fileInfo[task.id] ?: continue
-            val uri = info.documentUri ?: continue
-            if (!info.exists || !seenUris.add(uri)) continue
-            entries += RecognitionEntry(
-                key = "download:" + task.id,
-                // 点播走本地文件本身（离线可播），不回平台重新解析
-                song = task.song.copy(id = LOCAL_SONG_ID_PREFIX + uri),
-                sourceLabel = "下载 · " + (task.actualQuality ?: task.quality).label,
-                uri = uri,
-                durationMs = task.song.durationMs,
-                sizeBytes = info.sizeBytes ?: -1L,
-            )
-        }
-        return entries
+        val downloaded = downloads.tasks.value.asSequence()
+            .filter { it.state == DownloadState.DONE }
+            .mapNotNull { task ->
+                fileInfo[task.id]?.takeIf { it.exists }?.let { info ->
+                    info.documentUri?.takeIf { seenUris.add(it) }?.let { uri ->
+                        RecognitionEntry(
+                            key = "download:" + task.id,
+                            // 点播走本地文件本身（离线可播），不回平台重新解析
+                            song = task.song.copy(id = LOCAL_SONG_ID_PREFIX + uri),
+                            sourceLabel = "下载 · " +
+                                (task.actualQuality ?: task.quality).label,
+                            uri = uri,
+                            durationMs = task.song.durationMs,
+                            sizeBytes = info.sizeBytes ?: -1L,
+                        )
+                    }
+                }
+            }
+            .toList()
+        return local + downloaded
     }
 
     /** 录音 [seconds] 秒（单声道 PCM），返回浮点样本与采样率。调用方必须已拿到 RECORD_
@@ -112,7 +114,7 @@ class LocalRecognition @Inject constructor(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            if (minBuffer <= 0) return@withContext null
+            (minBuffer <= 0).takeIf { it }?.let { _ -> return@withContext null }
             val recorder = try {
                 AudioRecord.Builder()
                     .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -129,7 +131,7 @@ class LocalRecognition @Inject constructor(
                 return@withContext null
             }
             try {
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                (recorder.state != AudioRecord.STATE_INITIALIZED).takeIf { it }?.let { _ ->
                     return@withContext null
                 }
                 val totalSamples = sampleRate * seconds.coerceIn(3, 15)
@@ -152,8 +154,8 @@ class LocalRecognition @Inject constructor(
                     filled += read
                     onLevel(sqrt(sumSquares / read).toFloat())
                 }
-                if (filled < sampleRate * 3) null
-                else pcm.copyOf(filled) to sampleRate
+                filled.takeIf { it >= sampleRate * 3 }
+                    ?.let { pcm.copyOf(it) to sampleRate }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -173,35 +175,37 @@ class LocalRecognition @Inject constructor(
     ): RecognitionOutcome = withContext(Dispatchers.Default) {
         val scoped = entries.take(MAX_LIBRARY)
         val fingerprints = fingerprintCache.load()
-        var failed = 0
-        val candidates = mutableListOf<RecognitionCandidate>()
-        scoped.forEachIndexed { index, entry ->
+        val decoded = scoped.mapIndexed { index, entry ->
             coroutineContext.ensureActive()
             val cacheKey = entry.uri + "|" + entry.sizeBytes + "|" + entry.durationMs
             var fingerprint = fingerprints[cacheKey]
-            if (fingerprint == null) {
+            fingerprint ?: run {
                 fingerprint = withContext(Dispatchers.IO) {
                     decodeFullFingerprint(Uri.parse(entry.uri))
                 }
-                if (fingerprint != null) {
+                fingerprint?.let { fingerprint ->
                     fingerprints[cacheKey] = fingerprint
                 }
             }
-            if (fingerprint == null || fingerprint.isEmpty()) {
-                failed++
-            } else {
-                AudioFingerprint.matchSnippet(queryFingerprint, fingerprint)
+            onProgress(index + 1, scoped.size)
+            entry to fingerprint
+        }
+        withContext(Dispatchers.IO) { fingerprintCache.save(fingerprints) }
+        val failed = decoded.count { (_, fingerprint) ->
+            fingerprint == null || fingerprint.isEmpty()
+        }
+        val candidates = decoded.mapNotNull { (entry, fingerprint) ->
+            fingerprint?.takeIf { it.isNotEmpty() }?.let { valid ->
+                AudioFingerprint.matchSnippet(queryFingerprint, valid)
                     ?.let { match ->
-                        candidates += RecognitionCandidate(
+                        RecognitionCandidate(
                             entry = entry,
                             similarity = match.similarity,
                             offsetSeconds = match.offsetSeconds,
                         )
                     }
             }
-            onProgress(index + 1, scoped.size)
         }
-        withContext(Dispatchers.IO) { fingerprintCache.save(fingerprints) }
         RecognitionOutcome(
             candidates = candidates
                 .sortedByDescending { it.similarity }
@@ -221,18 +225,13 @@ class LocalRecognition @Inject constructor(
         var codec: MediaCodec? = null
         try {
             extractor.setDataSource(context, uri, null)
-            var trackIndex = -1
-            var trackFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    trackIndex = i
-                    trackFormat = format
-                    break
-                }
-            }
-            val format = trackFormat ?: return null
+            val (trackIndex, format) = (0 until extractor.trackCount)
+                .asSequence()
+                .map { it to extractor.getTrackFormat(it) }
+                .firstOrNull { (_, format) ->
+                    format.getString(MediaFormat.KEY_MIME).orEmpty()
+                        .startsWith("audio/")
+                } ?: return null
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
             extractor.selectTrack(trackIndex)
             val decoder = MediaCodec.createDecoderByType(mime)
@@ -252,22 +251,18 @@ class LocalRecognition @Inject constructor(
             var outputDone = false
             var iterations = 0
             while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS) {
-                if (!inputDone) {
+                inputDone.takeUnless { it }?.let { _ ->
                     val inputIndex = decoder.dequeueInputBuffer(10_000)
-                    if (inputIndex >= 0) {
+                    (inputIndex >= 0).takeIf { it }?.let { _ ->
                         val buffer = decoder.getInputBuffer(inputIndex)
-                        val size = if (buffer != null) {
-                            extractor.readSampleData(buffer, 0)
-                        } else {
-                            -1
-                        }
-                        if (size < 0) {
+                        val size = buffer?.let { extractor.readSampleData(it, 0) } ?: -1
+                        (size < 0).takeIf { it }?.let { _ ->
                             decoder.queueInputBuffer(
                                 inputIndex, 0, 0, 0,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                             )
                             inputDone = true
-                        } else {
+                        } ?: run {
                             decoder.queueInputBuffer(
                                 inputIndex, 0, size, extractor.sampleTime, 0,
                             )
@@ -291,27 +286,26 @@ class LocalRecognition @Inject constructor(
                         decimator.configure(sampleRate)
                     }
                     outputIndex >= 0 -> {
-                        val buffer = decoder.getOutputBuffer(outputIndex)
-                        if (buffer != null && info.size > 0) {
-                            if (decimator.sampleRate == 0 && sampleRate > 0) {
-                                decimator.configure(sampleRate)
+                        decoder.getOutputBuffer(outputIndex)
+                            ?.takeIf { info.size > 0 }?.let { buffer ->
+                                sampleRate
+                                    .takeIf { decimator.sampleRate == 0 && it > 0 }
+                                    ?.let(decimator::configure)
+                                readMono(buffer, info, channels, pcmEncoding, decimator)
                             }
-                            readMono(buffer, info, channels, pcmEncoding, decimator)
-                        }
                         decoder.releaseOutputBuffer(outputIndex, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            outputDone = true
-                        }
+                        outputDone = info.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         if (decimator.isFull) break
                     }
                 }
             }
             val effectiveRate = decimator.effectiveRate
-            if (effectiveRate <= 0 || decimator.size == 0) return null
+            (effectiveRate <= 0 || decimator.size == 0).takeIf { it }?.let { _ -> return null }
             return AudioFingerprint.compute(decimator.toFloatArray(), effectiveRate)
                 .takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
+            (e as? CancellationException)?.let { throw it }
             return null
         } finally {
             runCatching { codec?.stop() }
@@ -331,13 +325,13 @@ class LocalRecognition @Inject constructor(
 
         val size: Int get() = out.size
         val effectiveRate: Int
-            get() = if (sampleRate > 0) sampleRate / factor else 0
+            get() = (sampleRate / factor).coerceAtLeast(0)
         val isFull: Boolean
             get() = effectiveRate > 0 &&
                 out.size >= MAX_ANALYZE_SECONDS * effectiveRate
 
         fun configure(rate: Int) {
-            if (rate <= 0 || rate == sampleRate) return
+            (rate <= 0 || rate == sampleRate).takeIf { it }?.let { _ -> return }
             sampleRate = rate
             factor = maxOf(1, rate / TARGET_RATE)
             sum = 0f
@@ -345,10 +339,10 @@ class LocalRecognition @Inject constructor(
         }
 
         fun add(value: Float) {
-            if (isFull) return
+            isFull.takeIf { it }?.let { _ -> return }
             sum += value
             count++
-            if (count >= factor) {
+            count.takeIf { it >= factor }?.let {
                 out += sum / count
                 sum = 0f
                 count = 0

@@ -90,7 +90,7 @@ internal fun BatchAddToPlaylistDialog(
                     .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (playlists.isEmpty() && !creating) {
+                (playlists.isEmpty() && !creating).takeIf { it }?.let { _ ->
                     Text(
                         text = "还没有歌单，先建一个",
                         style = MaterialTheme.typography.bodySmall,
@@ -102,7 +102,7 @@ internal fun BatchAddToPlaylistDialog(
                         Text("${playlist.name} · ${playlist.songs.size} 首")
                     }
                 }
-                if (creating) {
+                creating.takeIf { it }?.let { _ ->
                     val focusRequester = remember { FocusRequester() }
                     LaunchedEffect(Unit) { focusRequester.requestFocus() }
                     Spacer(Modifier.height(8.dp))
@@ -117,15 +117,13 @@ internal fun BatchAddToPlaylistDialog(
             }
         },
         confirmButton = {
-            if (creating) {
+            creating.takeIf { it }?.let { _ ->
                 TextButton(
                     onClick = { onCreate(newName) },
                     enabled = newName.isNotBlank(),
                 ) { Text("创建并加入") }
-            } else {
-                TextButton(onClick = { creating = true }) {
-                    Text("新建歌单")
-                }
+            } ?: TextButton(onClick = { creating = true }) {
+                Text("新建歌单")
             }
         },
         dismissButton = {

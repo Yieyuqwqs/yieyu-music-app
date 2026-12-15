@@ -96,7 +96,7 @@ data class MusicAlarmSettings(
 
     /** 指定单曲快照还原；快照不完整返回 null（调用方走失效回退） */
     fun sourceSong(): Song? {
-        if (sourceSongId.isBlank() || sourceSongTitle.isBlank()) return null
+        (sourceSongId.isBlank() || sourceSongTitle.isBlank()).takeIf { it }?.let { _ -> return null }
         return Song(
             id = sourceSongId,
             title = sourceSongTitle,
@@ -143,9 +143,9 @@ object MusicAlarmStore {
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(context: Context) {
-        if (prefs != null) return
+        prefs?.let { _ -> return }
         synchronized(this) {
-            if (prefs != null) return
+            prefs?.let { _ -> return }
             val p = context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
@@ -233,16 +233,13 @@ object MusicAlarmScheduler {
     fun reschedule(context: Context): Long {
         MusicAlarmStore.init(context)
         var settings = MusicAlarmStore.settings.value
-        if (settings.snoozeTriggerAtMs > 0L) {
-            if (settings.snoozeTriggerAtMs > System.currentTimeMillis()) {
-                return if (scheduleAt(context, settings.snoozeTriggerAtMs)) {
+        settings.snoozeTriggerAtMs.takeIf { it > 0L }?.let { snoozeAt ->
+            snoozeAt.takeIf { it > System.currentTimeMillis() }?.let {
+                return snoozeAt.takeIf { scheduleAt(context, it) }?.also {
                     MusicAlarmStore.update(context) {
-                        it.copy(nextTriggerAtMs = settings.snoozeTriggerAtMs)
+                        it.copy(nextTriggerAtMs = snoozeAt)
                     }
-                    settings.snoozeTriggerAtMs
-                } else {
-                    0L
-                }
+                } ?: 0L
             }
             // 贪睡时刻已过却没响（关机/被系统清掉）：不假装还会响
             MusicAlarmStore.update(context) {
@@ -259,18 +256,15 @@ object MusicAlarmScheduler {
         val alarmManager =
             context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
                 ?: return 0L
-        if (!settings.enabled) {
+        settings.enabled.takeUnless { it }?.let { _ ->
             alarmManager.cancel(alarmPendingIntent(context))
             MusicAlarmStore.update(context) { it.copy(nextTriggerAtMs = 0L) }
             return 0L
         }
         val triggerAtMs = nextTriggerAtMs(settings, Calendar.getInstance())
-        return if (scheduleAt(context, triggerAtMs)) {
+        return triggerAtMs.takeIf { scheduleAt(context, it) }?.also {
             MusicAlarmStore.update(context) { it.copy(nextTriggerAtMs = triggerAtMs) }
-            triggerAtMs
-        } else {
-            0L
-        }
+        } ?: 0L
     }
 
     private fun scheduleAt(context: Context, triggerAtMs: Long): Boolean {
@@ -303,8 +297,8 @@ object MusicAlarmScheduler {
             snoozeMaxCount = settings.snoozeMaxCount,
             snoozeMinutes = settings.snoozeMinutes,
         )
-        if (!plan.allowed) return plan.reason
-        if (!scheduleAt(context, plan.triggerAtMs)) {
+        plan.allowed.takeUnless { it }?.let { _ -> return plan.reason }
+        scheduleAt(context, plan.triggerAtMs).takeUnless { it }?.let { _ ->
             return "贪睡排程失败（系统闹钟通道拒绝），音乐继续播放"
         }
         MusicAlarmStore.update(context) {
@@ -328,7 +322,7 @@ object MusicAlarmScheduler {
     /** 取消待触发的贪睡，恢复常规排程（重复闹钟排下一次，一次性则无闹钟） */
     fun cancelSnooze(context: Context) {
         MusicAlarmStore.init(context)
-        if (MusicAlarmStore.settings.value.snoozeTriggerAtMs == 0L) return
+        (MusicAlarmStore.settings.value.snoozeTriggerAtMs == 0L).takeIf { it }?.let { _ -> return }
         MusicAlarmStore.update(context) {
             it.copy(snoozeTriggerAtMs = 0L, snoozeCount = 0)
         }
@@ -340,13 +334,13 @@ object MusicAlarmScheduler {
     fun endCycle(context: Context) {
         MusicAlarmStore.init(context)
         val settings = MusicAlarmStore.settings.value
-        if (settings.snoozeCount == 0 && settings.snoozeTriggerAtMs == 0L) return
+        (settings.snoozeCount == 0 && settings.snoozeTriggerAtMs == 0L).takeIf { it }?.let { _ -> return }
         MusicAlarmStore.update(context) {
             it.copy(snoozeCount = 0, snoozeTriggerAtMs = 0L)
         }
         MusicAlarmNotifications.cancelSnooze(context)
         // 待触发贪睡占着闹钟通道时，取消后要把常规下一次补排上
-        if (settings.snoozeTriggerAtMs > 0L) reschedule(context)
+        settings.snoozeTriggerAtMs.takeIf { it > 0L }?.let { reschedule(context) }
     }
 
     /** 下一次触发时刻：纯逻辑算天数，Calendar 落地时区/夏令时 */
@@ -424,21 +418,19 @@ object MusicAlarmPlayer {
         val now = SystemClock.elapsedRealtime()
         // 去重只看开播时间窗，不看 fadeJob 是否活着：fade=0（或很短）时
         // 渐强协程立刻结束，靠它存活去重会让后到的服务/全屏页重复开播
-        if (startedAtElapsedMs?.let { now - it < DEDUPE_WINDOW_MS } == true) {
+        (startedAtElapsedMs?.let { now - it < DEDUPE_WINDOW_MS } == true).takeIf { it }?.let { _ ->
             return AlarmStartOutcome()
         }
         MusicAlarmStore.init(context)
         val settings = MusicAlarmStore.settings.value
         val state = player.state.value
-        val playlistSongs = if (
-            settings.sourceKind == MusicAlarmMath.AlarmSourceKind.PLAYLIST
-        ) {
-            library.snapshot.value.playlists
-                .firstOrNull { it.id == settings.sourcePlaylistId }
-                ?.songs.orEmpty()
-        } else {
-            emptyList()
-        }
+        val playlistSongs = settings
+            .takeIf { it.sourceKind == MusicAlarmMath.AlarmSourceKind.PLAYLIST }
+            ?.let {
+                library.snapshot.value.playlists
+                    .firstOrNull { playlist -> playlist.id == it.sourcePlaylistId }
+                    ?.songs
+            }.orEmpty()
         val plan = MusicAlarmMath.resolveAlarmQueue(
             kind = settings.sourceKind,
             designatedSong = settings.sourceSong(),
@@ -447,7 +439,7 @@ object MusicAlarmPlayer {
             currentQueue = state.queue,
             currentIndex = state.index,
         )
-        if (plan.queue.isEmpty()) {
+        plan.queue.isEmpty().takeIf { it }?.let { _ ->
             player.setAlarmFadeFactor(1f)
             return AlarmStartOutcome(error = plan.fallbackNote ?: "没有可播放的歌曲")
         }
@@ -455,16 +447,13 @@ object MusicAlarmPlayer {
         val fadeMs = settings.fadeSeconds * 1_000L
         player.setAlarmFadeFactor(MusicAlarmMath.fadeFactor(0L, fadeMs))
         val keepsCurrentQueue = plan.queue === state.queue
-        if (keepsCurrentQueue) {
-            // 当前队列（含指定来源失效回退）：从当前曲开头播；seek 后 resume，解析/缓冲期间渐强照常走，
-            // 歌真正出声时音量已爬到对应位置，不会突然满音量
-            if (state.currentSong != null) player.seekTo(0L)
+        // 当前队列（含指定来源失效回退）：从当前曲开头播；seek 后 resume，解析/缓冲期间渐强照常走，
+        // 歌真正出声时音量已爬到对应位置，不会突然满音量。指定单曲/歌单：整队换上从首曲播
+        //（setQueue 无 toggle 语义，指定曲恰好是当前曲也不会被误暂停）
+        keepsCurrentQueue.takeIf { it }?.let { _ ->
+            state.currentSong?.let { player.seekTo(0L) }
             player.resume()
-        } else {
-            // 指定单曲/歌单：整队换上从首曲播（setQueue 无 toggle 语义，
-            // 指定曲恰好是当前曲也不会被误暂停）
-            player.setQueue(plan.queue, plan.startIndex)
-        }
+        } ?: player.setQueue(plan.queue, plan.startIndex)
         fadeJob?.cancel()
         fadeJob = scope.launch {
             val startedAt = SystemClock.elapsedRealtime()
@@ -494,7 +483,7 @@ object MusicAlarmPlayer {
                 val error = state.error ?: continue
                 if (state.isPlaying || state.isBuffering) continue
                 if (error.contains("已跳过")) {
-                    if (!skipNoted) {
+                    skipNoted.takeUnless { it }?.let { _ ->
                         skipNoted = true
                         MusicAlarmNotifications.postMessage(
                             context,
@@ -594,21 +583,21 @@ class MusicAlarmReceiver : BroadcastReceiver() {
         val settings = MusicAlarmStore.settings.value
         val now = System.currentTimeMillis()
         val snoozeDue = settings.snoozeTriggerAtMs in 1L..(now + SNOOZE_FIRE_TOLERANCE_MS)
-        if (snoozeDue) {
+        snoozeDue.takeIf { it }?.let { _ ->
             // 贪睡到点：先清待触发并把常规下一次补排上（重复闹钟），再开播——进程随后被杀也不会丢下一次。一次性闹钟此时
             // enabled 已是 false，贪睡链不看 enabled。
             MusicAlarmStore.update(context) { it.copy(snoozeTriggerAtMs = 0L) }
             MusicAlarmNotifications.cancelSnooze(context)
             MusicAlarmScheduler.reschedule(context)
-        } else {
-            if (!settings.enabled) return
+        } ?: run {
+            settings.enabled.takeUnless { it }?.let { _ -> return }
             // 常规触发：新一轮，贪睡计数清零；一次性响完自动关，
             // 重复闹钟立刻排下一次（不等用户操作）
-            if (settings.repeatMask == 0) {
+            (settings.repeatMask == 0).takeIf { it }?.let { _ ->
                 MusicAlarmStore.update(context) {
                     it.copy(enabled = false, nextTriggerAtMs = 0L, snoozeCount = 0)
                 }
-            } else {
+            } ?: run {
                 MusicAlarmStore.update(context) { it.copy(snoozeCount = 0) }
                 MusicAlarmScheduler.reschedule(context)
             }
@@ -616,8 +605,8 @@ class MusicAlarmReceiver : BroadcastReceiver() {
         // 路 0：接收器进程里直接开播+渐强（去重保证只响一次）。即使下面两路都被系统拦，音乐也已开始；
         // resume/setQueue 会拉起 PlaybackService 前台保活，渐强协程随进程存活。
         val outcome = MusicAlarmPlayer.start(context, player, library)
-        if (outcome.error != null) {
-            MusicAlarmNotifications.postError(context, outcome.error)
+        outcome.error?.let { error ->
+            MusicAlarmNotifications.postError(context, error)
             return
         }
         outcome.note?.let {
@@ -664,13 +653,10 @@ class MusicAlarmService : Service() {
             startForeground(MusicAlarmNotifications.NOTIFICATION_ID, notification)
         }
         val outcome = MusicAlarmPlayer.start(this, player, library)
-        if (outcome.error != null) {
-            MusicAlarmNotifications.postError(this, outcome.error)
-        } else {
-            outcome.note?.let {
+        outcome.error?.let { MusicAlarmNotifications.postError(this, it) }
+            ?: outcome.note?.let {
                 MusicAlarmNotifications.postMessage(this, "音乐闹钟已回退", it)
             }
-        }
         // 渐强协程在 MusicAlarmPlayer 的进程级 scope 上，服务使命完成；
         // DETACH 保留通知（全屏意图还挂在上面），音乐由 PlaybackService 保活
         stopForeground(STOP_FOREGROUND_DETACH)
@@ -767,7 +753,7 @@ object MusicAlarmNotifications {
             .setOngoing(true)
             .setContentIntent(fullScreen)
             .setFullScreenIntent(fullScreen, true)
-        if (settings.snoozeRemaining > 0) {
+        (settings.snoozeRemaining > 0).takeIf { it }?.let { _ ->
             builder.addAction(
                 android.R.drawable.ic_lock_idle_alarm,
                 "贪睡 ${settings.snoozeMinutes} 分钟",
@@ -814,8 +800,8 @@ object MusicAlarmNotifications {
     }
 
     private fun ensureChannel(manager: NotificationManager) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        (Build.VERSION.SDK_INT < Build.VERSION_CODES.O).takeIf { it }?.let { _ -> return }
+        manager.getNotificationChannel(CHANNEL_ID)?.let { _ -> return }
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -874,26 +860,21 @@ class MusicAlarmActivity : ComponentActivity() {
             textSize = 18f
         }
         val snoozeButton = Button(this).apply {
-            text = if (settings.snoozeRemaining > 0) {
-                "贪睡 ${settings.snoozeMinutes} 分钟" +
-                    "（还可 ${settings.snoozeRemaining} 次）"
-            } else if (settings.snoozeMaxCount == 0) {
-                "贪睡已关闭"
-            } else {
-                "已达贪睡上限（${settings.snoozeMaxCount} 次）"
-            }
+            text = ("贪睡 ${settings.snoozeMinutes} 分钟" +
+                "（还可 ${settings.snoozeRemaining} 次）")
+                .takeIf { settings.snoozeRemaining > 0 }
+                ?: "贪睡已关闭".takeIf { settings.snoozeMaxCount == 0 }
+                ?: "已达贪睡上限（${settings.snoozeMaxCount} 次）"
             isEnabled = settings.snoozeRemaining > 0
             setOnClickListener {
                 val error = MusicAlarmScheduler.snooze(
                     this@MusicAlarmActivity,
                     player,
                 )
-                if (error == null) {
-                    finish()
-                } else {
-                    subtitle.text = error
+                error?.let {
+                    subtitle.text = it
                     isEnabled = false
-                }
+                } ?: finish()
             }
         }
         val stopButton = Button(this).apply {
@@ -925,9 +906,7 @@ class MusicAlarmActivity : ComponentActivity() {
                 addView(keepButton)
             },
         )
-        if (outcome.error != null) {
-            MusicAlarmNotifications.postError(this, outcome.error)
-        }
+        outcome.error?.let { MusicAlarmNotifications.postError(this, it) }
     }
 }
 

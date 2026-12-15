@@ -116,24 +116,27 @@ object StemModelStore {
         onProgress: (Float) -> Unit,
     ): DownloadResult = withContext(Dispatchers.IO) {
         val problems = StemSeparation.manifestProblems(tier)
-        if (problems.isNotEmpty()) {
+        problems.isNotEmpty().takeIf { it }?.let { _ ->
             return@withContext DownloadResult.Failure(problems.first())
         }
-        if (isModelReady(context, tier)) return@withContext DownloadResult.Success
+        isModelReady(context, tier).takeIf { it }?.let { _ -> return@withContext DownloadResult.Success }
         var doneBytes = 0L
-        for (file in tier.files) {
+        tier.files.forEach { file ->
             val target = File(modelDir(context, tier), file.name)
-            if (target.isFile && target.length() == file.sizeBytes) {
-                doneBytes += file.sizeBytes
-                continue
-            }
+            (target.isFile && target.length() == file.sizeBytes)
+                .takeIf { it }?.let { _ ->
+                    doneBytes += file.sizeBytes
+                    return@forEach
+                }
             val result = downloadFile(file, target) { fileDone ->
                 onProgress(
                     ((doneBytes + fileDone).toFloat() / tier.downloadBytes)
                         .coerceIn(0f, 1f),
                 )
             }
-            if (result is DownloadResult.Failure) return@withContext result
+            (result as? DownloadResult.Failure)?.let {
+                return@withContext it
+            }
             doneBytes += file.sizeBytes
         }
         onProgress(1f)
@@ -153,7 +156,7 @@ object StemModelStore {
                 instanceFollowRedirects = true
             }
             try {
-                if (connection.responseCode !in 200..299) {
+                (connection.responseCode !in 200..299).takeIf { it }?.let { _ ->
                     return DownloadResult.Failure(
                         "下载失败（HTTP ${connection.responseCode}），检查网络后重试",
                     )
@@ -162,10 +165,10 @@ object StemModelStore {
                     tmp.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var done = 0L
-                        while (true) {
+                        generateSequence {
                             coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
+                            input.read(buffer)
+                        }.takeWhile { it >= 0 }.forEach { read ->
                             output.write(buffer, 0, read)
                             done += read
                             require(done <= file.sizeBytes) { "模型文件大小异常" }
@@ -176,11 +179,11 @@ object StemModelStore {
             } finally {
                 connection.disconnect()
             }
-            if (tmp.length() != file.sizeBytes || sha256(tmp) != file.sha256) {
+            (tmp.length() != file.sizeBytes || sha256(tmp) != file.sha256).takeIf { it }?.let { _ ->
                 tmp.delete()
                 return DownloadResult.Failure("模型文件校验失败，已丢弃，请重试")
             }
-            if (!tmp.renameTo(target)) {
+            tmp.renameTo(target).takeUnless { it }?.let { _ ->
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
@@ -200,11 +203,9 @@ object StemModelStore {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
+            generateSequence { input.read(buffer) }
+                .takeWhile { it >= 0 }
+                .forEach { digest.update(buffer, 0, it) }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }

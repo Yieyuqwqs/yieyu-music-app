@@ -163,7 +163,7 @@ internal data class SettingAction(
 internal fun SettingRows(rows: List<SettingRow>) {
     rows.forEach { row ->
         key(row.id) {
-            if (row.visible) {
+            row.visible.takeIf { it }?.let { _ ->
                 when (row) {
                     is SettingRow.Title -> SettingsSectionTitle(row.text)
                     is SettingRow.Label -> Text(
@@ -229,7 +229,7 @@ internal fun SettingRows(rows: List<SettingRow>) {
                     ) {
                         row.actions.forEachIndexed { index, action ->
                             key(index) {
-                                if (action.visible) SettingActionButton(action)
+                                action.visible.takeIf { it }?.let { _ -> SettingActionButton(action) }
                             }
                         }
                     }

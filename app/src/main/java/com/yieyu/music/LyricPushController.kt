@@ -44,7 +44,7 @@ class LyricPushController @Inject constructor(
     private var lastPositionPushMs = 0L
 
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         AppPrefs.init(context)
         // 歌/歌词/开关变化 -> 整首推送
@@ -66,9 +66,9 @@ class LyricPushController @Inject constructor(
             ) { position, playing -> position to playing }
                 .collect { (position, playing) ->
                     val provider = lyriconProvider ?: return@collect
-                    if (!lyriconConnected) return@collect
+                    lyriconConnected.takeUnless { it }?.let { _ -> return@collect }
                     val now = System.currentTimeMillis()
-                    if (now - lastPositionPushMs >= POSITION_PUSH_INTERVAL_MS) {
+                    (now - lastPositionPushMs >= POSITION_PUSH_INTERVAL_MS).takeIf { it }?.let { _ ->
                         lastPositionPushMs = now
                         runCatching {
                             provider.player.setPosition(position)
@@ -80,18 +80,18 @@ class LyricPushController @Inject constructor(
     }
 
     private fun syncLyricon(prefs: AppPrefsState, song: Song?, lyric: Lyric) {
-        if (!prefs.lyriconEnabled || Build.VERSION.SDK_INT < LYRICON_MIN_SDK) {
+        (!prefs.lyriconEnabled || Build.VERSION.SDK_INT < LYRICON_MIN_SDK).takeIf { it }?.let { _ ->
             destroyLyricon()
             return
         }
         val provider = lyriconProvider ?: createLyricon() ?: return
-        if (song == null) {
+        song ?: run {
             lastPushedKey = null
             return
         }
         val key = "${song.source.name}|${song.id}|${lyric.hashCode()}"
-        if (key == lastPushedKey && lyriconConnected) return
-        if (!lyriconConnected) return // 连上后由连接回调补推
+        (key == lastPushedKey && lyriconConnected).takeIf { it }?.let { _ -> return }
+        lyriconConnected.takeUnless { it }?.let { _ -> return }
         pushSong(provider, song, lyric)
         lastPushedKey = key
     }
@@ -162,17 +162,20 @@ class LyricPushController @Inject constructor(
     }
 
     private fun syncIsland(prefs: AppPrefsState, song: Song?, lyric: Lyric) {
-        if (!prefs.islandLyricEnabled || song == null || lyric.lines.isEmpty()) {
-            if (lastIslandKey != null) {
+        song?.takeIf { prefs.islandLyricEnabled && lyric.lines.isNotEmpty() }
+            ?.also { current ->
+                val key = "${current.source.name}|${current.id}|${lyric.hashCode()}"
+                (key == lastIslandKey).takeUnless { it }?.let { _ ->
+                    lastIslandKey = key
+                    player.setIslandLyric(
+                        islandJson(current, lyric),
+                        "${current.source.name}|${current.id}",
+                    )
+                }
+            } ?: lastIslandKey?.let { _ ->
                 lastIslandKey = null
                 player.setIslandLyric(null, null)
             }
-            return
-        }
-        val key = "${song.source.name}|${song.id}|${lyric.hashCode()}"
-        if (key == lastIslandKey) return
-        lastIslandKey = key
-        player.setIslandLyric(islandJson(song, lyric), "${song.source.name}|${song.id}")
     }
 
     /** ColorOS lyricInfo JSON：songName/artist/lyric(整首LRC)/songId 等字段 */

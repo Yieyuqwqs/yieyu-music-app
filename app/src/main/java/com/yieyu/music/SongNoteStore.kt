@@ -28,7 +28,7 @@ class SongNoteStore @Inject constructor(
     override val notes: StateFlow<List<SongNote>> = _notes.asStateFlow()
 
     override fun add(song: Song, positionMs: Long, text: String): SongNote? {
-        if (text.isBlank()) return null
+        text.isBlank().takeIf { it }?.let { _ -> return null }
         val now = System.currentTimeMillis()
         val note = SongNote(
             id = SongNoteLogic.newId(now, _notes.value),
@@ -46,7 +46,7 @@ class SongNoteStore @Inject constructor(
     }
 
     override fun edit(id: String, text: String): Boolean {
-        if (text.isBlank()) return false
+        text.isBlank().takeIf { it }?.let { _ -> return false }
         val existing = _notes.value.firstOrNull { it.id == id } ?: return false
         persist(
             SongNoteLogic.upsert(

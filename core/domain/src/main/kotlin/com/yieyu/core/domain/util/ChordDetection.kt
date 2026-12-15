@@ -59,49 +59,36 @@ object ChordDetection {
     /** 从 12 维色度估计和弦。[chroma] 任意非负尺度（内部归一）；
      * 长度不足 12 / 含 NaN / 能量太低返回 null（未知）。 */
     fun estimate(chroma: FloatArray): Chord? {
-        if (chroma.size < 12) return null
-        var energy = 0f
-        var normSq = 0f
-        for (i in 0 until 12) {
-            val v = chroma[i]
-            if (!v.isFinite() || v < 0f) return null
-            energy += v
-            normSq += v * v
-        }
-        if (energy < MIN_CHROMA_ENERGY || normSq <= 0f) return null
-        val norm = sqrt(normSq)
+        val values = chroma.take(12)
+            .takeIf { it.size == 12 && it.all { v -> v.isFinite() && v >= 0f } }
+            ?: return null
+        val energy = values.fold(0f) { acc, v -> acc + v }
+        val normSq = values.fold(0f) { acc, v -> acc + v * v }
+        val norm = sqrt(normSq).takeIf { energy >= MIN_CHROMA_ENERGY && it > 0f }
+            ?: return null
 
-        var best: Chord? = null
-        var bestSim = -1f
-        var secondSim = -1f
-        for (root in 0 until 12) {
-            for ((quality, notes) in TEMPLATES) {
-                var dot = 0f
-                var templateNormSq = 0f
-                for ((interval, weight) in notes) {
-                    dot += chroma[(root + interval) % 12] * weight
-                    templateNormSq += weight * weight
+        // 全部候选打分排序（稳定排序：并列取先到者，与逐个扫描同口径）
+        val scored = (0 until 12).flatMap { root ->
+            TEMPLATES.map { (quality, notes) ->
+                val dot = notes.fold(0f) { acc, (interval, weight) ->
+                    acc + chroma[(root + interval) % 12] * weight
                 }
-                val sim = dot / (norm * sqrt(templateNormSq))
-                if (sim > bestSim) {
-                    secondSim = bestSim
-                    bestSim = sim
-                    best = Chord(root, quality, 0f)
-                } else if (sim > secondSim) {
-                    secondSim = sim
+                val templateNormSq = notes.fold(0f) { acc, (_, weight) ->
+                    acc + weight * weight
                 }
+                Chord(root, quality, 0f) to dot / (norm * sqrt(templateNormSq))
             }
-        }
-        val winner = best ?: return null
-        if (bestSim < MIN_SIMILARITY) return null
+        }.sortedByDescending { it.second }
+        val (winner, bestSim) = scored.first()
+        val secondSim = scored.getOrNull(1)?.second ?: -1f
         // 置信：匹配度本身 + 与次优的间隔（近亲和弦贴身时如实降）
         val margin = (bestSim - secondSim).coerceAtLeast(0f)
         val confidence = (
             ((bestSim - MIN_SIMILARITY) / (1f - MIN_SIMILARITY)).coerceIn(0f, 1f) * 0.65f +
                 (margin / 0.12f).coerceIn(0f, 1f) * 0.35f
             ).coerceIn(0f, 1f)
-        if (confidence < 0.12f) return null
-        return winner.copy(confidence = confidence)
+        return winner.takeIf { bestSim >= MIN_SIMILARITY && confidence >= 0.12f }
+            ?.copy(confidence = confidence)
     }
 }
 

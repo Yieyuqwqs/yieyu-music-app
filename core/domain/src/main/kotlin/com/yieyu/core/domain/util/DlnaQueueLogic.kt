@@ -61,19 +61,23 @@ object DlnaQueueLogic {
 
 
         fun onSample(sample: RemoteSample): AdvanceDecision {
-            if (latched) return AdvanceDecision.WAIT
-            if (sample.state == TransportState.PLAYING) sawPlaying = true
-            if (!sawPlaying || sample.trackAgeMs < MIN_TRACK_AGE_MS) {
-                return AdvanceDecision.WAIT
-            }
+            sawPlaying = sawPlaying || sample.state == TransportState.PLAYING
             val endedByState = sample.state == TransportState.STOPPED ||
                 sample.state == TransportState.NO_MEDIA
             val endedByPosition = sample.state == TransportState.PLAYING &&
                 sample.durationMs > 0L &&
                 sample.positionMs >= sample.durationMs - END_POSITION_TOLERANCE_MS
-            if (!endedByState && !endedByPosition) return AdvanceDecision.WAIT
-            latched = true
-            return AdvanceDecision.ADVANCE
+            // 推进状态机：已锁存/未见播放/曲龄太小/未结束都等待
+            val decision = listOfNotNull(
+                AdvanceDecision.WAIT.takeIf {
+                    latched || !sawPlaying ||
+                        sample.trackAgeMs < MIN_TRACK_AGE_MS ||
+                        (!endedByState && !endedByPosition)
+                },
+                AdvanceDecision.ADVANCE,
+            ).first()
+            latched = latched || decision == AdvanceDecision.ADVANCE
+            return decision
         }
 
         private companion object {
@@ -90,11 +94,9 @@ object DlnaQueueLogic {
     ): Long = when (state) {
         TransportState.PAUSED -> 8_000L
         TransportState.PLAYING -> {
-            val remaining = if (durationMs > 0L && positionMs >= 0L) {
-                durationMs - positionMs
-            } else {
-                Long.MAX_VALUE
-            }
+            val remaining = (durationMs - positionMs)
+                .takeIf { durationMs > 0L && positionMs >= 0L }
+                ?: Long.MAX_VALUE
             when {
                 remaining <= 15_000L -> 2_000L
                 remaining <= 45_000L -> 3_500L
@@ -119,18 +121,16 @@ object DlnaQueueLogic {
     )
 
     fun castWarning(url: String, hasHeaders: Boolean): CastWarning {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return CastWarning(
-                blockedReason = "这首是本地文件，渲染器够不着本机文件，无法投屏；" +
-                    "播一首在线歌曲再试",
-                caution = null,
-            )
-        }
+        url.takeIf {
+            it.startsWith("http://") || it.startsWith("https://")
+        } ?: return CastWarning(
+            blockedReason = "这首是本地文件，渲染器够不着本机文件，无法投屏；" +
+                "播一首在线歌曲再试",
+            caution = null,
+        )
         val cautions = mutableListOf<String>()
-        if (hasHeaders) {
-            cautions += "这首歌的直链带防盗链请求头，渲染器带不上，" +
-                "若电视没声音多半是被源站拒了"
-        }
+        "这首歌的直链带防盗链请求头，渲染器带不上，若电视没声音多半是被源站拒了"
+            .takeIf { hasHeaders }?.let { cautions += it }
         when (DlnaProtocol.mimeForUrl(url)) {
             "audio/flac" ->
                 cautions += "这首是 FLAC，部分电视/音箱不支持该格式，可能没声音"

@@ -97,11 +97,9 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = {
-                        if (limitBytes > 0) {
-                            (totalBytes.toFloat() / limitBytes).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
+                        limitBytes.takeIf { it > 0 }
+                            ?.let { (totalBytes.toFloat() / it).coerceIn(0f, 1f) }
+                            ?: 0f
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -110,7 +108,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                 Text("空间上限", style = MaterialTheme.typography.labelMedium)
                 CapsuleSegmented(
                     options = SmartCacheSettings.LIMIT_OPTIONS_MB.map {
-                        if (it >= 1024) "${it / 1024}GB" else "${it}MB"
+                        "${it / 1024}GB".takeIf { _ -> it >= 1024 } ?: "${it}MB"
                     },
                     selectedIndex = SmartCacheSettings.LIMIT_OPTIONS_MB
                         .indexOf(settings.limitMb).coerceAtLeast(0),
@@ -169,7 +167,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                         enabled = !status.running,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (status.running) "缓存中…" else "立即缓存常听歌")
+                        Text("缓存中…".takeIf { status.running } ?: "立即缓存常听歌")
                     }
                     OutlinedButton(
                         onClick = { showClearConfirm = true },
@@ -185,10 +183,11 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                 }
-                if (status.running && status.currentTitle != null) {
+                status.currentTitle?.takeIf { status.running }
+                    ?.let { title ->
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "正在缓存「${status.currentTitle}」…",
+                        text = "正在缓存「$title」…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -204,7 +203,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
             }
         }
 
-        if (entries.isEmpty()) {
+        entries.isEmpty().takeIf { it }?.let { _ ->
             item {
                 Text(
                     text = "还没有缓存。多听几遍喜欢的歌，或点上方「立即缓存常听歌」",
@@ -213,7 +212,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
             }
-        } else {
+        } ?: run {
             item {
                 Text(
                     text = "已缓存歌曲",
@@ -265,7 +264,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
         }
     }
 
-    if (showClearConfirm) {
+    showClearConfirm.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空智能缓存？") },

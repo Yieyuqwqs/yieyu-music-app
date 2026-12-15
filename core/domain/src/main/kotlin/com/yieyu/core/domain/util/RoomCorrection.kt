@@ -83,13 +83,13 @@ object RoomCorrection {
             // 对数扫频相位：φ(t) = 2π·f1·T/ln(f2/f1)·((f2/f1)^(t/T) - 1)
             val phase = 2.0 * PI * f1 * duration / logRatio *
                 (ratio.pow(t / duration) - 1.0)
-            var envelope = 1.0
-            if (n < fadeFrames) {
-                envelope = 0.5 - 0.5 * cos(PI * n / fadeFrames)
-            } else if (n >= spec.sweepFrames - fadeFrames) {
-                val remaining = spec.sweepFrames - 1 - n
-                envelope = 0.5 - 0.5 * cos(PI * remaining / fadeFrames)
-            }
+            // 淡入优先于淡出（短扫频两端重叠时与原口径一致）
+            val fadeDistance = listOfNotNull(
+                n.takeIf { it < fadeFrames },
+                (spec.sweepFrames - 1 - n).takeIf { n >= spec.sweepFrames - fadeFrames },
+            ).firstOrNull()
+            val envelope = fadeDistance
+                ?.let { 0.5 - 0.5 * cos(PI * it / fadeFrames) } ?: 1.0
             out[spec.preSilenceFrames + n] =
                 (amplitude * envelope * sin(phase)).toFloat()
         }
@@ -164,11 +164,8 @@ object RoomCorrection {
             usable,
             spec.preSilenceFrames + spec.sweepFrames * 4 / 5,
         )
-        val sweepRmsDb = if (sweepEnd > sweepStart) {
-            amplitudeToDb(rms(recorded, sweepStart, sweepEnd))
-        } else {
-            -120f
-        }
+        val sweepRmsDb = sweepEnd.takeIf { it > sweepStart }
+            ?.let { amplitudeToDb(rms(recorded, sweepStart, it)) } ?: -120f
         val metrics = Metrics(
             peakDb = peakDb,
             noiseFloorDb = noiseFloorDb,
@@ -176,18 +173,14 @@ object RoomCorrection {
             clippedRatio = clippedRatio,
         )
 
-        if (recorded.size < minFrames) {
-            return AnalysisResult.Failure(FailureReason.TOO_SHORT, metrics)
-        }
-        if (clippedRatio > MAX_CLIPPED_RATIO) {
-            return AnalysisResult.Failure(FailureReason.CLIPPED, metrics)
-        }
-        if (peakDb < MIN_PEAK_DB) {
-            return AnalysisResult.Failure(FailureReason.TOO_QUIET, metrics)
-        }
-        if (metrics.snrDb < MIN_SNR_DB) {
-            return AnalysisResult.Failure(FailureReason.LOW_SNR, metrics)
-        }
+        // 失败原因表：顺序即优先级
+        val failure = listOf(
+            FailureReason.TOO_SHORT.takeIf { recorded.size < minFrames },
+            FailureReason.CLIPPED.takeIf { clippedRatio > MAX_CLIPPED_RATIO },
+            FailureReason.TOO_QUIET.takeIf { peakDb < MIN_PEAK_DB },
+            FailureReason.LOW_SNR.takeIf { metrics.snrDb < MIN_SNR_DB },
+        ).firstNotNullOfOrNull { it }
+        failure?.let { return AnalysisResult.Failure(it, metrics) }
 
         val responseDb = estimateResponseDb(recorded, usable, spec)
         return AnalysisResult.Success(
@@ -219,11 +212,7 @@ object RoomCorrection {
         fft(xRe, xIm)
         fft(yRe, yIm)
 
-        var maxPower = 0.0
-        for (k in 0..size / 2) {
-            val power = xRe[k] * xRe[k] + xIm[k] * xIm[k]
-            if (power > maxPower) maxPower = power
-        }
+        val maxPower = (0..size / 2).maxOf { k -> xRe[k] * xRe[k] + xIm[k] * xIm[k] }
         val epsilon = maxPower * 1e-7
 
         // |H(k)|² = |Y|²·|X|² / (|X|²+ε)² —— 只需幅度，不必算复数除法
@@ -237,19 +226,15 @@ object RoomCorrection {
             )
             val kStart = maxOf(1, (low / binHz).roundToInt())
             val kEnd = minOf(size / 2, (high / binHz).roundToInt())
-            if (kEnd < kStart) {
-                0f
-            } else {
-                var sum = 0.0
-                for (k in kStart..kEnd) {
-                    val xPower = xRe[k] * xRe[k] + xIm[k] * xIm[k]
-                    val yPower = yRe[k] * yRe[k] + yIm[k] * yIm[k]
-                    val denom = xPower + epsilon
-                    sum += yPower * xPower / (denom * denom)
-                }
-                val meanPower = sum / (kEnd - kStart + 1)
-                (10.0 * log10(meanPower + 1e-18)).toFloat()
+            val powers = (kStart..kEnd).map { k ->
+                val xPower = xRe[k] * xRe[k] + xIm[k] * xIm[k]
+                val yPower = yRe[k] * yRe[k] + yIm[k] * yIm[k]
+                val denom = xPower + epsilon
+                yPower * xPower / (denom * denom)
             }
+            powers.takeIf { it.isNotEmpty() }?.let {
+                (10.0 * log10(it.sum() / it.size + 1e-18)).toFloat()
+            } ?: 0f
         }
     }
 
@@ -264,11 +249,7 @@ object RoomCorrection {
         val midBands = responseDb.filterIndexed { index, _ ->
             BAND_FREQUENCIES_HZ[index] in 100f..4000f
         }.sorted()
-        val reference = if (midBands.isEmpty()) {
-            0f
-        } else {
-            midBands[midBands.size / 2]
-        }
+        val reference = midBands.getOrElse(midBands.size / 2) { 0f }
         val raw = responseDb.map { -(it - reference) }
         return List(BAND_COUNT) { index ->
             val prev = raw.getOrElse(index - 1) { raw[index] }

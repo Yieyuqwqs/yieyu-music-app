@@ -38,7 +38,7 @@ object TamperCheck {
         SecurityState.update(
             compromised = report.compromised,
             // 只有签名不符进降级原因；注入掩码是软信号，只出现在下面日志里
-            reason = if (report.compromised) "signature-mismatch" else "",
+            reason = "signature-mismatch".takeIf { report.compromised } ?: "",
         )
         // 只记布尔/掩码，不记指纹全文与任何凭据；再过一遍脱敏兜底
         Log.w(
@@ -83,11 +83,11 @@ object TamperCheck {
             .map { it.replace(":", "").trim().lowercase() }
             .filter { it.isNotEmpty() }
             .toSet()
-        if (expected.isEmpty()) return null
+        expected.isEmpty().takeIf { it }?.let { _ -> return null }
         val actual = runCatching { signingCertSha256(context) }.getOrDefault(emptyList())
         // 读不到证书（PackageManager 异常/signingInfo 为空）= 未判定，
         // 不能当「不符」处理：空集合 any{} 恒 false 会把正常包误判重打包
-        if (actual.isEmpty()) return null
+        actual.isEmpty().takeIf { it }?.let { _ -> return null }
         return actual.any { it in expected }
     }
 
@@ -99,11 +99,9 @@ object TamperCheck {
                 PackageManager.GET_SIGNING_CERTIFICATES,
             )
             val signing = info.signingInfo ?: return emptyList()
-            val signers = if (signing.hasMultipleSigners()) {
-                signing.apkContentsSigners
-            } else {
-                signing.signingCertificateHistory
-            }
+            val signers = signing.apkContentsSigners
+                .takeIf { signing.hasMultipleSigners() }
+                ?: signing.signingCertificateHistory
             signers.map { it.toByteArray() }
         } else {
             @Suppress("DEPRECATION")

@@ -693,7 +693,7 @@ private fun NotificationPage(
                 onChange = { on ->
                     AppPrefs.update { it.copy(islandLyricEnabled = on) }
                     viewModel.onCarLyricMode(
-                        if (on) CarLyricMode.SUBTITLE else CarLyricMode.OFF,
+                        CarLyricMode.SUBTITLE.takeIf { on } ?: CarLyricMode.OFF,
                     )
                 },
             ),
@@ -710,7 +710,7 @@ private fun NotificationHealthSection() {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+            (event == Lifecycle.Event.ON_RESUME).takeIf { it }?.let { _ -> refreshTick++ }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -878,7 +878,7 @@ private fun openAppNotificationSettings(context: Context) {
 }
 
 private fun openChannelNotificationSettings(context: Context) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    (Build.VERSION.SDK_INT < Build.VERSION_CODES.O).takeIf { it }?.let { _ ->
         openAppNotificationSettings(context)
         return
     }
@@ -1277,7 +1277,7 @@ private fun ResolvePrioritySection(
     val rowHeights = remember { mutableStateMapOf<ResolveChannel, Int>() }
 
     val dragging = draggingState.value
-    val displayOrder = if (dragging != null) previewOrderState.value else appPrefs.resolveOrder
+    val displayOrder = previewOrderState.value.takeIf { dragging != null } ?: appPrefs.resolveOrder
     fun rowHeightPx(channel: ResolveChannel): Float =
         rowHeights[channel]?.toFloat() ?: fallbackRowPx
     // 各槽位顶（按展示序累计行高 + 间距）
@@ -1319,21 +1319,20 @@ private fun ResolvePrioritySection(
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .offset { IntOffset(0, topPx.roundToInt()) }
-                        .zIndex(if (isDragging) 1f else 0f)
+                        .zIndex(1f.takeIf { isDragging } ?: 0f)
                         .onSizeChanged { rowHeights[channel] = it.height }
                         .background(
                             tokens.glassTint.copy(
-                                alpha = if (isDragging) {
-                                    maxOf(tokens.glassAlpha, 0.72f)
-                                } else {
-                                    maxOf(tokens.glassAlpha, 0.38f)
-                                },
+                                alpha = maxOf(
+                                    tokens.glassAlpha,
+                                    0.72f.takeIf { isDragging } ?: 0.38f,
+                                ),
                             ),
                             YieYuShapes.medium,
                         )
                         .border(
                             width = 1.dp,
-                            color = if (isDragging) tokens.accent else tokens.glassBorder,
+                            color = tokens.accent.takeIf { isDragging } ?: tokens.glassBorder,
                             shape = YieYuShapes.medium,
                         )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -1390,7 +1389,7 @@ private fun ResolvePrioritySection(
                                         val order = previewOrderState.value
                                         draggingState.value = null
                                         dragOffsetState.floatValue = 0f
-                                        if (order != AppPrefs.state.value.resolveOrder) {
+                                        (order != AppPrefs.state.value.resolveOrder).takeIf { it }?.let { _ ->
                                             AppPrefs.update { prefs ->
                                                 prefs.copy(resolveOrder = order)
                                             }
@@ -1415,11 +1414,9 @@ private fun ResolvePrioritySection(
                                         Box(
                                             Modifier.size(4.dp)
                                                 .background(
-                                                    if (isDragging) {
-                                                        tokens.accent
-                                                    } else {
-                                                        tokens.onBackgroundVariant
-                                                    },
+                                                    tokens.accent
+                                                        .takeIf { isDragging }
+                                                        ?: tokens.onBackgroundVariant,
                                                     CircleShape,
                                                 ),
                                         )
@@ -1463,7 +1460,7 @@ private fun ResolvePrioritySection(
                                 AppPrefs.update { prefs ->
                                     val order = prefs.resolveOrder.toMutableList()
                                     val i = order.indexOf(channel)
-                                    if (i > 0) {
+                                    (i > 0).takeIf { it }?.let { _ ->
                                         order[i] = order[i - 1]
                                         order[i - 1] = channel
                                     }
@@ -1481,7 +1478,7 @@ private fun ResolvePrioritySection(
                                 AppPrefs.update { prefs ->
                                     val order = prefs.resolveOrder.toMutableList()
                                     val i = order.indexOf(channel)
-                                    if (i in 0 until order.lastIndex) {
+                                    (i in 0 until order.lastIndex).takeIf { it }?.let { _ ->
                                         order[i] = order[i + 1]
                                         order[i + 1] = channel
                                     }
@@ -1522,11 +1519,10 @@ private fun ResolvePrioritySection(
                         onCheckedChange = { enabled ->
                             AppPrefs.update { prefs ->
                                 prefs.copy(
-                                    resolveDisabled = if (enabled) {
-                                        prefs.resolveDisabled - channel
-                                    } else {
-                                        prefs.resolveDisabled + channel
-                                    },
+                                    resolveDisabled =
+                                        (prefs.resolveDisabled - channel)
+                                            .takeIf { enabled }
+                                            ?: (prefs.resolveDisabled + channel),
                                 )
                             }
                         },
@@ -1545,7 +1541,7 @@ private fun ResolvePrioritySection(
         )
         else -> Unit
     }
-    if (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size) {
+    (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size).takeIf { it }?.let { _ ->
         SettingsNote("三个通道都关了：在线歌曲将无法解析播放，打开至少一个。")
     }
 }
@@ -1590,12 +1586,12 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
     val dirPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        if (uri != null) viewModel.scanDirectory(uri)
+        uri?.let { uri -> viewModel.scanDirectory(uri) }
     }
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) viewModel.openFile(uri)
+        uri?.let { uri -> viewModel.openFile(uri) }
     }
 
     SettingRows(
@@ -1808,13 +1804,13 @@ private fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     val dirPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         val taken = runCatching {
             context.contentResolver.takePersistableUriPermission(uri, flags)
         }.isSuccess
-        if (!taken) {
+        taken.takeUnless { it }?.let { _ ->
             Toast.makeText(
                 context,
                 "系统没有授予长期写入权限，重启 App 后可能需要重选目录",
@@ -2100,7 +2096,7 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -2112,11 +2108,8 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                 }
             }
             busy = false
-            message = if (result.isSuccess) {
-                "备份已导出"
-            } else {
-                "导出失败：${result.exceptionOrNull()?.message}"
-            }
+            message = "备份已导出".takeIf { result.isSuccess }
+                ?: "导出失败：${result.exceptionOrNull()?.message}"
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -2124,7 +2117,7 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -2226,11 +2219,9 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                             preview = null
                             viewModel.applyBackup(chosen)
                                 .onSuccess {
-                                    message = if (chosen == BackupImportStrategy.MERGE) {
-                                        "已合并导入备份"
-                                    } else {
-                                        "已覆盖恢复备份"
-                                    }
+                                    message = "已合并导入备份".takeIf {
+                                        chosen == BackupImportStrategy.MERGE
+                                    } ?: "已覆盖恢复备份"
                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 }
                                 .onFailure { message = it.message ?: "导入失败" }
@@ -2292,7 +2283,7 @@ private fun BackupPreviewDialog(
  * 每行 appendLine 结尾，唯视频壁纸行是 append 无尾换行。 */
 private fun backupPreviewText(preview: BackupPreview): String {
     fun has(label: String, present: Boolean): String =
-        "$label ${if (present) "有" else "无"}"
+        "$label ${"有".takeIf { present } ?: "无"}"
     val lines = buildList {
         add(
             "导出于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
@@ -2340,7 +2331,7 @@ private fun backupPreviewText(preview: BackupPreview): String {
     }
     return lines.joinToString(
         "\n",
-        postfix = if (preview.hasVideoWallpaper) "" else "\n",
+        postfix = "".takeIf { preview.hasVideoWallpaper } ?: "\n",
     )
 }
 

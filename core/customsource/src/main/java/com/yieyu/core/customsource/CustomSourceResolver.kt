@@ -30,7 +30,7 @@ class CustomSourceResolver(
         val candidates = store.sources.value
             .filter { it.enabled && code in it.musicUrlCodes }
             .take(MAX_ENABLED_SOURCES)
-        if (candidates.isEmpty()) return null
+        candidates.takeIf { it.isEmpty() }?.let { return null }
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         // 每个脚本的最终失败原因都留着：只报最后一个脚本的错，用户
         // 看不出排在前面的脚本为什么没出链，排查无从下手。
@@ -41,12 +41,12 @@ class CustomSourceResolver(
                 is SourceOutcome.Failed -> {
                     failures += "「${source.meta.name}」${outcome.error.message}"
                     // 总预算耗尽：再试别的脚本也没有时间，直接汇总
-                    if (outcome.budgetExhausted) {
+                    outcome.budgetExhausted.takeIf { it }?.let {
                         throw CustomSourceException(failures.joinToString("；"))
                     }
                 }
             }
-            if (System.currentTimeMillis() >= deadlineMs) break
+            (System.currentTimeMillis() >= deadlineMs).takeIf { it }?.let { break }
         }
         throw CustomSourceException(
             failures.ifEmpty { listOf("自定义源解析失败") }.joinToString("；"),
@@ -117,7 +117,7 @@ class CustomSourceResolver(
             recordErrorQuietly(source.id, error.message)
             return SourceOutcome.Failed(error)
         }
-        if (script == null) {
+        val scriptText = script ?: run {
             val error = CustomSourceException("自定义源「${source.meta.name}」的脚本文件丢失")
             recordErrorQuietly(source.id, error.message)
             return SourceOutcome.Failed(error)
@@ -132,17 +132,17 @@ class CustomSourceResolver(
         var sourceError: CustomSourceException? = null
         for (word in ladder) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0) {
+            remainingMs.takeIf { it <= 0 }?.let {
                 sourceError = CustomSourceException(
                     "自定义源解析超时（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
                 )
                 break
             }
             val attempt = withTimeoutOrNull(remainingMs) {
-                runCatchingAttempt { runScript(source, script, song, code, word) }
+                runCatchingAttempt { runScript(source, scriptText, song, code, word) }
             }
-            if (attempt == null) {
-                // 总预算在这一档里耗尽（外层取消不走这里，会原样抛出）
+            // 总预算在这一档里耗尽（外层取消不走这里，会原样抛出）
+            val attemptValue = attempt ?: run {
                 val error = CustomSourceException(
                     "自定义源「${source.meta.name}」解析超时" +
                         "（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
@@ -150,16 +150,16 @@ class CustomSourceResolver(
                 recordErrorQuietly(source.id, error.message)
                 return SourceOutcome.Failed(error, budgetExhausted = true)
             }
-            attempt.onSuccess { result ->
+            attemptValue.onSuccess { result ->
                 recordErrorQuietly(source.id, null)
                 return SourceOutcome.Success(result, word)
             }
-            val failure = attempt.exceptionOrNull() as AttemptFailure
+            val failure = attemptValue.exceptionOrNull() as AttemptFailure
             sourceError = failure.error
             recordErrorQuietly(source.id, failure.error.message)
             // 初始化失败/超时与音质档无关：降档重跑同一脚本只会
             // 把同样的失败再演一遍、把后面脚本的时间吃掉。
-            if (!failure.retryLowerQuality) break
+            failure.retryLowerQuality.takeUnless { it }?.let { break }
         }
         return SourceOutcome.Failed(
             sourceError ?: CustomSourceException("自定义源解析失败"),
@@ -256,7 +256,7 @@ class CustomSourceResolver(
     /** lyric 结果两种形态：LRC 字符串，或 {lyric, tlyric, ...} 对象 */
     private fun parseLyricResult(raw: String): String? {
         val text = raw.trim()
-        if (!text.startsWith("{")) return text.takeIf { it.isNotBlank() }
+        text.takeUnless { it.startsWith("{") }?.let { return it.takeIf { s -> s.isNotBlank() } }
         val obj = runCatching {
             Json.parseToJsonElement(text) as? JsonObject
         }.getOrNull() ?: return text.takeIf { it.isNotBlank() }
@@ -282,7 +282,7 @@ class CustomSourceResolver(
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         for (source in candidates) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0) break
+            remainingMs.takeIf { it <= 0 }?.let { break }
             val script = runCatching { store.readScript(source.id) }.getOrNull()
                 ?: continue
             val result = withTimeoutOrNull(remainingMs) {
@@ -310,8 +310,7 @@ class CustomSourceResolver(
                     Result.failure(e)
                 }
             }
-            val value = result?.getOrNull()
-            if (!value.isNullOrBlank()) {
+            result?.getOrNull()?.takeIf { it.isNotBlank() }?.let { value ->
                 recordErrorQuietly(source.id, null)
                 return value
             }

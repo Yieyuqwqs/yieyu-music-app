@@ -17,6 +17,7 @@ import com.yieyu.core.domain.util.IrLibrary
 import com.yieyu.core.domain.util.RoomCorrection
 import com.yieyu.core.player.IrLibraryStore
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.domain.util.finiteCoerceIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -104,7 +105,7 @@ class RoomIrViewModel @Inject constructor(
 
     fun setRoomEqEnabled(enabled: Boolean) {
         val options = audioEffectSettings.options()
-        if (enabled && options.roomEqGainsDb.all { it == 0f }) {
+        (enabled && options.roomEqGainsDb.all { it == 0f }).takeIf { it }?.let { _ ->
             message("还没有测量曲线，先完成一次房间测量再开启")
             return
         }
@@ -115,14 +116,14 @@ class RoomIrViewModel @Inject constructor(
             options.roomEqStrength,
         )
         refresh()
-        message(if (enabled) "房间校正已开启" else "房间校正已关闭（撤销）")
+        message("房间校正已开启".takeIf { enabled } ?: "房间校正已关闭（撤销）")
     }
 
     /** 强度推子：拖动中只更新界面，松手（commit）才下发+落盘 */
     fun setRoomEqStrength(strength: Float, commit: Boolean) {
-        val safe = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 1f
+        val safe = strength.finiteCoerceIn(0f, 1f, 1f)
         _state.update { it.copy(roomEqStrength = safe) }
-        if (!commit) return
+        commit.takeUnless { it }?.let { _ -> return }
         val options = audioEffectSettings.options()
         player.setRoomEq(
             options.roomEqEnabled,
@@ -142,12 +143,12 @@ class RoomIrViewModel @Inject constructor(
         ) == PackageManager.PERMISSION_GRANTED
 
     fun startMeasurement() {
-        if (_state.value.measuring) return
-        if (!hasMicPermission()) {
+        _state.value.measuring.takeIf { it }?.let { _ -> return }
+        hasMicPermission().takeUnless { it }?.let { _ ->
             message("还没有麦克风权限，授权后才能扫频测量")
             return
         }
-        if (player.state.value.isPlaying) {
+        player.state.value.isPlaying.takeIf { it }?.let {
             player.pause()
             message("已暂停音乐；请把手机放在平时听音的位置，环境尽量安静")
         }
@@ -242,7 +243,7 @@ class RoomIrViewModel @Inject constructor(
                     recorded[filled + i] = chunk[i] / 32768f
                 }
                 filled += read
-                if (filled - lastProgressAt > spec.sampleRate / 4) {
+                (filled - lastProgressAt > spec.sampleRate / 4).takeIf { it }?.let { _ ->
                     lastProgressAt = filled
                     val progress = filled.toFloat() / recordFrames
                     withContext(Dispatchers.Main) {
@@ -250,7 +251,7 @@ class RoomIrViewModel @Inject constructor(
                     }
                 }
             }
-            if (measureCancelled) return null
+            measureCancelled.takeIf { it }?.let { _ -> return null }
             return RoomCorrection.analyze(
                 recorded.copyOf(filled.coerceAtLeast(0)),
                 spec,
@@ -274,7 +275,7 @@ class RoomIrViewModel @Inject constructor(
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        if (minBuffer <= 0) return null
+        (minBuffer <= 0).takeIf { it }?.let { _ -> return null }
         for (source in listOf(
             MediaRecorder.AudioSource.UNPROCESSED,
             MediaRecorder.AudioSource.MIC,
@@ -292,7 +293,7 @@ class RoomIrViewModel @Inject constructor(
                     .setBufferSizeInBytes(maxOf(minBuffer, 8192))
                     .build()
             }.getOrNull() ?: continue
-            if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+            (recorder.state == AudioRecord.STATE_INITIALIZED).takeIf { it }?.let { _ ->
                 return recorder
             }
             recorder.release()
@@ -340,7 +341,7 @@ class RoomIrViewModel @Inject constructor(
             .trim().ifBlank { "房间 ${_state.value.profiles.size + 1}" }
             .take(32)
         val profiles = loadProfiles().filterNot { it.name == safeName }
-        if (profiles.size >= MAX_PROFILES) {
+        (profiles.size >= MAX_PROFILES).takeIf { it }?.let { _ ->
             message("房间档案已满（最多 $MAX_PROFILES 个），先删一个旧的")
             return
         }
@@ -376,15 +377,16 @@ class RoomIrViewModel @Inject constructor(
         saveProfiles(loadProfiles().filterNot { it.name == profile.name })
         // 删的是当前应用的档案：曲线仍在音效偏好里响着，只摘名字标识，
         // 不擅自关掉用户正在听的校正（撤销走上面的开关）
-        val options = audioEffectSettings.options()
-        if (options.roomEqProfileName == profile.name) {
-            player.setRoomEq(
-                options.roomEqEnabled,
-                null,
-                options.roomEqGainsDb,
-                options.roomEqStrength,
-            )
-        }
+        audioEffectSettings.options()
+            .takeIf { it.roomEqProfileName == profile.name }
+            ?.let { options ->
+                player.setRoomEq(
+                    options.roomEqEnabled,
+                    null,
+                    options.roomEqGainsDb,
+                    options.roomEqStrength,
+                )
+            }
         refresh()
         message("已删除房间档案「${profile.name}」")
     }
@@ -393,17 +395,17 @@ class RoomIrViewModel @Inject constructor(
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_PROFILES, null) ?: return emptyList()
         return raw.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t')
-            if (parts.size < 3) return@mapNotNull null
-            val gains = parts[1].split(',').mapNotNull { it.toFloatOrNull() }
-            if (gains.size != RoomCorrection.BAND_COUNT) {
-                return@mapNotNull null
+            line.split('\t').takeIf { it.size >= 3 }?.let { parts ->
+                parts[1].split(',').mapNotNull { it.toFloatOrNull() }
+                    .takeIf { it.size == RoomCorrection.BAND_COUNT }
+                    ?.let { gains ->
+                        RoomProfile(
+                            name = parts[0],
+                            correctionDb = gains,
+                            createdAtMs = parts[2].toLongOrNull() ?: 0L,
+                        )
+                    }
             }
-            RoomProfile(
-                name = parts[0],
-                correctionDb = gains,
-                createdAtMs = parts[2].toLongOrNull() ?: 0L,
-            )
         }.toList()
     }
 
@@ -429,11 +431,9 @@ class RoomIrViewModel @Inject constructor(
             withContext(Dispatchers.Main) {
                 refresh()
                 message(
-                    if (ok) {
-                        "已切换到合成场馆「${venue.label}」（模型生成，非实测采样）"
-                    } else {
-                        "切换失败：场馆 IR 生成不了，当前混响保持不变"
-                    },
+                    "已切换到合成场馆「${venue.label}」（模型生成，非实测采样）"
+                        .takeIf { ok }
+                        ?: "切换失败：场馆 IR 生成不了，当前混响保持不变",
                 )
             }
         }
@@ -447,11 +447,8 @@ class RoomIrViewModel @Inject constructor(
             withContext(Dispatchers.Main) {
                 refresh()
                 message(
-                    if (ok) {
-                        "已切换到导入 IR「${entry.name}」"
-                    } else {
-                        "切换失败：IR 文件读不到，当前混响保持不变"
-                    },
+                    "已切换到导入 IR「${entry.name}」".takeIf { ok }
+                        ?: "切换失败：IR 文件读不到，当前混响保持不变",
                 )
             }
         }
@@ -460,21 +457,17 @@ class RoomIrViewModel @Inject constructor(
     /** 切回内置房间（选上次的内置房间号；没有就关混响） */
     fun selectBuiltin() {
         val options = audioEffectSettings.options()
-        val preset = if (options.irSourceKind ==
-            AudioEffectOptions.IR_SOURCE_BUILTIN
-        ) {
-            options.reverbPreset
-        } else {
-            // 自定义 IR 的载体是 3（大厅），切回即真用大厅内置 IR
-            3
-        }
+        // 自定义 IR 的载体是 3（大厅），切回即真用大厅内置 IR
+        val preset = options.reverbPreset
+            .takeIf { options.irSourceKind == AudioEffectOptions.IR_SOURCE_BUILTIN }
+            ?: 3
         player.setReverb(preset, options.reverbWet)
         refresh()
         message("已切回内置混响房间")
     }
 
     fun importIr(displayName: String, bytes: ByteArray) {
-        if (_state.value.importing) return
+        _state.value.importing.takeIf { it }?.let { _ -> return }
         _state.update { it.copy(importing = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val outcome = IrLibraryStore.import(context, displayName, bytes)
@@ -523,10 +516,8 @@ class RoomIrViewModel @Inject constructor(
         val inUse = options.irSourceKind ==
             AudioEffectOptions.IR_SOURCE_IMPORTED &&
             options.irImportedId == entry.id
-        if (inUse) {
-            // 正在用的先切回内置，再删文件，避免播放链指向已删 IR
-            selectBuiltin()
-        }
+        // 正在用的先切回内置，再删文件，避免播放链指向已删 IR
+        inUse.takeIf { it }?.let { selectBuiltin() }
         IrLibraryStore.delete(context, entry.id)
         refresh()
         message("已删除导入 IR「${entry.name}」")

@@ -40,18 +40,19 @@ class PlaybackRecorderViewModel @Inject constructor(
         viewModelScope.launch {
             player.state.collect { state ->
                 val song = state.currentSong
-                if (song == null || state.isCompleted) {
-                    lastRecordedKey = null
-                    return@collect
-                }
-                if (!state.isPlaying) return@collect
+                    ?.takeIf { !state.isCompleted }
+                    ?: run {
+                        lastRecordedKey = null
+                        return@collect
+                    }
+                state.isPlaying.takeUnless { it }?.let { _ -> return@collect }
                 // 单曲循环重播没有完成态：进度大幅回跳视为新一轮播放
-                if (state.positionMs < lastPositionMs - 5_000L) {
+                (state.positionMs < lastPositionMs - 5_000L).takeIf { it }?.let { _ ->
                     lastRecordedKey = null
                 }
                 lastPositionMs = state.positionMs
                 val key = "${song.source.name}|${song.id}|${state.index}"
-                if (key == lastRecordedKey) return@collect
+                (key == lastRecordedKey).takeIf { it }?.let { _ -> return@collect }
                 try {
                     library.recordPlayed(song)
                     // 成功后才记键：抛异常时下次 tick 还能重试，收集协程也不能死
@@ -91,15 +92,13 @@ class PlaybackRecorderViewModel @Inject constructor(
                 .collect { playing ->
                     pollJob?.cancel()
                     sampleOnce(isPlaying = false)
-                    pollJob = if (playing) {
+                    pollJob = playing.takeIf { it }?.let {
                         launch {
                             while (true) {
                                 kotlinx.coroutines.delay(STATS_TICK_MS)
                                 sampleOnce(isPlaying = true)
                             }
                         }
-                    } else {
-                        null
                     }
                 }
         }
@@ -107,7 +106,7 @@ class PlaybackRecorderViewModel @Inject constructor(
     }
 
     private fun flushStats(flushes: List<StatsSessionTracker.Flush>) {
-        if (flushes.isEmpty()) return
+        flushes.isEmpty().takeIf { it }?.let { _ -> return }
         val now = System.currentTimeMillis()
         val dayStart = localDayStartMs(now)
         // 本地小时随结算一起记：深夜/清晨成就的真实数据源

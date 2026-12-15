@@ -52,11 +52,11 @@ object TimeMachine {
                 )
             }
             .toMutableList()
-        if (unknown.isNotEmpty()) {
+        unknown.takeIf { it.isNotEmpty() }?.let {
             groups += EraGroup(
                 decade = null,
                 label = "年份未知",
-                songs = unknown,
+                songs = it,
                 yearSpan = null,
             )
         }
@@ -70,11 +70,9 @@ object TimeMachine {
 
     /** 某一年的歌（时光机细到年时用）；年份不合法返回空 */
     fun songsOfYear(pool: List<Song>, year: Int): List<Song> =
-        if (validYear(year) == null) {
-            emptyList()
-        } else {
-            pool.filter { it.releaseYear == year }
-        }
+        validYear(year)?.let { valid ->
+            pool.filter { it.releaseYear == valid }
+        } ?: emptyList()
 
     /** 有歌的年份清单（从新到旧）+ 每年首数，界面出年份选择器用 */
     fun yearCounts(pool: List<Song>): List<Pair<Int, Int>> =
@@ -87,11 +85,11 @@ object TimeMachine {
      * 只取开头的四位年且在合法范围内，其余如实未知。 */
     fun parseYearTag(raw: String?): Int? {
         val text = raw?.trim().orEmpty()
-        if (text.length < 4) return null
-        val head = text.take(4)
-        if (!head.all { it.isDigit() }) return null
         // 第 5 位是数字说明不是年份开头（如 19945），不硬截
-        if (text.length > 4 && text[4].isDigit()) return null
+        val head = text.take(4).takeIf {
+            text.length >= 4 && it.all { ch -> ch.isDigit() } &&
+                (text.length == 4 || !text[4].isDigit())
+        } ?: return null
         return validYear(head.toIntOrNull())
     }
 }

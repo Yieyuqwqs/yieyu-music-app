@@ -43,7 +43,7 @@ object HostCrypto {
 
     /** 入口：JSON 请求 → JSON 响应；失败抛 [CustomSourceException]，shim 转成 JS Error */
     fun handle(requestJson: String): String {
-        if (requestJson.length > MAX_REQUEST_CHARS) {
+        requestJson.length.takeIf { it > MAX_REQUEST_CHARS }?.let {
             throw CustomSourceException("工具调用参数太大（上限 ${SandboxLimits.MAX_UTIL_BYTES / 1024}KB 数据）")
         }
         val req = runCatching { json.parseToJsonElement(requestJson) as JsonObject }
@@ -91,11 +91,12 @@ object HostCrypto {
                 // 16.5 / NaN 这类长度以前被 intOrNull 吞成 0，脚本拿到空
                 // 字节还以为成功；长度必须是整数且在限额内，否则点名报错
                 val sizeValue = (req["size"] as? JsonPrimitive)?.doubleOrNull
-                if (sizeValue == null || sizeValue % 1.0 != 0.0 ||
-                    sizeValue < 0 || sizeValue > SandboxLimits.MAX_UTIL_BYTES
-                ) {
-                    throw CustomSourceException("randomBytes 长度不合法或超出沙箱上限")
-                }
+                    ?.takeIf {
+                        it % 1.0 == 0.0 && it >= 0 &&
+                            it <= SandboxLimits.MAX_UTIL_BYTES
+                    } ?: throw CustomSourceException(
+                        "randomBytes 长度不合法或超出沙箱上限",
+                    )
                 put("dataB64", b64(ByteArray(sizeValue.toInt()).also { random.nextBytes(it) }))
             }
             "zlibInflate" -> buildJsonObject { put("dataB64", b64(inflate(req.bytes("dataB64")))) }
@@ -137,7 +138,7 @@ object HostCrypto {
     ): ByteArray {
         checkSize(data.size)
         val parts = mode.trim().lowercase().split("-")
-        if (parts.size != 3 || parts[0] != "aes") {
+        parts.takeUnless { it.size == 3 && it[0] == "aes" }?.let {
             throw CustomSourceException("不支持的 AES 模式：${mode.take(64)}")
         }
         val cipherMode = when (parts[2]) {
@@ -153,7 +154,7 @@ object HostCrypto {
             "256" -> 32
             else -> throw CustomSourceException("不支持的 AES 模式：${mode.take(64)}")
         }
-        if (key.size != expectedKeyBytes) {
+        key.size.takeIf { it != expectedKeyBytes }?.let {
             throw CustomSourceException(
                 "AES-${parts[1]} 密钥必须是 $expectedKeyBytes 字节（实际 ${key.size} 字节）",
             )
@@ -162,11 +163,14 @@ object HostCrypto {
         return try {
             val cipher = Cipher.getInstance("AES/$cipherMode/PKCS5Padding")
             val keySpec = SecretKeySpec(key, "AES")
-            if (cipherMode == "CBC") {
-                if (iv.size != 16) throw CustomSourceException("AES-CBC 的 IV 必须是 16 字节")
-                cipher.init(cipherOp, keySpec, IvParameterSpec(iv))
-            } else {
-                cipher.init(cipherOp, keySpec)
+            when (cipherMode) {
+                "CBC" -> {
+                    iv.size.takeIf { it != 16 }?.let {
+                        throw CustomSourceException("AES-CBC 的 IV 必须是 16 字节")
+                    }
+                    cipher.init(cipherOp, keySpec, IvParameterSpec(iv))
+                }
+                else -> cipher.init(cipherOp, keySpec)
             }
             cipher.doFinal(data)
         } catch (e: CustomSourceException) {
@@ -187,7 +191,7 @@ object HostCrypto {
             ?: throw CustomSourceException("RSA 公钥解析失败：不是 X.509 或 PKCS#1 公钥")
         // PKCS#1 v1.5 明文上限是模数字节数 - 11，超了点名而不是抛 provider 裸错
         val modulusBytes = (publicKey.modulus.bitLength() + 7) / 8
-        if (data.size > modulusBytes - 11) {
+        data.size.takeIf { it > modulusBytes - 11 }?.let {
             throw CustomSourceException(
                 "RSA 明文太长（${data.size} 字节，${modulusBytes * 8} 位密钥上限 ${modulusBytes - 11} 字节）",
             )
@@ -211,7 +215,7 @@ object HostCrypto {
         val sequence = reader.readSequence() ?: return null
         val modulus = sequence.readInteger() ?: return null
         val exponent = sequence.readInteger() ?: return null
-        if (!sequence.exhausted() || !reader.exhausted()) return null
+        (sequence.exhausted() && reader.exhausted()).takeIf { it } ?: return null
         return runCatching {
             KeyFactory.getInstance("RSA")
                 .generatePublic(RSAPublicKeySpec(modulus, exponent)) as RSAPublicKey
@@ -230,33 +234,29 @@ object HostCrypto {
         }
 
         fun readInteger(): BigInteger? {
-            val content = readTlv(0x02) ?: return null
-            if (content.isEmpty()) return null
+            val content = readTlv(0x02)?.takeIf { it.isNotEmpty() } ?: return null
             val value = BigInteger(content)
             return value.takeIf { it.signum() > 0 }
         }
 
         private fun readTlv(tag: Int): ByteArray? {
-            if (pos + 2 > bytes.size) return null
-            if ((bytes[pos].toInt() and 0xFF) != tag) return null
+            (pos + 2 <= bytes.size && (bytes[pos].toInt() and 0xFF) == tag)
+                .takeIf { it } ?: return null
             pos++
             val firstLength = bytes[pos].toInt() and 0xFF
             pos++
-            val length: Int = if (firstLength < 0x80) {
-                firstLength
-            } else {
+            val length: Int = firstLength.takeIf { it < 0x80 } ?: run {
                 val lengthBytes = firstLength and 0x7F
-                if (lengthBytes == 0 || lengthBytes > 4 || pos + lengthBytes > bytes.size) {
-                    return null
+                lengthBytes.takeIf {
+                    it in 1..4 && pos + it <= bytes.size
+                } ?: return null
+                (0 until lengthBytes).fold(0) { value, _ ->
+                    ((value shl 8) or (bytes[pos].toInt() and 0xFF))
+                        .also { pos++ }
                 }
-                var value = 0
-                repeat(lengthBytes) {
-                    value = (value shl 8) or (bytes[pos].toInt() and 0xFF)
-                    pos++
-                }
-                value
             }
-            if (length < 0 || pos + length > bytes.size) return null
+            (length >= 0 && pos + length <= bytes.size).takeIf { it }
+                ?: return null
             val content = bytes.copyOfRange(pos, pos + length)
             pos += length
             return content
@@ -274,14 +274,13 @@ object HostCrypto {
                 val buffer = ByteArray(16 * 1024)
                 while (!inflater.finished()) {
                     val read = inflater.inflate(buffer)
-                    if (read == 0) {
-                        if (inflater.needsInput() || inflater.needsDictionary()) break
-                    } else {
-                        out.write(buffer, 0, read)
+                    read.takeIf { it > 0 }?.let {
+                        out.write(buffer, 0, it)
                         checkSize(out.size())
-                    }
+                    } ?: (inflater.needsInput() || inflater.needsDictionary())
+                        .takeIf { it }?.let { break }
                 }
-                if (inflater.finished()) return out.toByteArray()
+                inflater.finished().takeIf { it }?.let { return out.toByteArray() }
             } catch (e: CustomSourceException) {
                 throw e
             } catch (e: Exception) {
@@ -379,7 +378,7 @@ object HostCrypto {
     }
 
     private fun checkSize(size: Int) {
-        if (size > SandboxLimits.MAX_UTIL_BYTES) {
+        size.takeIf { it > SandboxLimits.MAX_UTIL_BYTES }?.let {
             throw CustomSourceException(
                 "工具数据太大（上限 ${SandboxLimits.MAX_UTIL_BYTES / 1024}KB）",
             )

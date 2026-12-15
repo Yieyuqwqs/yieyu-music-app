@@ -37,17 +37,18 @@ class TimeCapsuleStore @Inject constructor(
     fun start() {
         val now = System.currentTimeMillis()
         _capsules.value.forEach { capsule ->
-            if (capsule.isUnlocked(now)) {
-                if (!capsule.notified) notifyDue(context, capsule)
-            } else {
-                schedule(context, capsule)
-            }
+            capsule.isUnlocked(now).takeIf { it }
+                ?.let {
+                    capsule.notified.takeUnless { notified -> notified }
+                        ?.let { notifyDue(context, capsule) }
+                }
+                ?: schedule(context, capsule)
         }
         markNotifiedDue(now)
     }
 
     fun add(capsule: TimeCapsule): Boolean {
-        if (_capsules.value.size >= TimeCapsules.MAX_CAPSULES) return false
+        (_capsules.value.size >= TimeCapsules.MAX_CAPSULES).takeIf { it }?.let { _ -> return false }
         persist(_capsules.updateAndGet {
             TimeCapsules.sanitize(it + capsule)
         })
@@ -77,10 +78,13 @@ class TimeCapsuleStore @Inject constructor(
     /** 到期未提醒的标为已提醒（通知已发或横幅已展示都走这里去重） */
     fun markNotifiedDue(nowMs: Long = System.currentTimeMillis()) {
         val due = TimeCapsules.dueForReminder(_capsules.value, nowMs)
-        if (due.isEmpty()) return
+        due.isEmpty().takeIf { it }?.let { _ -> return }
         val dueIds = due.map { it.id }.toSet()
         persist(_capsules.updateAndGet { list ->
-            list.map { if (it.id in dueIds) it.copy(notified = true) else it }
+            list.map { capsule ->
+                capsule.takeIf { it.id in dueIds }
+                    ?.copy(notified = true) ?: capsule
+            }
         })
     }
 
@@ -181,7 +185,7 @@ class TimeCapsuleStore @Inject constructor(
                     else -> capsule
                 }
             }
-            if (changed) {
+            changed.takeIf { it }?.let { _ ->
                 prefs.edit()
                     .putString(KEY, TimeCapsuleCodec.encode(updated))
                     .apply()

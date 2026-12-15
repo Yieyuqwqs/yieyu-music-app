@@ -176,23 +176,23 @@ fun sanitizeHealthDetail(text: String): String {
             text.startsWith("http://", index) -> index + "http://".length
             else -> -1
         }
-        if (schemeEnd < 0) {
+        schemeEnd.takeIf { it >= 0 }?.let { scheme ->
+            // URL token 到空白/引号为止；只保留 scheme://host
+            var tokenEnd = scheme
+            while (tokenEnd < text.length &&
+                !text[tokenEnd].isWhitespace() &&
+                text[tokenEnd] !in "\"'<>)]"
+            ) {
+                tokenEnd++
+            }
+            var hostEnd = scheme
+            while (hostEnd < tokenEnd && text[hostEnd] !in "/?#") hostEnd++
+            out.append(text, index, hostEnd).append("/…")
+            index = tokenEnd
+        } ?: run {
             out.append(text[index])
             index++
-            continue
         }
-        // URL token 到空白/引号为止；只保留 scheme://host
-        var tokenEnd = schemeEnd
-        while (tokenEnd < text.length &&
-            !text[tokenEnd].isWhitespace() &&
-            text[tokenEnd] !in "\"'<>)]"
-        ) {
-            tokenEnd++
-        }
-        var hostEnd = schemeEnd
-        while (hostEnd < tokenEnd && text[hostEnd] !in "/?#") hostEnd++
-        out.append(text, index, hostEnd).append("/…")
-        index = tokenEnd
     }
     return LogRedactor.redact(out.toString())
 }
@@ -253,7 +253,7 @@ class ScriptHealthProber(
         var hops = 0
         while (true) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0L) {
+            remainingMs.takeIf { it <= 0L }?.let {
                 return facts(
                     "探活总预算 ${TOTAL_BUDGET_MS / 1000} 秒用完",
                     hops,
@@ -347,10 +347,9 @@ class ScriptHealthProber(
 private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     val buffer = ByteArray(limit)
     var total = 0
-    while (total < limit) {
-        val read = read(buffer, total, limit - total)
-        if (read < 0) break
-        total += read
-    }
+    generateSequence {
+        total.takeIf { it < limit }
+            ?.let { read(buffer, it, limit - it).takeIf { read -> read >= 0 } }
+    }.forEach { total += it }
     return buffer.copyOf(total)
 }

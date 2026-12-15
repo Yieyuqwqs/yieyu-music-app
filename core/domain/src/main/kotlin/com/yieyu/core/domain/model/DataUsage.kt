@@ -57,24 +57,21 @@ object DataUsageLogic {
 
     /** 域名 → 平台键（接口流量归类）。后缀匹配，认不出回 [OTHER_PLATFORM]，不硬猜：解析网关域名是用户可改的，
      * 归「其他」才是实话。 */
+    // 域名归类表：顺序即优先级；空 host 无一命中，自然落 OTHER
+    private val hostRules: List<Pair<(String) -> Boolean, String>> = listOf(
+        { h: String -> listOf("music.126.net", "music.163.com", ".163.com").any { h.endsWith(it) } } to "netease",
+        { h: String -> listOf("qq.com", "qpic.cn", "gtimg.cn").any { h.endsWith(it) } } to "qq",
+        { h: String -> h.endsWith("kugou.com") } to "kugou",
+        { h: String -> h.endsWith("kuwo.cn") } to "kuwo",
+        { h: String -> listOf("bilibili.com", "bilivideo.com", "hdslb.com").any { h.endsWith(it) } } to "bilibili",
+        { h: String -> listOf("qishui", "douyinvod").any { it in h } || h.endsWith("douyin.com") } to "qishui",
+        { h: String -> h.endsWith("joox.com") } to "joox",
+        { h: String -> listOf("novelfm.com", "changdunovel.com").any { h.endsWith(it) } } to "fanqie",
+    )
+
     fun platformKeyForHost(host: String?): String {
         val h = host?.lowercase()?.trim().orEmpty()
-        if (h.isEmpty()) return OTHER_PLATFORM
-        return when {
-            h.endsWith("music.126.net") || h.endsWith("music.163.com") ||
-                h == "interface.music.163.com" || h.endsWith(".163.com") -> "netease"
-            h.endsWith("qq.com") || h.endsWith("qpic.cn") ||
-                h.endsWith("gtimg.cn") || h.endsWith("qqmusic.qq.com") -> "qq"
-            h.endsWith("kugou.com") -> "kugou"
-            h.endsWith("kuwo.cn") -> "kuwo"
-            h.endsWith("bilibili.com") || h.endsWith("bilivideo.com") ||
-                h.endsWith("hdslb.com") -> "bilibili"
-            h.contains("qishui") || h.contains("douyinvod") ||
-                h.endsWith("douyin.com") -> "qishui"
-            h.endsWith("joox.com") -> "joox"
-            h.endsWith("novelfm.com") || h.endsWith("changdunovel.com") -> "fanqie"
-            else -> OTHER_PLATFORM
-        }
+        return hostRules.firstOrNull { (match, _) -> match(h) }?.second ?: OTHER_PLATFORM
     }
 
     /** 各音质档的名义码率 kbps（节省估算用；FLAC 实际随曲目浮动） */
@@ -93,11 +90,10 @@ object DataUsageLogic {
         userQuality: AudioQuality,
         cappedQuality: AudioQuality,
     ): Long {
-        if (cappedBytes <= 0L) return 0L
-        val userKbps = nominalKbps(userQuality)
         val cappedKbps = nominalKbps(cappedQuality)
-        if (userKbps <= cappedKbps) return 0L
-        return cappedBytes * (userKbps - cappedKbps) / cappedKbps
+        // 两因子各自钳到非负：任一不成立乘积即 0（cappedKbps 恒 >= 128）
+        return cappedBytes.coerceAtLeast(0L) *
+            (nominalKbps(userQuality) - cappedKbps).coerceAtLeast(0) / cappedKbps
     }
 
     /** 合并一笔计量进快照；超保留天数淘汰最旧的天 */

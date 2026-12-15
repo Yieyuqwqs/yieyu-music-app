@@ -172,7 +172,7 @@ class CustomSourceViewModel @Inject constructor(
         }
         val head = from?.let { "已从${it}$verb" } ?: "已$verb"
         return "$head「${source.meta.name}」" +
-            if (codes.isBlank()) "" else "（支持 $codes）"
+            codes.takeIf { it.isNotBlank() }?.let { "（支持 $it）" }.orEmpty()
     }
 
     /** 限长读入 + 编码识别。原始字节上限给脚本上限的两倍：UTF-16 存的脚本字节数翻倍，
@@ -203,9 +203,10 @@ class CustomSourceViewModel @Inject constructor(
                         "文件导入失败（读取「$displayName」）：${e.message ?: e.javaClass.simpleName}",
                     )
                 }
-                if (read < 0) break
+                read.takeIf { it < 0 }?.let { break }
                 out.write(buffer, 0, read)
-                if (out.size() > SandboxLimits.MAX_IMPORTED_BYTES) {
+                out.size().takeIf { it > SandboxLimits.MAX_IMPORTED_BYTES }
+                    ?.let {
                     throw CustomSourceException(
                         "文件导入失败：「$displayName」太大" +
                             "（超过 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB 脚本上限）",
@@ -214,7 +215,7 @@ class CustomSourceViewModel @Inject constructor(
             }
             out.toByteArray()
         }
-        if (bytes.isEmpty()) {
+        bytes.takeIf { it.isEmpty() }?.let {
             throw CustomSourceException("文件导入失败：「$displayName」是空文件")
         }
         // 解码失败的文案已点名编码；补上文件名方便用户对号
@@ -231,7 +232,7 @@ class CustomSourceViewModel @Inject constructor(
             context.contentResolver.query(
                 uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+                cursor.moveToFirst().takeIf { it }?.let { cursor.getString(0) }
             }
         }.getOrNull()
         return name?.takeIf { it.isNotBlank() } ?: "所选文件"
@@ -239,7 +240,7 @@ class CustomSourceViewModel @Inject constructor(
 
     /** 导入/更新：互斥且占 busy，同一时间只跑一个 */
     private fun runTask(block: suspend () -> String?) {
-        if (!taskGate.compareAndSet(false, true)) {
+        taskGate.compareAndSet(false, true).takeUnless { it }?.let {
             // 不静默丢弃：用户点了导入却毫无反应是最难查的那种失败
             _state.update { it.copy(message = "正在处理上一个导入，稍等一下再试") }
             return
@@ -261,8 +262,7 @@ class CustomSourceViewModel @Inject constructor(
 
     private suspend fun execute(block: suspend () -> String?) {
         try {
-            val successMessage = block()
-            if (successMessage != null) {
+            block()?.let { successMessage ->
                 _state.update { it.copy(message = successMessage) }
             }
         } catch (e: CancellationException) {
@@ -304,8 +304,7 @@ fun CustomSourceSettingsPage(
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        viewModel.importFile(context, uri)
+        uri?.let { viewModel.importFile(context, it) }
     }
 
     Column(
@@ -517,7 +516,8 @@ private fun CustomSourceCard(
                 .filter { it.supportsMusicUrl }
                 .joinToString("；") { declared ->
                     val qualitys = declared.qualitys.joinToString("/")
-                    if (qualitys.isBlank()) declared.code else "${declared.code}（$qualitys）"
+                    declared.code + qualitys.takeIf { it.isNotBlank() }
+                        ?.let { "（$it）" }.orEmpty()
                 }
             if (capability.isNotBlank()) {
                 Text(
@@ -587,8 +587,8 @@ private fun ImportTextDialog(
                 onValueChange = { text = it },
                 placeholder = { Text(hint) },
                 singleLine = !multiline,
-                minLines = if (multiline) 6 else 1,
-                maxLines = if (multiline) 12 else 1,
+                minLines = listOf(1, 6)[multiline.compareTo(false)],
+                maxLines = listOf(1, 12)[multiline.compareTo(false)],
                 modifier = Modifier.fillMaxWidth(),
             )
         },

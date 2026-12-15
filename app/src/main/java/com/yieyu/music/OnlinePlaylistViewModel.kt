@@ -83,7 +83,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         // 保存中不能打断补页（fetchedCount 共用），但请求要记住：
         // singleTop 换 id 时丢弃这次 load 会让新歌单永远停在旧内容
         pendingLoad = _state.value.saving
-        if (pendingLoad) return
+        pendingLoad.takeIf { it }?.let { _ -> return }
         val id = playlistId
         loadJob?.cancel()
         loadMoreJob?.cancel()
@@ -95,8 +95,8 @@ class OnlinePlaylistViewModel @Inject constructor(
             val header = catching { catalog.playlist(id) }.getOrNull()
             val page = catching { catalog.playlistSongs(id, 0, PAGE_SIZE) }.getOrNull()
             ensureActive()
-            if (page == null) {
-                // 歌曲页失败不能伪装成空歌单：给错误态和重试入口（header 保留展示）
+            // 歌曲页失败不能伪装成空歌单：给错误态和重试入口（header 保留展示）
+            val loadedPage = page ?: run {
                 _state.update {
                     it.copy(
                         loading = false,
@@ -106,14 +106,14 @@ class OnlinePlaylistViewModel @Inject constructor(
                 }
                 return@launch
             }
-            fetchedCount = page.songs.size
+            fetchedCount = loadedPage.songs.size
             _state.update {
                 it.copy(
                     loading = false,
                     header = header,
-                    songs = page.songs.distinctBy { song -> song.identityKey() },
-                    hasMore = page.hasMore,
-                    favoriteKeys = favoriteKeysOf(page.songs),
+                    songs = loadedPage.songs.distinctBy { song -> song.identityKey() },
+                    hasMore = loadedPage.hasMore,
+                    favoriteKeys = favoriteKeysOf(loadedPage.songs),
                 )
             }
         }
@@ -121,33 +121,31 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     fun loadMore() {
         var accepted = false
-        _state.update {
-            if (it.hasMore && !it.loading && !it.loadingMore && !it.saving) {
-                accepted = true
-                it.copy(loadingMore = true)
-            } else {
-                it
-            }
+        _state.update { state ->
+            state.takeIf {
+                it.hasMore && !it.loading && !it.loadingMore && !it.saving
+            }?.also { accepted = true }?.copy(loadingMore = true) ?: state
         }
-        if (!accepted) return
+        accepted.takeUnless { it }?.let { _ -> return }
         val id = playlistId
         val offset = fetchedCount
         loadMoreJob = viewModelScope.launch {
             val page = catching { catalog.playlistSongs(id, offset, PAGE_SIZE) }.getOrNull()
             ensureActive()
-            if (page == null) {
-                // 失败保留 hasMore，按钮还在，用户手动重试；不静默当成「没有更多了」
+            // 失败保留 hasMore，按钮还在，用户手动重试；不静默当成「没有更多了」
+            val loadedPage = page ?: run {
                 _state.update { it.copy(loadingMore = false) }
                 showMessage("加载更多失败，点此重试")
                 return@launch
             }
-            fetchedCount += page.songs.size
+            fetchedCount += loadedPage.songs.size
             _state.update {
                 it.copy(
                     loadingMore = false,
-                    songs = (it.songs + page.songs).distinctBy { song -> song.identityKey() },
-                    hasMore = page.hasMore,
-                    favoriteKeys = favoriteKeysOf(it.songs + page.songs),
+                    songs = (it.songs + loadedPage.songs)
+                        .distinctBy { song -> song.identityKey() },
+                    hasMore = loadedPage.hasMore,
+                    favoriteKeys = favoriteKeysOf(it.songs + loadedPage.songs),
                 )
             }
         }
@@ -155,7 +153,7 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     fun play(song: Song) {
         val songs = _state.value.songs
-        if (songs.isEmpty()) return
+        songs.isEmpty().takeIf { it }?.let { _ -> return }
         player.play(song, songs)
     }
 
@@ -173,11 +171,9 @@ class OnlinePlaylistViewModel @Inject constructor(
         _state.update { state ->
             val key = song.identityKey()
             state.copy(
-                favoriteKeys = if (favorites.isFavorite(song)) {
-                    state.favoriteKeys + key
-                } else {
-                    state.favoriteKeys - key
-                },
+                favoriteKeys = (state.favoriteKeys + key)
+                    .takeIf { favorites.isFavorite(song) }
+                    ?: (state.favoriteKeys - key),
             )
         }
     }
@@ -211,7 +207,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 }
             }
         }
-        if (!accepted) return
+        accepted.takeUnless { it }?.let { _ -> return }
         val id = playlistId
         val snapshot = _state.value
         saveJob = viewModelScope.launch {
@@ -240,25 +236,22 @@ class OnlinePlaylistViewModel @Inject constructor(
                     _state.update { it.copy(songs = merged, hasMore = hasMore) }
                 }
                 ensureActive()
-                if (fetchFailed) {
+                fetchFailed.takeIf { it }?.let { _ ->
                     showMessage("补齐歌曲失败，未保存，检查网络后重试")
                     return@launch
                 }
 
                 val name = snapshot.header?.name?.takeIf { it.isNotBlank() } ?: "在线歌单"
-                val created = library.createPlaylist(name)
-                if (created == null) {
+                val created = library.createPlaylist(name) ?: run {
                     showMessage("创建歌单失败")
                     return@launch
                 }
                 val distinct = all.distinctBy { song -> song.identityKey() }
                 val added = library.addAllToPlaylist(created.id, distinct)
                 showMessage(
-                    if (hasMore) {
-                        "歌单太长，只存了已拉到的 $added 首（共 ${snapshot.header?.trackCount ?: "?"} 首）"
-                    } else {
-                        "已存为「${created.name}」$added 首"
-                    },
+                    "歌单太长，只存了已拉到的 $added 首（共 ${snapshot.header?.trackCount ?: "?"} 首）"
+                        .takeIf { hasMore }
+                        ?: "已存为「${created.name}」$added 首",
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -268,7 +261,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 _state.update { it.copy(saving = false) }
                 // 补拉 saving 期间被挡下的 load（读此刻的 playlistId，
                 // 换 id 的请求自然拉新歌单）；load() 会清掉 pending 标志
-                if (pendingLoad) load()
+                pendingLoad.takeIf { it }?.let { load() }
             }
         }
     }
@@ -276,7 +269,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     /** 整单加入下载队列（已存在的会被跳过，不重复下载） */
     fun downloadAll() {
         val songs = _state.value.songs
-        if (songs.isEmpty()) {
+        songs.isEmpty().takeIf { it }?.let { _ ->
             showMessage("这个歌单还没有歌曲")
             return
         }
@@ -295,7 +288,9 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
     fun consumeMessage(seq: Long) {
-        _state.update { if (it.messageSeq == seq) it.copy(message = null) else it }
+        _state.update { state ->
+            state.takeIf { it.messageSeq == seq }?.copy(message = null) ?: state
+        }
     }
 
 

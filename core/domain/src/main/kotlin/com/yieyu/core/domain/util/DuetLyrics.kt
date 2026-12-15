@@ -79,36 +79,25 @@ private val ARTIST_SEPARATORS = listOf(
 )
 
 fun classify(lines: List<LyricLine>, artist: String): DuetAssignment {
-if (lines.isEmpty()) return DuetAssignment(DuetBasis.NONE, emptyList())
-
 val marked = lines.map { markerVoice(it.text)}
 val markedCount = marked.count { it!= null}
 val distinctVoices = marked.filterNotNull().toSet()
-// 至少两行带标记且出现两种声部才算显式对唱：
-// 只有「合：」一种标记说明不了谁唱哪行
-if (markedCount >= 2 && distinctVoices.size >= 2) {
 val (first, second) = splitArtistNames(artist)
-return DuetAssignment(
+// 候选判定序列：显式标记（至少两行、两种声部）优先，其次双人交替，最后不上色
+return listOfNotNull(
+DuetAssignment(
 basis = DuetBasis.EXPLICIT_MARKERS,
 voices = marked.map { it?: DuetVoice.BOTH},
 firstName = first,
 secondName = second,
-)
-}
-
-val (first, second) = splitArtistNames(artist)
-if (first!= null && second!= null && lines.size >= 4) {
-return DuetAssignment(
+).takeIf { markedCount >= 2 && distinctVoices.size >= 2 },
+DuetAssignment(
 basis = DuetBasis.ARTIST_DUET_ALTERNATING,
-voices = lines.indices.map {
-if (it % 2 == 0) DuetVoice.FIRST else DuetVoice.SECOND
-},
+voices = lines.indices.map { listOf(DuetVoice.FIRST, DuetVoice.SECOND)[it % 2] },
 firstName = first,
 secondName = second,
-)
-}
-
-return DuetAssignment(
+).takeIf { first!= null && second!= null && lines.size >= 4 },
+).firstOrNull() ?: DuetAssignment(
 basis = DuetBasis.NONE,
 voices = List(lines.size) { DuetVoice.BOTH},
 )
@@ -118,11 +107,10 @@ voices = List(lines.size) { DuetVoice.BOTH},
 fun markerVoice(text: String): DuetVoice? {
 val token = (markerAt(text, bracketRequired = false)
 ?: markerAt(text, bracketRequired = true))?.token ?: return null
-return when (token) {
-'男', 'A', '1' -> DuetVoice.FIRST
-'女', 'B', '2' -> DuetVoice.SECOND
-else -> DuetVoice.BOTH
-}
+return mapOf(
+'男' to DuetVoice.FIRST, 'A' to DuetVoice.FIRST, '1' to DuetVoice.FIRST,
+'女' to DuetVoice.SECOND, 'B' to DuetVoice.SECOND, '2' to DuetVoice.SECOND,
+)[token] ?: DuetVoice.BOTH
 }
 
 /** 去掉行首演唱标记后的正文（双色显示时标记本身是噪音） */
@@ -138,20 +126,18 @@ return stripped.ifBlank { text }
  * 如实返回 null/null。 */
 fun splitArtistNames(artist: String): Pair<String?, String?> {
 val clean = artist.trim()
-if (clean.isEmpty()) return null to null
-for (separator in ARTIST_SEPARATORS) {
+return ARTIST_SEPARATORS.firstNotNullOfOrNull { separator ->
 val index = clean.indexOf(separator, ignoreCase = true)
-if (index <= 0) continue
-val first = clean.substring(0, index).trim()
-val second = clean.substring(index + separator.length).trim()
+index.takeIf { it > 0 }?.let {
+val first = clean.substring(0, it).trim()
+val second = clean.substring(it + separator.length).trim()
 .substringBefore("、").substringBefore(" & ").trim()
-if (first.isNotEmpty() && second.isNotEmpty() &&
+(first to second).takeIf {
+first.isNotEmpty() && second.isNotEmpty() &&
 first.length <= 24 && second.length <= 24
-) {
-return first to second
 }
 }
-return null to null
+} ?: (null to null)
 }
 
 /** 第二声部颜色：由强调色色相旋转 150° 派生，保证与第一声部（强调色）明显区分又同属一套配色；
@@ -165,7 +151,7 @@ val rotated = (h + 150f) % 360f
 // 强调色可能是灰（饱和度≈0），旋转后还是灰、和第一声部分不开：
 // 给足饱和度下限，第二声部必须一眼能分
 val saturation = max(s, 0.55f)
-val lightness = if (darkText) min(l, 0.38f) else max(l, 0.68f)
+val lightness = min(l, 0.38f).takeIf { darkText } ?: max(l, 0.68f)
 val (or, og, ob) = hslToRgb(rotated, saturation, lightness)
 return (0xFF shl 24) or (or shl 16) or (og shl 8) or ob
 }
@@ -179,11 +165,8 @@ val minC = min(rf, min(gf, bf))
 val lightness = (maxC + minC) / 2f
 if (maxC == minC) return Triple(0f, 0f, lightness)
 val delta = maxC - minC
-val saturation = if (lightness > 0.5f) {
-delta / (2f - maxC - minC)
-} else {
-delta / (maxC + minC)
-}
+val saturation = delta / ((2f - maxC - minC).takeIf { lightness > 0.5f }
+?: (maxC + minC))
 val hue = when (maxC) {
 rf -> 60f * (((gf - bf) / delta) % 6f)
 gf -> 60f * ((bf - rf) / delta + 2f)

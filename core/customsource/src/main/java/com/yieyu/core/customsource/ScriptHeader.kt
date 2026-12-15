@@ -36,7 +36,7 @@ object ScriptHeader {
     /** 导入字节 → 文本（文件/链接两条路共用）：按 BOM 认 UTF-16LE/BE 与 UTF-8，
      * 无 BOM 先严格 UTF-8、失败再 GB18030 兜底。 */
     fun decodeImportedBytes(bytes: ByteArray): String {
-        if (bytes.size > SandboxLimits.MAX_IMPORTED_BYTES) {
+        bytes.size.takeIf { it > SandboxLimits.MAX_IMPORTED_BYTES }?.let {
             throw CustomSourceException(
                 "脚本文件太大（${bytes.size / 1024}KB，上限 " +
                     "${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
@@ -62,7 +62,7 @@ object ScriptHeader {
             return decodeStrict(bytes, charset) ?: throw encodingError()
         }
         // 合法 JS 源码不含空字节。
-        if (bytes.any { it == 0.toByte() }) {
+        bytes.takeIf { it.any { byte -> byte == 0.toByte() } }?.let {
             return decodeUtf16WithoutBom(bytes) ?: throw encodingError()
         }
         // GB18030 是 GBK/GB2312 的超集，Android ICU 与桌面 JVM 都提供
@@ -120,7 +120,7 @@ object ScriptHeader {
     fun normalizeImported(raw: String): String {
         // 先按原文长度拦：粘贴几十 MB 文本时，trim/解码的拷贝在判
         // 大小之前就先把内存吃满了
-        if (raw.length > SandboxLimits.MAX_IMPORTED_CHARS) {
+        raw.length.takeIf { it > SandboxLimits.MAX_IMPORTED_CHARS }?.let {
             throw CustomSourceException(
                 "脚本太大（约 ${raw.length / 1024}K 字符，上限 " +
                     "${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
@@ -137,14 +137,14 @@ object ScriptHeader {
             ?.let { throw CustomSourceException("脚本内容是空的") }
         val script = text.takeIf { it.startsWith("gz_") }
             ?.let { decodeGz(it.removePrefix("gz_")) } ?: text
-        if ('\u0000' in script) {
+        script.takeIf { '\u0000' in it }?.let {
             throw CustomSourceException(
                 "脚本里混有空字节，看起来不是纯文本（可能是 UTF-16 文件被直接粘贴），" +
                     "请改用文件导入或另存为 UTF-8",
             )
         }
         val bytes = script.toByteArray(Charsets.UTF_8).size
-        if (bytes > SandboxLimits.MAX_SCRIPT_BYTES) {
+        bytes.takeIf { it > SandboxLimits.MAX_SCRIPT_BYTES }?.let {
             throw CustomSourceException(
                 "脚本太大（${bytes / 1024}KB，上限 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
             )

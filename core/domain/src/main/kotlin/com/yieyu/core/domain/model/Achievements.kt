@@ -14,8 +14,8 @@ data class Achievement(
 
     /** 0..1 进度（current 超过 target 时封顶） */
     val progress: Float
-        get() = if (target <= 0L) 1f
-        else (current.toDouble() / target).toFloat().coerceIn(0f, 1f)
+        get() = target.takeIf { it > 0L }
+            ?.let { (current.toDouble() / it).toFloat().coerceIn(0f, 1f) } ?: 1f
 }
 
 /** 听歌成就：全部由本地听歌统计快照真实派生，不单独记账、不联网。统计被清空，成就随之回到未解锁——账实相符。 */
@@ -102,20 +102,13 @@ object AchievementsLogic {
         snapshot: ListeningStatsSnapshot,
         recentDayStarts: List<Long>,
     ): Int {
-        if (recentDayStarts.isEmpty()) return 0
         val listenedByDay = snapshot.days.associate { it.dayStartMs to it.listenedMs }
-        var index = 0
-        if ((listenedByDay[recentDayStarts[0]] ?: 0L) < ACTIVE_DAY_MIN_MS) {
-            index = 1
-        }
-        var streak = 0
-        while (index < recentDayStarts.size) {
-            val listened = listenedByDay[recentDayStarts[index]] ?: 0L
-            if (listened < ACTIVE_DAY_MIN_MS) break
-            streak++
-            index++
-        }
-        return streak
+        // 今天还没听够不算断链（跳过首日），其后首个未达标日截断序列
+        return recentDayStarts.asSequence()
+            .map { listenedByDay[it] ?: 0L }
+            .withIndex()
+            .takeWhile { (index, listened) -> index == 0 || listened >= ACTIVE_DAY_MIN_MS }
+            .count { it.value >= ACTIVE_DAY_MIN_MS }
     }
 
     private fun badge(

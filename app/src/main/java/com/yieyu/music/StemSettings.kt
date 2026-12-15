@@ -64,7 +64,8 @@ internal fun StemSeparationSection(
             HighlightContainer(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (tier.available && !ready && downloading == null) {
+                    (tier.available && !ready && downloading == null)
+                        .takeIf { it }?.let { _ ->
                         errors.remove(tier)
                         progress[tier] = 0f
                         scope.launch {
@@ -74,9 +75,9 @@ internal fun StemSeparationSection(
                             progress.remove(tier)
                             refreshTick.intValue++
                             viewModel.refreshStemEntry()
-                            if (result is StemModelStore.DownloadResult.Failure) {
-                                errors[tier] = result.message
-                            }
+                            (result as?
+                                StemModelStore.DownloadResult.Failure)
+                                ?.let { errors[tier] = it.message }
                         }
                     }
                 },
@@ -111,7 +112,8 @@ internal fun StemSeparationSection(
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.onBackgroundVariant,
                         )
-                        if (ready && downloading == null) {
+                        (ready && downloading == null)
+                            .takeIf { it }?.let { _ ->
                             TextButton(
                                 onClick = {
                                     StemModelStore.deleteModel(context, tier)
@@ -121,7 +123,7 @@ internal fun StemSeparationSection(
                             ) { Text("删除") }
                         }
                     }
-                    if (downloading != null) {
+                    downloading?.let { downloading ->
                         LinearProgressIndicator(
                             progress = { downloading },
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -155,7 +157,7 @@ internal fun StemSeparationSection(
                 color = tokens.onBackgroundVariant,
                 modifier = Modifier.weight(1f),
             )
-            if (cacheMb > 0) {
+            (cacheMb > 0).takeIf { it }?.let { _ ->
                 TextButton(
                     onClick = {
                         StemModelStore.clearCache(context)
@@ -231,11 +233,9 @@ private fun StemCurrentSongBlock(
                 enabled = state.stemModelReady,
             ) {
                 Text(
-                    if (state.stemModelReady) {
-                        "分离当前歌曲（人声/伴奏）"
-                    } else {
-                        "先下载上方模型再分离"
-                    },
+                    "分离当前歌曲（人声/伴奏）"
+                        .takeIf { state.stemModelReady }
+                        ?: "先下载上方模型再分离",
                 )
             }
         }

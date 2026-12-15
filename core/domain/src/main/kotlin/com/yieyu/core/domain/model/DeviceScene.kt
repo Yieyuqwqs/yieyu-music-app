@@ -102,9 +102,10 @@ data class DeviceSceneConfig(
 
     fun withDeviceProfile(device: DeviceProfile): DeviceSceneConfig {
         val clean = device.normalized()
-        if (clean.deviceKey.isEmpty()) return this
-        return copy(deviceProfiles = deviceProfiles + (clean.deviceKey to clean))
-            .normalized()
+        return clean.takeIf { it.deviceKey.isNotEmpty() }?.let {
+            copy(deviceProfiles = deviceProfiles + (it.deviceKey to it))
+                .normalized()
+        } ?: this
     }
 
     fun withoutDeviceProfile(deviceKey: String): DeviceSceneConfig =
@@ -162,10 +163,9 @@ object DeviceSceneLogic {
         next: SceneKind?,
         autoSwitch: Boolean,
     ): Transition {
-        if (!autoSwitch || next == null || next == previous) {
-            return Transition(captureInto = null, apply = null)
-        }
-        return Transition(captureInto = previous, apply = next)
+        return next?.takeIf { autoSwitch && it != previous }?.let {
+            Transition(captureInto = previous, apply = it)
+        } ?: Transition(captureInto = null, apply = null)
     }
 
     /** 一次套用的目标：专属设备档案或场景档案，二选一。[id] 是目标身份（捕获/套用都按它走）：
@@ -195,11 +195,10 @@ object DeviceSceneLogic {
         deviceKey: String?,
         config: DeviceSceneConfig,
     ): ProfileTarget? {
-        if (output == OutputKind.BLUETOOTH && !deviceKey.isNullOrBlank()) {
-            config.deviceProfiles[deviceKey.trim()]?.let {
-                return ProfileTarget.Device(it)
-            }
-        }
+        deviceKey?.trim()?.takeIf {
+            output == OutputKind.BLUETOOTH && it.isNotEmpty()
+        }?.let { config.deviceProfiles[it] }
+            ?.let { return ProfileTarget.Device(it) }
         val kind = sceneFor(output, deviceName, config) ?: return null
         return ProfileTarget.Scene(kind, config.profileOf(kind))
     }
@@ -215,10 +214,9 @@ object DeviceSceneLogic {
         next: ProfileTarget?,
         autoSwitch: Boolean,
     ): TargetTransition {
-        if (!autoSwitch || next == null || next.id == previousId) {
-            return TargetTransition(captureIntoId = null, apply = null)
-        }
-        return TargetTransition(captureIntoId = previousId, apply = next)
+        return next?.takeIf { autoSwitch && it.id != previousId }?.let {
+            TargetTransition(captureIntoId = previousId, apply = it)
+        } ?: TargetTransition(captureIntoId = null, apply = null)
     }
 
     /** 把捕获到的当前设置写回目标。[captureIntoId] 指向的专属档案已被删除时不复活它（用户删了就是删了），

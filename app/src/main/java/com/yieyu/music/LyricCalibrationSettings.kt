@@ -105,12 +105,12 @@ fun LyricCalibrationSection(
 
     val song = snapshot.song
     val rawLines = snapshot.rawLyric.lines
-    if (song == null) {
+    song ?: run {
         SettingsNote("当前没有歌曲。播放一首歌后回来校准它的歌词时间。")
         return
     }
     SettingsInfoRow("当前歌曲", "${song.title} · ${song.artist}")
-    if (rawLines.isEmpty()) {
+    rawLines.isEmpty().takeIf { it }?.let { _ ->
         SettingsNote(
             when {
                 snapshot.loading -> "歌词加载中，加载完就能校准。"
@@ -136,7 +136,7 @@ fun LyricCalibrationSection(
     // 用 key 变化重置；手动点选后 selectedIndex 不再被 active 覆盖
     var userPicked by remember(snapshot.songKey) { mutableStateOf(false) }
     LaunchedEffect(activeIndex) {
-        if (!userPicked && activeIndex >= 0) selectedIndex = activeIndex
+        (!userPicked && activeIndex >= 0).takeIf { it }?.let { _ -> selectedIndex = activeIndex }
     }
 
     SettingsNote(
@@ -169,11 +169,8 @@ fun LyricCalibrationSection(
     }
 
     val safeSelected = selectedIndex.coerceIn(0, rawLines.lastIndex)
-    val lineOffset = if (calibration.lineCount == rawLines.size) {
-        calibration.lineOffsetsMs[safeSelected] ?: 0L
-    } else {
-        0L
-    }
+    val lineOffset = calibration.lineOffsetsMs[safeSelected]
+        ?.takeIf { calibration.lineCount == rawLines.size } ?: 0L
     Text(
         "逐行偏移（第 ${safeSelected + 1} 行）：${formatOffset(lineOffset)}",
         style = MaterialTheme.typography.bodyMedium,
@@ -209,7 +206,7 @@ fun LyricCalibrationSection(
 
     val listState = rememberLazyListState()
     LaunchedEffect(activeIndex) {
-        if (!userPicked && activeIndex >= 0) {
+        (!userPicked && activeIndex >= 0).takeIf { it }?.let { _ ->
             // 当前行滚到列表上部附近，跟唱时不用手动找；
             // 用户手动选行后不再抢滚动
             listState.animateScrollToItem(activeIndex.coerceAtLeast(0))
@@ -229,11 +226,8 @@ fun LyricCalibrationSection(
         ) { index, line ->
             val isActive = index == activeIndex
             val isSelected = index == safeSelected
-            val offset = if (calibration.lineCount == rawLines.size) {
-                calibration.lineOffsetsMs[index] ?: 0L
-            } else {
-                0L
-            }
+            val offset = calibration.lineOffsetsMs[index]
+                ?.takeIf { calibration.lineCount == rawLines.size } ?: 0L
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -251,13 +245,11 @@ fun LyricCalibrationSection(
                 )
                 Text(
                     text = "  " + line.text.ifBlank { "（空行）" } +
-                        if (offset != 0L) "  [${formatOffset(offset)}]" else "",
+                        ("  [${formatOffset(offset)}]".takeIf { offset != 0L } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = if (isActive || isSelected) {
-                        FontWeight.Bold
-                    } else {
-                        FontWeight.Normal
-                    },
+                    fontWeight = FontWeight.Bold
+                        .takeIf { isActive || isSelected }
+                        ?: FontWeight.Normal,
                     color = when {
                         isActive -> MaterialTheme.colorScheme.primary
                         isSelected -> tokens.onBackground
@@ -270,7 +262,7 @@ fun LyricCalibrationSection(
         }
     }
 
-    if (!calibration.isIdentity) {
+    calibration.isIdentity.takeUnless { it }?.let { _ ->
         TextButton(onClick = { viewModel.clearAll() }) {
             Text("清除这首歌的全部校准")
         }
@@ -278,7 +270,7 @@ fun LyricCalibrationSection(
 }
 
 private fun formatOffset(offsetMs: Long): String {
-    val sign = if (offsetMs > 0) "+" else ""
+    val sign = "+".takeIf { offsetMs > 0 } ?: ""
     return "$sign${offsetMs} ms"
 }
 

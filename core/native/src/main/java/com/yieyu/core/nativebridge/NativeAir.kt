@@ -27,8 +27,7 @@ class NativeAir(
 
     /** 开关+强度 0..1 整组下发；强度非有限或 so 不可用返回 false 且不改旧值 */
     fun setParams(enabled: Boolean, amount: Float): Boolean {
-        if (!amount.isFinite()) return false
-        val sanitized = amount.coerceIn(0f, 1f)
+        val sanitized = amount.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle {
             nativeSetParams(it, enabled, sanitized) == 1
         } == true
@@ -40,17 +39,19 @@ class NativeAir(
     /** 音频线程调用。返回处理帧数；关闭/淡出完成逐字节直通。参数非法或 so 不可用返回 0，
      * 调用方必须回退。 */
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle,
-                input,
-                input.position() / 2,
-                output,
-                output.position() / 2,
-                sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle,
+                        input,
+                        input.position() / 2,
+                        output,
+                        output.position() / 2,
+                        sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() {

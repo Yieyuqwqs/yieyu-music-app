@@ -97,7 +97,7 @@ object SandboxHttpPolicy {
     /** 地址准入：长度/scheme/userinfo/主机存在性/元数据封禁。 */
     private fun parseCheckedUrl(rawUrl: String): CheckedUrl {
         val url = rawUrl.trim()
-        if (url.length > MAX_URL_CHARS) {
+        url.length.takeIf { it > MAX_URL_CHARS }?.let {
             throw CustomSourceException("脚本请求的地址太长（上限 ${MAX_URL_CHARS / 1024}KB）")
         }
         val uri = runCatching { java.net.URI(url) }.getOrNull()
@@ -107,18 +107,22 @@ object SandboxHttpPolicy {
             ?: throw CustomSourceException(
                 "脚本只能发 http/https 请求，已拒绝 ${rawScheme ?: "未知协议"} 地址",
             )
-        if (uri.userInfo != null) throw CustomSourceException("脚本请求地址不许带 userinfo")
-        if (uri.authority.isNullOrEmpty()) {
+        uri.userInfo?.let {
+            throw CustomSourceException("脚本请求地址不许带 userinfo")
+        }
+        uri.authority.takeIf { it.isNullOrEmpty() }?.let {
             throw CustomSourceException("脚本请求的地址没有主机名")
         }
         val httpUrl = url.toHttpUrlOrNull()
             ?: throw CustomSourceException("脚本请求的地址不合法：${url.take(120)}")
-        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
-            throw CustomSourceException("脚本请求地址不许带 userinfo")
-        }
+        httpUrl.takeIf {
+            it.username.isNotEmpty() || it.password.isNotEmpty()
+        }?.let { throw CustomSourceException("脚本请求地址不许带 userinfo") }
         val host = httpUrl.host
-        if (host.isBlank()) throw CustomSourceException("脚本请求的地址没有主机名")
-        if (canonicalHost(host) in BLOCKED_HOSTS) {
+        host.takeIf { it.isBlank() }?.let {
+            throw CustomSourceException("脚本请求的地址没有主机名")
+        }
+        canonicalHost(host).takeIf { it in BLOCKED_HOSTS }?.let {
             throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
         }
         return CheckedUrl(url, scheme, host)
@@ -128,21 +132,21 @@ object SandboxHttpPolicy {
      * IPv4 映射 IPv6 已在 [canonicalHost] 还原；ALLOW_HTTP。 */
     fun isLocalOrPrivateHost(rawHost: String): Boolean {
         val host = canonicalHost(rawHost)
-        if (host == "localhost" || host.endsWith(".localhost") ||
-            host.endsWith(".local")
-        ) {
-            return true
-        }
-        if (':' in host) {
-            val groups = host.split(':').map { it.toIntOrNull(16) ?: return false }
-            if (groups.size != 8) return false
+        host.takeIf {
+            it == "localhost" || it.endsWith(".localhost") ||
+                it.endsWith(".local")
+        }?.let { return true }
+        host.takeIf { ':' in it }?.let { ipv6 ->
+            val groups = ipv6.split(':').map { it.toIntOrNull(16) ?: return false }
+            groups.takeIf { it.size != 8 }?.let { return false }
             return groups.all { it == 0 } || // ::
                 (groups.take(7).all { it == 0 } && groups[7] == 1) || // ::1
                 (groups[0] and 0xFFC0) == 0xFE80 || // fe80::/10 链路本地
                 (groups[0] and 0xFE00) == 0xFC00 // fc00::/7 唯一本地
         }
         val octets = host.split('.').map { it.toIntOrNull() ?: return false }
-        if (octets.size != 4 || octets.any { it !in 0..255 }) return false
+        octets.takeIf { it.size != 4 || it.any { octet -> octet !in 0..255 } }
+            ?.let { return false }
         val (a, b) = octets[0] to octets[1]
         return a == 127 || a == 10 || a == 0 ||
             (a == 172 && b in 16..31) ||
@@ -154,18 +158,20 @@ object SandboxHttpPolicy {
     /** 校验并归一请求；不合规抛 [CustomSourceException]，文案直接回给脚本与用户 */
     fun validate(request: SandboxRequest, allowCleartext: Boolean): SandboxRequest {
         val (url, scheme, host) = parseCheckedUrl(request.url)
-        if (scheme == "http" && !allowCleartext && !isLocalOrPrivateHost(host)) {
+        scheme.takeIf {
+            it == "http" && !allowCleartext && !isLocalOrPrivateHost(host)
+        }?.let {
             throw CustomSourceException(
                 "已拦截脚本的明文 http 请求（$host）：如确需使用，" +
                     "到设置里打开「允许明文 http」（本地/局域网地址无需打开）",
             )
         }
         val method = request.method.trim().uppercase().ifBlank { "GET" }
-        if (method !in ALLOWED_METHODS) {
+        method.takeIf { it !in ALLOWED_METHODS }?.let {
             throw CustomSourceException("脚本请求方法 $method 不在沙箱允许范围")
         }
         val bodyBytes = request.body?.toByteArray(Charsets.UTF_8)?.size ?: 0
-        if (bodyBytes > SandboxLimits.MAX_REQUEST_BODY_BYTES) {
+        bodyBytes.takeIf { it > SandboxLimits.MAX_REQUEST_BODY_BYTES }?.let {
             throw CustomSourceException("脚本请求体太大（上限 ${SandboxLimits.MAX_REQUEST_BODY_BYTES / 1024}KB）")
         }
         return request.copy(
@@ -223,7 +229,9 @@ object SandboxHttpPolicy {
             .onEach { (name, value) ->
                 val wellFormed = isHeaderName(name) &&
                     value.none { it == '\r' || it == '\n' || it == '\u0000' }
-                if (!wellFormed) throw CustomSourceException("脚本请求头不合法：$name")
+                wellFormed.takeUnless { it }?.let {
+                    throw CustomSourceException("脚本请求头不合法：$name")
+                }
             }
             .fold(LinkedHashMap<String, Pair<String, String>>()) { acc, (name, value) ->
                 acc.apply {
@@ -231,14 +239,14 @@ object SandboxHttpPolicy {
                     put(name.lowercase(), name to value)
                 }
             }
-        if (deduped.size > MAX_HEADERS) {
+        deduped.size.takeIf { it > MAX_HEADERS }?.let {
             throw CustomSourceException("脚本请求头太多（上限 $MAX_HEADERS 个）")
         }
         val totalBytes = deduped.values.sumOf {
             it.first.toByteArray(Charsets.UTF_8).size +
                 it.second.toByteArray(Charsets.UTF_8).size
         }
-        if (totalBytes > MAX_HEADER_BYTES) {
+        totalBytes.takeIf { it > MAX_HEADER_BYTES }?.let {
             throw CustomSourceException("脚本请求头太大（上限 ${MAX_HEADER_BYTES / 1024}KB）")
         }
         return deduped.values.toMap()
@@ -270,19 +278,22 @@ object SandboxHttpPolicy {
             .replace('。', '.').replace('．', '.').replace('｡', '.')
             .trimEnd('.')
             .removeSurrounding("[", "]")
-        return if (':' in host) canonicalIpv6(host) else inetAton(host) ?: host
+        return host.takeIf { ':' in it }?.let { canonicalIpv6(it) }
+            ?: inetAton(host) ?: host
     }
 
     /** inet_aton 语义还原；非全数字段返回 null（普通主机名），非法数字形抛错 */
     private fun inetAton(host: String): String? {
         val parts = host.split('.')
         val values = parts.map { parseAtonPart(it) ?: return null }
-        if (values.size > 4) {
+        values.size.takeIf { it > 4 }?.let {
             throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
         }
         // 前 n-1 段各占一字节，末段占剩余字节（169.254.43518 的末段占两字节）
         val lastMax = (1L shl (8 * (5 - values.size))) - 1
-        if (values.dropLast(1).any { it > 255 } || values.last() > lastMax) {
+        values.takeIf {
+            it.dropLast(1).any { part -> part > 255 } || it.last() > lastMax
+        }?.let {
             throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
         }
         var address = values.last()
@@ -294,7 +305,7 @@ object SandboxHttpPolicy {
 
     /** inet_aton 单段：0x 十六进制、前导 0 八进制、其余十进制；非数字段返回 null。 */
     private fun parseAtonPart(part: String): Long? {
-        if (part.isEmpty()) return null
+        part.takeIf { it.isEmpty() }?.let { return null }
         val rejected = { throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝") }
         val leadingZero = part.length > 1 && part[0] == '0'
         return when {
@@ -305,7 +316,7 @@ object SandboxHttpPolicy {
                 ?.let { it.toLongOrNull(16) ?: rejected() }
             part.all { it.isDigit() } -> part
                 .takeUnless { leadingZero && it.any { digit -> digit == '8' || digit == '9' } }
-                ?.let { it.toLongOrNull(if (leadingZero) 8 else 10) ?: rejected() }
+                ?.let { it.toLongOrNull(listOf(10, 8)[leadingZero.compareTo(false)]) ?: rejected() }
                 ?: rejected()
             else -> null
         }
@@ -343,16 +354,19 @@ object SandboxHttpPolicy {
 
     private fun expandIpv6(host: String): List<Int>? {
         val halves = host.split("::")
-        if (halves.size > 2) return null
+        halves.takeIf { it.size > 2 }?.let { return null }
         val head = parseIpv6Side(halves[0]) ?: return null
-        if (halves.size == 1) return head.takeIf { it.size == 8 }
+        halves.takeIf { it.size == 1 }?.let {
+            return head.takeIf { groups -> groups.size == 8 }
+        }
         val tail = parseIpv6Side(halves[1]) ?: return null
         val missing = 8 - head.size - tail.size
-        return if (missing < 1) null else head + List(missing) { 0 } + tail
+        return missing.takeIf { it >= 1 }
+            ?.let { head + List(it) { 0 } + tail }
     }
 
     private fun parseIpv6Side(side: String): List<Int>? {
-        if (side.isEmpty()) return emptyList()
+        side.takeIf { it.isEmpty() }?.let { return emptyList() }
         val segments = side.split(':')
         return segments.foldIndexed(mutableListOf<Int>()) { index, groups, segment ->
             val parsed = parseIpv6Segment(segment, isLast = index == segments.lastIndex)
@@ -397,7 +411,7 @@ class OkHttpSandboxExecutor(
         var hop = 0
         while (true) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0) {
+            remainingMs.takeIf { it <= 0 }?.let {
                 throw CustomSourceException("脚本请求超时（${checked.timeoutMs / 1000} 秒）")
             }
             val httpRequest = buildRequest(
@@ -405,18 +419,18 @@ class OkHttpSandboxExecutor(
             )
             val call = hopClient(remainingMs).newCall(httpRequest)
             val outcome = executeCancellable(call) { response ->
-                val location = response.header("Location")
-                if (response.code in REDIRECT_CODES && !location.isNullOrBlank()) {
-                    // 重定向跳的响应体不读（直接关闭）：限长/解码只对终跳
-                    HopOutcome.Redirect(response.code, location)
-                } else {
-                    HopOutcome.Final(readResponse(response, checked.maxResponseBytes))
-                }
+                // 重定向跳的响应体不读（直接关闭）：限长/解码只对终跳
+                response.header("Location")?.takeIf {
+                    response.code in REDIRECT_CODES && it.isNotBlank()
+                }?.let { HopOutcome.Redirect(response.code, it) }
+                    ?: HopOutcome.Final(
+                        readResponse(response, checked.maxResponseBytes),
+                    )
             }
             when (outcome) {
                 is HopOutcome.Final -> return outcome.response
                 is HopOutcome.Redirect -> {
-                    if (hop >= MAX_REDIRECTS) {
+                    hop.takeIf { it >= MAX_REDIRECTS }?.let {
                         throw CustomSourceException("脚本请求重定向次数太多（上限 $MAX_REDIRECTS 次）")
                     }
                     hop++
@@ -452,11 +466,12 @@ class OkHttpSandboxExecutor(
             (redirect.code == 301 || redirect.code == 302) && current.method == "POST"
         return HopState(
             url = nextChecked.url,
-            method = if (downgradeToGet) "GET" else current.method,
+            method = listOf(current.method, "GET")[downgradeToGet.compareTo(false)],
             headers = current.headers
                 .withoutIf(crossOrigin, CREDENTIAL_HEADERS)
                 .withoutIf(downgradeToGet, BODY_HEADERS),
-            bodyBytes = if (downgradeToGet) null else current.bodyBytes,
+            bodyBytes = listOf<ByteArray?>(current.bodyBytes, null)
+                [downgradeToGet.compareTo(false)],
         )
     }
 
@@ -465,13 +480,14 @@ class OkHttpSandboxExecutor(
         strip: Boolean,
         names: Set<String>,
     ): Map<String, String> =
-        if (!strip) this else filterKeys { it.lowercase() !in names }
+        strip.takeIf { it }?.let { filterKeys { key -> key.lowercase() !in names } }
+            ?: this
 
     private fun sameOrigin(from: HttpUrl?, to: HttpUrl): Boolean =
         from != null && from.isHttps == to.isHttps && from.host == to.host && from.port == to.port
 
     private fun encodeBody(checked: SandboxRequest): ByteArray? {
-        if (checked.method in BODYLESS_METHODS) return null
+        checked.method.takeIf { it in BODYLESS_METHODS }?.let { return null }
         val bodyText = checked.body
         val bytes = when {
             bodyText == null -> ByteArray(0)
@@ -481,7 +497,7 @@ class OkHttpSandboxExecutor(
             else -> bodyText.toByteArray(Charsets.UTF_8)
         }
         // validate 数的是编码后文本长度，解码后大小在这里再钉一次
-        if (bytes.size > SandboxLimits.MAX_REQUEST_BODY_BYTES) {
+        bytes.size.takeIf { it > SandboxLimits.MAX_REQUEST_BODY_BYTES }?.let {
             throw CustomSourceException("脚本请求体太大（上限 ${SandboxLimits.MAX_REQUEST_BODY_BYTES / 1024}KB）")
         }
         return bytes
@@ -501,9 +517,10 @@ class OkHttpSandboxExecutor(
                 throw CustomSourceException("脚本请求头不合法：$name")
             }
         }
-        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            builder.header("User-Agent", DEFAULT_USER_AGENT)
-        }
+        headers.keys.none { it.equals("User-Agent", ignoreCase = true) }
+            .takeIf { it }?.let {
+                builder.header("User-Agent", DEFAULT_USER_AGENT)
+            }
         val contentType = headers.entries
             .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
             ?.value?.toMediaTypeOrNull()
@@ -537,15 +554,17 @@ class OkHttpSandboxExecutor(
     /** 限长读体：已知长度超限不读一字节；流式计数兜底（gzip 解压后同样受限） */
     private fun readBoundedBody(response: Response, maxResponseBytes: Long): ByteArray {
         val body = response.body ?: return ByteArray(0)
-        if (body.contentLength() > maxResponseBytes) throw responseTooLarge(maxResponseBytes)
+        body.contentLength().takeIf { it > maxResponseBytes }
+            ?.let { throw responseTooLarge(maxResponseBytes) }
         val source = body.source()
         val buffer = okio.Buffer()
         var total = 0L
         while (true) {
             val read = source.read(buffer, READ_CHUNK)
-            if (read == -1L) break
+            read.takeIf { it == -1L }?.let { break }
             total += read
-            if (total > maxResponseBytes) throw responseTooLarge(maxResponseBytes)
+            total.takeIf { it > maxResponseBytes }
+                ?.let { throw responseTooLarge(maxResponseBytes) }
         }
         return buffer.readByteArray()
     }
@@ -562,10 +581,8 @@ class OkHttpSandboxExecutor(
             statusMessage = response.message,
             headers = combineHeaders(response),
             bodyText = text.orEmpty(),
-            bodyBase64 = if (text == null) {
+            bodyBase64 = (text == null).takeIf { it }?.let {
                 java.util.Base64.getEncoder().encodeToString(bytes)
-            } else {
-                null
             },
         )
     }
@@ -614,7 +631,7 @@ internal fun OkHttpClient.sandboxHardened(
     val delegateDns = dns
     return newBuilder()
         .apply {
-            if (detachCleartextGuard) {
+            detachCleartextGuard.takeIf { it }?.let {
                 interceptors().removeAll { it is CleartextGuard }
                 networkInterceptors().removeAll { it is CleartextGuard }
             }
@@ -658,10 +675,12 @@ internal suspend fun <T> executeCallCancellable(
         // 已取消时结果/错误一律丢弃，挂起点以 CancellationException
         // 恢复；「是否还活着」只在这两个出口判一次。
         fun resumeIfActive(result: T) {
-            if (continuation.isActive) continuation.resume(result)
+            continuation.isActive.takeIf { it }
+                ?.let { continuation.resume(result) }
         }
         fun resumeErrorIfActive(error: Throwable) {
-            if (continuation.isActive) continuation.resumeWithException(error)
+            continuation.isActive.takeIf { it }
+                ?.let { continuation.resumeWithException(error) }
         }
         try {
             resumeIfActive(call.execute().use(block))

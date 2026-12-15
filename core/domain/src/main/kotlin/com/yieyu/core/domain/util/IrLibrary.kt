@@ -326,11 +326,8 @@ object IrLibrary {
                             0x00, 0x00, 0x10, 0x00, 0x80.toByte(), 0x00,
                             0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71,
                         )
-                        var guidOk = true
-                        for (i in guidTail.indices) {
-                            if (bytes[(body + 28 + i).toInt()] != guidTail[i]) {
-                                guidOk = false
-                            }
+                        val guidOk = guidTail.indices.all { i ->
+                            bytes[(body + 28 + i).toInt()] == guidTail[i]
                         }
                         if (!guidOk) {
                             return ImportResult.Failure(
@@ -361,39 +358,26 @@ object IrLibrary {
             pos = next
         }
 
-        if (!haveFmt || dataOffset < 0 || dataSize <= 0L) {
-            return ImportResult.Failure(ImportError.NOT_WAV)
-        }
-        if (channels != 1 && channels != 2 && channels != 4) {
-            return ImportResult.Failure(ImportError.UNSUPPORTED_CHANNELS)
-        }
-        if (sampleRate < 8_000 || sampleRate > 192_000) {
-            return ImportResult.Failure(ImportError.UNSUPPORTED_FORMAT)
-        }
-        val bitsOk = if (format == 3) {
-            bits == 32
-        } else {
-            bits == 8 || bits == 16 || bits == 24 || bits == 32
-        }
-        if (!bitsOk) {
-            return ImportResult.Failure(ImportError.UNSUPPORTED_FORMAT)
-        }
         val bytesPerSample = bits / 8
         val frameBytes = bytesPerSample * channels
-        if (blockAlign != 0 && blockAlign != frameBytes) {
-            return ImportResult.Failure(ImportError.UNSUPPORTED_FORMAT)
-        }
-        val frames = dataSize / frameBytes
-        if (frames <= 0) {
-            return ImportResult.Failure(ImportError.NOT_WAV)
-        }
-        val durationSeconds = frames.toFloat() / sampleRate
-        if (durationSeconds > MAX_DURATION_SECONDS) {
-            return ImportResult.Failure(ImportError.TOO_LONG)
-        }
-        if (durationSeconds < MIN_DURATION_SECONDS) {
-            return ImportResult.Failure(ImportError.TOO_SHORT)
-        }
+        // 惰性校验表：顺序即优先级，前项不过后项不算（frameBytes 为 0 时不做除法）
+        val frames by lazy { dataSize / frameBytes }
+        val durationSeconds by lazy { frames.toFloat() / sampleRate }
+        val bitsAllowed = mapOf(3 to setOf(32))[format] ?: setOf(8, 16, 24, 32)
+        val validationError = listOf<() -> ImportError?>(
+            { ImportError.NOT_WAV.takeIf { !haveFmt || dataOffset < 0 || dataSize <= 0L } },
+            { ImportError.UNSUPPORTED_CHANNELS.takeIf { channels !in setOf(1, 2, 4) } },
+            { ImportError.UNSUPPORTED_FORMAT.takeIf { sampleRate !in 8_000L..192_000L } },
+            { ImportError.UNSUPPORTED_FORMAT.takeIf { bits !in bitsAllowed } },
+            {
+                ImportError.UNSUPPORTED_FORMAT
+                    .takeIf { blockAlign != 0 && blockAlign != frameBytes }
+            },
+            { ImportError.NOT_WAV.takeIf { frames <= 0 } },
+            { ImportError.TOO_LONG.takeIf { durationSeconds > MAX_DURATION_SECONDS } },
+            { ImportError.TOO_SHORT.takeIf { durationSeconds < MIN_DURATION_SECONDS } },
+        ).firstNotNullOfOrNull { it() }
+        validationError?.let { return ImportResult.Failure(it) }
 
         // ---- 解码（时长已封顶，分配有界：4s×192k×4ch float ≈ 12MB）----
         val count = (frames * channels).toInt()
@@ -419,8 +403,7 @@ object IrLibrary {
                 else -> bytes.i32(offset) / 2147483648f
             }
             samples[i] = value
-            val a = abs(value)
-            if (a > peak) peak = a
+            peak = maxOf(peak, abs(value))
             energy += value.toDouble() * value
             offset += bytesPerSample
         }
@@ -451,13 +434,9 @@ object IrLibrary {
         }
     }
 
-    private fun ByteArray.asciiEquals(offset: Int, text: String): Boolean {
-        if (offset < 0 || offset + text.length > size) return false
-        for (i in text.indices) {
-            if (this[offset + i] != text[i].code.toByte()) return false
-        }
-        return true
-    }
+    private fun ByteArray.asciiEquals(offset: Int, text: String): Boolean =
+        offset in 0..size - text.length &&
+            text.indices.all { this[offset + it] == text[it].code.toByte() }
 
     private fun ByteArray.u16(offset: Long): Int {
         val o = offset.toInt()

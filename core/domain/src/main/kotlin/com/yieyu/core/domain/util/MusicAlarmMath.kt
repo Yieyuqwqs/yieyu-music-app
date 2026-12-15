@@ -18,14 +18,12 @@ object MusicAlarmMath {
     ): Int {
         val targetMinute = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
         val todayDow = nowDayOfWeek.coerceIn(1, 7)
-        for (ahead in 0..7) {
-            if (ahead == 0 && targetMinute <= nowMinuteOfDay) continue
-            if (repeatMask == 0) return ahead
-            val dow = (todayDow - 1 + ahead) % 7 + 1
-            if (repeatMask and (1 shl (dow - 1)) != 0) return ahead
-        }
-        // repeatMask 非 0 时 7 天内必命中；走到这里只可能是入参异常
-        return 1
+        // 候选天序列取首个命中；repeatMask 非 0 时 7 天内必命中，落空只可能是入参异常
+        return (0..7).firstOrNull { ahead ->
+            (ahead > 0 || targetMinute > nowMinuteOfDay) &&
+                (repeatMask == 0 ||
+                    repeatMask and (1 shl ((todayDow - 1 + ahead) % 7)) != 0)
+        } ?: 1
     }
 
     /** 秒级精确版：闹钟时刻（HH:MM:00）<= 现在（含秒）就算今天已过。设置页在 07:00:30 设 07:00 闹钟，
@@ -39,22 +37,16 @@ object MusicAlarmMath {
         repeatMask: Int,
     ): Int {
         val targetMinute = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
-        val effectiveNow = if (nowSecondOfMinute > 0 && nowMinuteOfDay == targetMinute) {
-            // 同一分钟内但秒已过 0：对今天这个目标而言已经过了
-            targetMinute
-        } else {
-            nowMinuteOfDay
-        }
-        return nextTriggerDaysAhead(effectiveNow, nowDayOfWeek, hour, minute, repeatMask)
+        // 同分钟秒已过 0 时 nowMinuteOfDay == targetMinute，下面的 <= 判定已把今天算作已过
+        return nextTriggerDaysAhead(nowMinuteOfDay, nowDayOfWeek, hour, minute, repeatMask)
     }
 
     /** 渐强音量因子 0..1：smoothstep 曲线（起步慢、中间快、收尾慢），比线性更接近人耳对响度的感受，
      * 刚响时不会「啪」地窜出来。duration<=0 = 不渐强，直接 1。 */
     fun fadeFactor(elapsedMs: Long, durationMs: Long): Float {
         if (durationMs <= 0L) return 1f
-        if (elapsedMs <= 0L) return 0f
-        if (elapsedMs >= durationMs) return 1f
-        val t = elapsedMs.toFloat() / durationMs.toFloat()
+        // t 钳进 0..1 后 smoothstep 两端自然是 0 与 1
+        val t = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
     }
 
@@ -102,42 +94,32 @@ object MusicAlarmMath {
             (currentQueue.size - 1).coerceAtLeast(0),
         )
         fun fallback(note: String): AlarmQueuePlan =
-            if (currentQueue.isEmpty()) {
-                AlarmQueuePlan(emptyList(), 0, note + "；当前队列也为空，没有可播放的歌曲")
-            } else {
-                AlarmQueuePlan(currentQueue, currentStart, note)
-            }
+            currentQueue.takeIf { it.isNotEmpty() }
+                ?.let { AlarmQueuePlan(it, currentStart, note) }
+                ?: AlarmQueuePlan(emptyList(), 0, note + "；当前队列也为空，没有可播放的歌曲")
         return when (kind) {
             AlarmSourceKind.QUEUE ->
-                if (currentQueue.isEmpty()) {
-                    AlarmQueuePlan(
+                currentQueue.takeIf { it.isNotEmpty() }
+                    ?.let { AlarmQueuePlan(it, currentStart, null) }
+                    ?: AlarmQueuePlan(
                         emptyList(),
                         0,
                         "队列为空，没有可播放的歌曲（先在 App 里选好队列再设闹钟）",
                     )
-                } else {
-                    AlarmQueuePlan(currentQueue, currentStart, null)
-                }
-            AlarmSourceKind.SONG -> {
-                if (!isUsableDesignated(designatedSong)) {
-                    fallback("闹钟指定单曲已失效（快照不完整）")
-                } else {
-                    val song = designatedSong!!
+            AlarmSourceKind.SONG ->
+                designatedSong?.takeIf { isUsableDesignated(it) }?.let { song ->
                     val tail = currentQueue.filterNot {
                         it.source == song.source && it.id == song.id
                     }
                     AlarmQueuePlan(listOf(song) + tail, 0, null)
-                }
-            }
+                } ?: fallback("闹钟指定单曲已失效（快照不完整）")
             AlarmSourceKind.PLAYLIST -> {
                 val usable = playlistSongs.filter { isUsableDesignated(it) }
-                if (usable.isEmpty()) {
-                    val name = playlistName?.takeIf { it.isNotBlank() }
-                        ?.let { "「$it」" } ?: "指定歌单"
-                    fallback("闹钟歌单$name 已被删除或为空")
-                } else {
-                    AlarmQueuePlan(usable, 0, null)
-                }
+                val name = playlistName?.takeIf { it.isNotBlank() }
+                    ?.let { "「$it」" } ?: "指定歌单"
+                usable.takeIf { it.isNotEmpty() }
+                    ?.let { AlarmQueuePlan(it, 0, null) }
+                    ?: fallback("闹钟歌单$name 已被删除或为空")
             }
         }
     }
@@ -151,7 +133,7 @@ object MusicAlarmMath {
     const val DEFAULT_SNOOZE_MAX_COUNT = 3
 
     fun clampSnoozeMinutes(minutes: Int): Int =
-        if (minutes in SNOOZE_MINUTE_OPTIONS) minutes else DEFAULT_SNOOZE_MINUTES
+        minutes.takeIf { it in SNOOZE_MINUTE_OPTIONS } ?: DEFAULT_SNOOZE_MINUTES
 
     fun clampSnoozeMaxCount(maxCount: Int): Int =
         maxCount.coerceIn(0, MAX_SNOOZE_COUNT_LIMIT)
@@ -173,17 +155,12 @@ object MusicAlarmMath {
     ): SnoozePlan {
         val max = clampSnoozeMaxCount(snoozeMaxCount)
         val count = snoozeCount.coerceAtLeast(0)
-        if (max == 0) {
-            return SnoozePlan(false, 0L, count, "贪睡已关闭（上限为 0 次）")
-        }
-        if (count >= max) {
-            return SnoozePlan(
-                false,
-                0L,
-                count,
-                "已贪睡 $count 次，达到上限 $max 次，该起床啦",
-            )
-        }
+        // 拒绝原因表：顺序即优先级，首个成立的即裁决
+        val rejection = listOf(
+            (max == 0) to "贪睡已关闭（上限为 0 次）",
+            (count >= max) to "已贪睡 $count 次，达到上限 $max 次，该起床啦",
+        ).firstOrNull { it.first }?.second
+        rejection?.let { return SnoozePlan(false, 0L, count, it) }
         val minutes = clampSnoozeMinutes(snoozeMinutes)
         return SnoozePlan(
             allowed = true,

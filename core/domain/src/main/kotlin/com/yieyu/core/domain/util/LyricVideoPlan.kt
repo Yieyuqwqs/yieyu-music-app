@@ -25,7 +25,8 @@ data class LyricVideoSegment(
 
     /** 片段进度 0..1（画面进度条用） */
     fun progressAt(offsetMs: Long): Float =
-        if (durationMs <= 0L) 1f else (offsetMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        (offsetMs.toFloat() / durationMs).coerceIn(0f, 1f)
+            .takeIf { durationMs > 0L } ?: 1f
 }
 
 object LyricVideoPlan {
@@ -49,30 +50,24 @@ object LyricVideoPlan {
         durationSec: Int,
         songDurationMs: Long,
     ): LyricVideoSegment? {
-        if (lines.isEmpty() || startLineIndex !in lines.indices) return null
+        lines.takeIf { startLineIndex in it.indices } ?: return null
         val sorted = lines.sortedBy { it.timeMs }
         val startMs = sorted[startLineIndex].timeMs.coerceAtLeast(0L)
 
         // 内容终点：歌词末行再留 4 秒收尾；歌曲总时长已知时取更小者
         val lyricEndMs = sorted.last().timeMs + TAIL_MS
-        val contentEndMs = if (songDurationMs > 0L) {
-            minOf(lyricEndMs, songDurationMs)
-        } else {
-            lyricEndMs
-        }
-        val wantedMs = if (durationSec <= 0) {
-            MAX_DURATION_MS
-        } else {
-            durationSec * 1000L
-        }
+        val contentEndMs = minOf(lyricEndMs, songDurationMs)
+            .takeIf { songDurationMs > 0L } ?: lyricEndMs
+        val wantedMs = (durationSec * 1000L)
+            .takeIf { durationSec > 0 } ?: MAX_DURATION_MS
         val durationMs = minOf(wantedMs, MAX_DURATION_MS, contentEndMs - startMs)
-        if (durationMs < MIN_DURATION_MS) return null
+            .takeIf { it >= MIN_DURATION_MS } ?: return null
 
         val endMs = startMs + durationMs
         val segmentLines = sorted
             .filter { it.timeMs in startMs until endMs }
             .map { it.copy(timeMs = it.timeMs - startMs) }
-        if (segmentLines.isEmpty()) return null
+        segmentLines.takeIf { it.isNotEmpty() } ?: return null
         return LyricVideoSegment(
             startMs = startMs,
             durationMs = durationMs,

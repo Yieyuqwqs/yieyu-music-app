@@ -56,31 +56,31 @@ class NativeAudioSession(
         applyGain: Boolean,
     ): Boolean {
         val frameBytes = channels * 2
-        if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) return false
-        if (!NativeValidate.isUsableBuffer(input, writable = false)) return false
-        if (inputOffset % frameBytes != 0) return false
-        if (!NativeValidate.rangeWithinWindow(input, inputOffset, lengthBytes)) return false
-        if (output != null) {
-            if (!NativeValidate.isUsableBuffer(output, writable = true)) return false
-            if (outputOffset % frameBytes != 0) return false
-            if (!NativeValidate.rangeWithinWindow(output, outputOffset, lengthBytes)) {
-                return false
-            }
+        val inputValid = lengthBytes > 0 && frameBytes > 0 &&
+            lengthBytes % frameBytes == 0 &&
+            NativeValidate.isUsableBuffer(input, writable = false) &&
+            inputOffset % frameBytes == 0 &&
+            NativeValidate.rangeWithinWindow(input, inputOffset, lengthBytes)
+        val outputValid = frameBytes > 0 && (output?.let { out ->
+            NativeValidate.isUsableBuffer(out, writable = true) &&
+                outputOffset % frameBytes == 0 &&
+                NativeValidate.rangeWithinWindow(out, outputOffset, lengthBytes)
+        } ?: true)
+        return (inputValid && outputValid).whenValid(false) {
+            guard.withHandle { handle ->
+                nativeProcessBlock(
+                    handle,
+                    input,
+                    inputOffset,
+                    lengthBytes,
+                    output,
+                    outputOffset,
+                    NativeValidate.finiteOr(gain, 1f),
+                    applyGain,
+                    statsBuffer,
+                )
+            } ?: false
         }
-        val safeGain = NativeValidate.finiteOr(gain, 1f)
-        return guard.withHandle { handle ->
-            nativeProcessBlock(
-                handle,
-                input,
-                inputOffset,
-                lengthBytes,
-                output,
-                outputOffset,
-                safeGain,
-                applyGain,
-                statsBuffer,
-            )
-        } ?: false
     }
 
     /** 带统计的版本（诊断用，会分配 [BlockStats]，别放音频热路径）。返回 null 表示这条路不可用，
@@ -95,22 +95,21 @@ class NativeAudioSession(
         applyGain: Boolean,
     ): BlockStats? {
         val ok = feedBlock(input, inputOffset, lengthBytes, output, outputOffset, gain, applyGain)
-        if (!ok) return null
-        return BlockStats(
+        return ok.takeIf { it }?.let { BlockStats(
             peak = statsBuffer[0],
             rms = statsBuffer[1],
             silent = statsBuffer[2] > 0.5f,
             samples = statsBuffer[3].toInt(),
-        )
+        ) }
     }
 
     /** 把 31 段 EQ 挂到会话上（P2-①）。enabled = false 时逐字节透传（C 侧只做
      * memcpy）。 */
-    fun setEq(enabled: Boolean, bands: Int = 31, gainsDb: FloatArray = FloatArray(31)): Boolean {
-        if (bands != 0 && bands != 10 && bands != 31) return false
-        val sanitized = NativeValidate.sanitizeGains31(gainsDb)
-        return guard.withHandle { nativeSetEq(it, enabled, bands, sanitized) } != null
-    }
+    fun setEq(enabled: Boolean, bands: Int = 31, gainsDb: FloatArray = FloatArray(31)): Boolean =
+        (bands == 0 || bands == 10 || bands == 31).whenValid(false) {
+            val sanitized = NativeValidate.sanitizeGains31(gainsDb)
+            guard.withHandle { nativeSetEq(it, enabled, bands, sanitized) } != null
+        }
 
     val isEqEnabled: Boolean
         get() = guard.withHandle { nativeEqEnabled(it) } ?: false
@@ -179,10 +178,10 @@ class NativeAudioSession(
 
     /** 装载脉冲响应（wav 字节）。@return true = 卷积可用；false = 这轮没有真 IR（混响仍能工作，
      * 走算法内核）； */
-    fun loadIr(bytes: ByteArray): Boolean {
-        if (bytes.isEmpty()) return false
-        return guard.withHandle { nativeLoadIr(it, bytes) != 0 } ?: false
-    }
+    fun loadIr(bytes: ByteArray): Boolean =
+        bytes.isNotEmpty().whenValid(false) {
+            guard.withHandle { nativeLoadIr(it, bytes) != 0 } ?: false
+        }
 
     /** 是否已装好 IR */
     val irReady: Boolean
@@ -206,11 +205,11 @@ class NativeAudioSession(
 
     /** 头部朝向：右(3) + 上(3) + 前(3)，与 Steam Audio 监听者坐标系一致。少于 9 个值
      * 或含非有限值直接拒绝（不补零发零向量）。@return true = 已下发； */
-    fun setHrtfListener(values: FloatArray): Boolean {
-        if (!NativeValidate.isValidListener(values)) return false
-        if (!hrtfEnabled.get()) return false
-        return guard.withHandle { nativeSetHrtfListener(it, values) } != null
-    }
+    fun setHrtfListener(values: FloatArray): Boolean =
+        (NativeValidate.isValidListener(values) && hrtfEnabled.get())
+            .whenValid(false) {
+                guard.withHandle { nativeSetHrtfListener(it, values) } != null
+            }
 
     val hrtfReady: Boolean
         get() = guard.withHandle { nativeHrtfReady(it) != 0 } ?: false
@@ -224,28 +223,29 @@ class NativeAudioSession(
 
     /** 零分配版耗时统计：写进调用方复用的 [out]（至少 6 个槽位：
      * blocks/lastUs/avgUs/maxUs/overBudget/budgetUs 的 float 形式（时间槽位为微秒，native 协议））。 */
-    fun timingInto(out: FloatArray): Boolean {
-        if (out.size < 6) return false
-        return guard.withHandle { nativeTiming(it, out) } != null
-    }
+    fun timingInto(out: FloatArray): Boolean =
+        (out.size >= 6).whenValid(false) {
+            guard.withHandle { nativeTiming(it, out) } != null
+        }
 
     /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。插在主增益后、味精/EQ 前。 */
     fun setVocal(mode: Int, strength: Float): Boolean {
-        if (mode !in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE) return false
-        if (!strength.isFinite()) return false
-        return guard.withHandle {
-            nativeSetVocal(it, mode, strength.coerceIn(0f, 1f)) != 0
-        } ?: false
+        val safe = strength.finiteCoercedOrNull(0f, 1f) ?: return false
+        return (mode in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE)
+            .whenValid(false) {
+                guard.withHandle { nativeSetVocal(it, mode, safe) != 0 } ?: false
+            }
     }
 
     /** 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，
      * 强度 0..1 缩放全部增益。 */
     fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float): Boolean {
-        if (profile !in NativeHeadphoneEq.PROFILES.indices) return false
-        if (!strength.isFinite()) return false
-        return guard.withHandle {
-            nativeSetHeadphoneEq(it, enabled, profile, strength.coerceIn(0f, 1f)) != 0
-        } ?: false
+        val safe = strength.finiteCoercedOrNull(0f, 1f) ?: return false
+        return (profile in NativeHeadphoneEq.PROFILES.indices).whenValid(false) {
+            guard.withHandle {
+                nativeSetHeadphoneEq(it, enabled, profile, safe) != 0
+            } ?: false
+        }
     }
 
     /** Crossfeed 串音：强度 0..1，0 = 关。插在环绕/HRTF 之后、耳机校正之前；
@@ -256,36 +256,27 @@ class NativeAudioSession(
         denoiseEnabled: Boolean,
         denoiseStrength: Float,
     ): Boolean {
-        if (!declipStrength.isFinite() || !denoiseStrength.isFinite()) return false
+        val declip = declipStrength.finiteCoercedOrNull(0f, 1f) ?: return false
+        val denoise = denoiseStrength.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle {
-            nativeSetRestore(
-                it,
-                declipEnabled,
-                declipStrength.coerceIn(0f, 1f),
-                denoiseEnabled,
-                denoiseStrength.coerceIn(0f, 1f),
-            ) != 0
+            nativeSetRestore(it, declipEnabled, declip, denoiseEnabled, denoise) != 0
         } ?: false
     }
 
     fun setCrossfeed(strength: Float): Boolean {
-        if (!strength.isFinite()) return false
-        return guard.withHandle {
-            nativeSetCrossfeed(it, strength.coerceIn(0f, 1f)) != 0
-        } ?: false
+        val safe = strength.finiteCoercedOrNull(0f, 1f) ?: return false
+        return guard.withHandle { nativeSetCrossfeed(it, safe) != 0 } ?: false
     }
 
     /** 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。插在环绕/HRTF 之后、Crossfeed 之前；
      * 从未启用时关不建内核，启用过常驻，关掉强度平滑归零逐字节直通。单声道素材直通。 */
     fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float): Boolean {
-        if (!speedHz.isFinite() || !strength.isFinite()) return false
+        val speed = speedHz.finiteCoercedOrNull(
+            NativeOrbit8d.MIN_SPEED_HZ, NativeOrbit8d.MAX_SPEED_HZ,
+        ) ?: return false
+        val amount = strength.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle {
-            nativeSetOrbit8d(
-                it,
-                enabled,
-                speedHz.coerceIn(NativeOrbit8d.MIN_SPEED_HZ, NativeOrbit8d.MAX_SPEED_HZ),
-                strength.coerceIn(0f, 1f),
-            ) != 0
+            nativeSetOrbit8d(it, enabled, speed, amount) != 0
         } ?: false
     }
 
@@ -303,10 +294,8 @@ class NativeAudioSession(
     fun loudnessSnapshot(): NativeLoudness.Snapshot? {
         val doubles = DoubleArray(6)
         val longs = LongArray(2)
-        val ok = guard.withHandle { nativeLoudnessSnapshot(it, doubles, longs) }
-            ?: return null
-        if (!ok) return null
-        return NativeLoudness.Snapshot(
+        val ok = guard.withHandle { nativeLoudnessSnapshot(it, doubles, longs) } == true
+        return ok.takeIf { it }?.let { NativeLoudness.Snapshot(
             momentaryLufs = doubles[0],
             shortTermLufs = doubles[1],
             integratedLufs = doubles[2],
@@ -315,22 +304,20 @@ class NativeAudioSession(
             durationSeconds = doubles[5],
             frames = longs[0],
             gatedBlocks = longs[1],
-        )
+        ) }
     }
 
     /** 假无损判决（非音频线程）；不可用返回 [NativeLossless.Report.UNKNOWN] */
     fun losslessReport(): NativeLossless.Report {
         val values = FloatArray(5)
-        val ok = guard.withHandle { nativeLosslessReport(it, values) }
-            ?: return NativeLossless.Report.UNKNOWN
-        if (!ok) return NativeLossless.Report.UNKNOWN
-        return NativeLossless.Report(
+        val ok = guard.withHandle { nativeLosslessReport(it, values) } == true
+        return ok.takeIf { it }?.let { NativeLossless.Report(
             cutoffHz = values[0],
             dropDb = values[1],
             confidence = values[2].toInt().coerceIn(0, 100),
             verdict = NativeLossless.Verdict.fromCode(values[3].toInt()),
             analyzedSeconds = values[4],
-        )
+        ) } ?: NativeLossless.Report.UNKNOWN
     }
 
     /** 四段压缩 + 激励器：挂在 EQ 后、混响前。enabled=false 时会话完全不调用内核（逐字节直通）；
@@ -369,10 +356,8 @@ class NativeAudioSession(
     /** 空气感激励：挂在多段压缩后、混响前。enabled=false 时淡出后逐字节直通；
      * 首次启用才建内核，建不起来如实返回 false。强度非有限拒绝。 */
     fun setAir(enabled: Boolean, amount: Float): Boolean {
-        if (!amount.isFinite()) return false
-        return guard.withHandle {
-            nativeSetAir(it, enabled, amount.coerceIn(0f, 1f)) != 0
-        } ?: false
+        val safe = amount.finiteCoercedOrNull(0f, 1f) ?: return false
+        return guard.withHandle { nativeSetAir(it, enabled, safe) != 0 } ?: false
     }
 
     /** 房间声学修正 EQ：31 段校正曲线（第二个 EQ31 实例，链尾）。增益先统一钳到 -12..+6dB（防爆音限幅），
@@ -394,11 +379,11 @@ class NativeAudioSession(
 
     /** UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据。部分写入时尾部清零，不让上一帧旧值冒充；
      * native 回报越界整帧作废并清零。 */
-    fun analyze(bins: FloatArray): Int {
-        if (bins.isEmpty()) return 0
-        val written = guard.withHandle { nativeAnalyze(it, bins, bins.size) } ?: 0
-        return NativeAudioBridge.sanitizeBinCount(written, bins)
-    }
+    fun analyze(bins: FloatArray): Int =
+        bins.isNotEmpty().whenValid(0) {
+            val written = guard.withHandle { nativeAnalyze(it, bins, bins.size) } ?: 0
+            NativeAudioBridge.sanitizeBinCount(written, bins)
+        }
 
     override fun close() {
         hrtfEnabled.set(false)

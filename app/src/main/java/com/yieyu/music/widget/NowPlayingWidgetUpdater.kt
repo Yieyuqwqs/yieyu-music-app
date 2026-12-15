@@ -15,7 +15,9 @@ import android.widget.RemoteViews
 import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.NowPlayingLyric
 import com.yieyu.core.player.NowPlayingLyricStore
+import com.yieyu.core.player.PlaybackState
 import com.yieyu.core.player.artwork.ArtworkCache
 import com.yieyu.core.player.service.NotificationActionReceiver
 import com.yieyu.music.MainActivity
@@ -76,35 +78,13 @@ class NowPlayingWidgetUpdater @Inject constructor(
     /** 开始观察（幂等）。桌面上没有小组件时什么都不做。 */
     @Synchronized
     fun start() {
-        if (observeJob?.isActive == true) return
-        if (widgetIds().isEmpty()) return
+        (observeJob?.isActive == true).takeIf { it }?.let { _ -> return }
+        widgetIds().isEmpty().takeIf { it }?.let { _ -> return }
         val player = playerProvider.get()
         val lyricStore = lyricStoreProvider.get()
         observeJob = scope.launch {
             combine(player.state, lyricStore.snapshot, player.positionMs) { state, lyric, pos ->
-                val song = state.currentSong
-                val songKey = song?.let { "${it.source.name}|${it.id}" }
-                // 歌词快照与当前曲对不上（切歌瞬间旧词还没清）时宁可空着，不串台
-                val line = if (song != null && lyric.songKey == songKey) {
-                    lyric.lyric.lineAt(pos)?.text
-                        ?: lyric.lyric.lines.firstOrNull()?.text
-                        ?: ""
-                } else {
-                    ""
-                }
-                Render(
-                    songKey = songKey,
-                    title = song?.title?.takeIf { it.isNotBlank() } ?: "YieYu Music",
-                    artist = song?.artist?.takeIf { it.isNotBlank() }
-                        ?: if (song == null) "尚未播放" else "",
-                    lyricLine = line,
-                    // 图标按用户意图（playWhenReady），与通知栏一致：
-                    // 缓冲中 isPlaying=false 但意图是播，图标该显示暂停
-                    playing = state.playWhenReady,
-                    hasPrevious = state.hasPrevious,
-                    hasNext = state.hasNext,
-                    coverUrl = song?.coverUrl,
-                )
+                renderOf(state, lyric, pos)
             }
                 .distinctUntilChanged()
                 .collect { render ->
@@ -112,10 +92,11 @@ class NowPlayingWidgetUpdater @Inject constructor(
                     val urgent = previous == null ||
                         previous.songKey != render.songKey ||
                         previous.playing != render.playing
-                    if (!urgent) {
-                        val waitMs = MIN_PUSH_INTERVAL_MS -
-                            (System.currentTimeMillis() - lastPushAtMs)
-                        if (waitMs > 0) delay(waitMs)
+                    urgent.takeUnless { it }?.let {
+                        (MIN_PUSH_INTERVAL_MS -
+                            (System.currentTimeMillis() - lastPushAtMs))
+                            .takeIf { waitMs -> waitMs > 0 }
+                            ?.let { waitMs -> delay(waitMs) }
                     }
                     push(render)
                 }
@@ -135,33 +116,43 @@ class NowPlayingWidgetUpdater @Inject constructor(
     /** 系统要求刷新（onUpdate/onEnabled/开机恢复）：确保观察在跑，
      * 并把当前状态立刻推一帧（不等下一次指纹变化）。 */
     fun refreshNow() {
-        if (widgetIds().isEmpty()) return
+        widgetIds().isEmpty().takeIf { it }?.let { _ -> return }
         start()
         val player = playerProvider.get()
         val lyricStore = lyricStoreProvider.get()
-        val state = player.state.value
+        push(
+            renderOf(
+                player.state.value,
+                lyricStore.snapshot.value,
+                player.positionMs.value,
+            ),
+        )
+    }
+
+    /** 播放状态+歌词快照 → 渲染帧（观察流与系统刷新共用一份口径） */
+    private fun renderOf(
+        state: PlaybackState,
+        lyric: NowPlayingLyric,
+        positionMs: Long,
+    ): Render {
         val song = state.currentSong
         val songKey = song?.let { "${it.source.name}|${it.id}" }
-        val lyric = lyricStore.snapshot.value
-        val line = if (song != null && lyric.songKey == songKey) {
-            lyric.lyric.lineAt(player.positionMs.value)?.text
-                ?: lyric.lyric.lines.firstOrNull()?.text
-                ?: ""
-        } else {
-            ""
-        }
-        push(
-            Render(
-                songKey = songKey,
-                title = song?.title?.takeIf { it.isNotBlank() } ?: "YieYu Music",
-                artist = song?.artist?.takeIf { it.isNotBlank() }
-                    ?: if (song == null) "尚未播放" else "",
-                lyricLine = line,
-                playing = state.playWhenReady,
-                hasPrevious = state.hasPrevious,
-                hasNext = state.hasNext,
-                coverUrl = song?.coverUrl,
-            ),
+        return Render(
+            songKey = songKey,
+            title = song?.title?.takeIf { it.isNotBlank() } ?: "YieYu Music",
+            artist = song?.artist?.takeIf { it.isNotBlank() }
+                ?: "尚未播放".takeIf { song == null }.orEmpty(),
+            // 歌词快照与当前曲对不上（切歌瞬间旧词还没清）时宁可空着，不串台
+            lyricLine = song?.takeIf { lyric.songKey == songKey }?.let {
+                lyric.lyric.lineAt(positionMs)?.text
+                    ?: lyric.lyric.lines.firstOrNull()?.text
+            }.orEmpty(),
+            // 图标按用户意图（playWhenReady），与通知栏一致：
+            // 缓冲中 isPlaying=false 但意图是播，图标该显示暂停
+            playing = state.playWhenReady,
+            hasPrevious = state.hasPrevious,
+            hasNext = state.hasNext,
+            coverUrl = song?.coverUrl,
         )
     }
 
@@ -173,9 +164,10 @@ class NowPlayingWidgetUpdater @Inject constructor(
 
     private fun push(render: Render) {
         val ids = widgetIds()
-        if (ids.isEmpty()) return
+        ids.isEmpty().takeIf { it }?.let { _ -> return }
         // 切歌后给失败过的封面一次重试机会（网络可能已经恢复）
-        if (lastRender?.songKey != render.songKey) failedCoverUrl = null
+        failedCoverUrl = failedCoverUrl
+            .takeIf { lastRender?.songKey == render.songKey }
         lastRender = render
         lastPushAtMs = System.currentTimeMillis()
         val views = RemoteViews(context.packageName, R.layout.widget_now_playing)
@@ -183,32 +175,30 @@ class NowPlayingWidgetUpdater @Inject constructor(
         views.setTextViewText(R.id.widget_artist, render.artist)
         views.setViewVisibility(
             R.id.widget_artist,
-            if (render.artist.isEmpty()) View.GONE else View.VISIBLE,
+            View.GONE.takeIf { render.artist.isEmpty() } ?: View.VISIBLE,
         )
         views.setTextViewText(R.id.widget_lyric, render.lyricLine)
         views.setViewVisibility(
             R.id.widget_lyric,
-            if (render.lyricLine.isEmpty()) View.GONE else View.VISIBLE,
+            View.GONE.takeIf { render.lyricLine.isEmpty() } ?: View.VISIBLE,
         )
         views.setImageViewBitmap(R.id.widget_cover, coverBitmap(render.coverUrl))
         views.setImageViewResource(
             R.id.widget_toggle,
-            if (render.playing) {
-                android.R.drawable.ic_media_pause
-            } else {
-                android.R.drawable.ic_media_play
-            },
+            android.R.drawable.ic_media_pause
+                .takeIf { render.playing }
+                ?: android.R.drawable.ic_media_play,
         )
         views.setImageViewResource(R.id.widget_prev, android.R.drawable.ic_media_previous)
         views.setImageViewResource(R.id.widget_next, android.R.drawable.ic_media_next)
         // 上下首不可用就隐藏（与通知栏同一取舍：不画点了没反应的按钮）
         views.setViewVisibility(
             R.id.widget_prev,
-            if (render.hasPrevious) View.VISIBLE else View.INVISIBLE,
+            View.VISIBLE.takeIf { render.hasPrevious } ?: View.INVISIBLE,
         )
         views.setViewVisibility(
             R.id.widget_next,
-            if (render.hasNext) View.VISIBLE else View.INVISIBLE,
+            View.VISIBLE.takeIf { render.hasNext } ?: View.INVISIBLE,
         )
         views.setOnClickPendingIntent(R.id.widget_root, openPlayerIntent())
         views.setOnClickPendingIntent(
@@ -231,13 +221,13 @@ class NowPlayingWidgetUpdater @Inject constructor(
     /** 封面：先查现有磁盘缓存（播放链路预取过的大概率命中），解码采样到小组件尺寸并缓存位图；没命中先给占位图，
      * 后台补下载（走 ArtworkCache.ensure 的 single-flight/负缓存）。 */
     private fun coverBitmap(url: String?): Bitmap {
-        if (url.isNullOrBlank()) return placeholder()
-        if (url == cachedCoverUrl) cachedCover?.let { return it }
-        if (url == failedCoverUrl) return placeholder()
+        url.isNullOrBlank().takeIf { it }?.let { _ -> return placeholder() }
+        (url == cachedCoverUrl).takeIf { it }?.let { _ -> cachedCover?.let { return it } }
+        (url == failedCoverUrl).takeIf { it }?.let { _ -> return placeholder() }
         val bytes = artworkCache.peek(url)
-        if (bytes != null) {
+        bytes?.let { bytes ->
             val bitmap = decodeSampled(bytes)
-            if (bitmap != null) {
+            bitmap?.let { bitmap ->
                 cachedCoverUrl = url
                 cachedCover = bitmap
                 return bitmap
@@ -245,7 +235,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
             failedCoverUrl = url
             return placeholder()
         }
-        if (ensuringCoverUrl != url) {
+        (ensuringCoverUrl != url).takeIf { it }?.let { _ ->
             ensuringCoverUrl = url
             artworkJob?.cancel()
             artworkJob = scope.launch {
@@ -254,10 +244,10 @@ class NowPlayingWidgetUpdater @Inject constructor(
                 val fetched = com.yieyu.music.catching {
                     artworkCache.ensure(url, artworkSourceProvider.get())
                 }.getOrNull()
-                if (ensuringCoverUrl == url) ensuringCoverUrl = null
-                if (fetched == null) failedCoverUrl = url
+                ensuringCoverUrl = ensuringCoverUrl.takeUnless { it == url }
+                failedCoverUrl = url.takeIf { fetched == null } ?: failedCoverUrl
                 val render = lastRender ?: return@launch
-                if (fetched != null && render.coverUrl == url) {
+                fetched?.takeIf { render.coverUrl == url }?.let {
                     // 让下一次 coverBitmap 重新解码（缓存里现在有了）
                     cachedCoverUrl = null
                     cachedCover = null
@@ -271,7 +261,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
     private fun decodeSampled(bytes: ByteArray): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        (bounds.outWidth <= 0 || bounds.outHeight <= 0).takeIf { it }?.let { _ -> return@runCatching null }
         // 最长边封顶 COVER_PX*2：RemoteViews 位图经 Binder 送小组件宿主，
         // 此前放行 768px 方图（2.3MB parcel）；显示位 192px，384 已是 2 倍锐度，足够且事务安全。
         val maxPx = COVER_PX * 2
@@ -286,17 +276,15 @@ class NowPlayingWidgetUpdater @Inject constructor(
             BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: return@runCatching null
         val longest = maxOf(decoded.width, decoded.height)
-        if (longest <= maxPx) {
-            decoded
-        } else {
+        longest.takeIf { it > maxPx }?.let {
             val scale = maxPx.toFloat() / longest
             Bitmap.createScaledBitmap(
                 decoded,
                 maxOf(1, (decoded.width * scale).toInt()),
                 maxOf(1, (decoded.height * scale).toInt()),
                 true,
-            ).also { if (it !== decoded) decoded.recycle() }
-        }
+            ).also { scaled -> decoded.takeUnless { it === scaled }?.recycle() }
+        } ?: decoded
     }.getOrNull()
 
     /** 占位封面：与通知栏同风格的深灰底 + 音符点，画一次缓存复用 */

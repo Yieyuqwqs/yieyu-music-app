@@ -148,7 +148,7 @@ class PlatformAccountsViewModel @Inject constructor(
     }
 
     fun completeWebLogin(platform: MusicPlatform, cookieHeader: String) {
-        if (_state.value.busyPlatform != null) return
+        _state.value.busyPlatform?.let { _ -> return }
         _state.update { it.copy(busyPlatform = platform) }
         viewModelScope.launch {
             try {
@@ -185,10 +185,10 @@ class PlatformAccountsViewModel @Inject constructor(
             val bitmap = session.qrPng?.let {
                 BitmapFactory.decodeByteArray(it, 0, it.size)
             } ?: session.qrContent?.let { encodeQr(it) }
-            if (bitmap == null) {
-                _state.update { it.copy(qrStatus = "二维码图片生成失败，请重试") }
-                return@launch
-            }
+                ?: run {
+                    _state.update { it.copy(qrStatus = "二维码图片生成失败，请重试") }
+                    return@launch
+                }
             _state.update {
                 it.copy(
                     qrBitmap = bitmap,
@@ -239,26 +239,20 @@ class PlatformAccountsViewModel @Inject constructor(
             // 下次跳转登录重新走官方页即可
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
-            _state.update {
-                it.copy(
+            _state.update { state ->
+                state.copy(
                     message = "已退出${platform.label}，本机登录状态已删除",
-                    myPlaylists = if (platform == it.myPlaylistsPlatform) {
-                        null
-                    } else {
-                        it.myPlaylists
-                    },
-                    myPlaylistsPlatform = if (platform == it.myPlaylistsPlatform) {
-                        null
-                    } else {
-                        it.myPlaylistsPlatform
-                    },
+                    myPlaylists = state.myPlaylists
+                        .takeUnless { platform == state.myPlaylistsPlatform },
+                    myPlaylistsPlatform = state.myPlaylistsPlatform
+                        .takeUnless { platform == it },
                 )
             }
         }
     }
 
     fun loadMyPlaylists(platform: MusicPlatform) {
-        if (_state.value.loadingPlaylists) return
+        _state.value.loadingPlaylists.takeIf { it }?.let { _ -> return }
         _state.update { it.copy(loadingPlaylists = true, message = null) }
         viewModelScope.launch {
             try {
@@ -268,11 +262,9 @@ class PlatformAccountsViewModel @Inject constructor(
                         loadingPlaylists = false,
                         myPlaylists = playlists,
                         myPlaylistsPlatform = platform,
-                        message = if (playlists.isEmpty()) {
-                            "${platform.label}账号下没有歌单"
-                        } else {
-                            "拉到 ${playlists.size} 个${platform.label}歌单，点一个导入到本机"
-                        },
+                        message = "${platform.label}账号下没有歌单"
+                            .takeIf { playlists.isEmpty() }
+                            ?: "拉到 ${playlists.size} 个${platform.label}歌单，点一个导入到本机",
                     )
                 }
             } catch (e: PlatformLoginException) {
@@ -287,7 +279,7 @@ class PlatformAccountsViewModel @Inject constructor(
 
     /** 点歌单 = 导入到本机资料库（走既有歌单导入链路拉曲目） */
     fun importMyPlaylist(platform: MusicPlatform, playlist: OnlinePlaylist) {
-        if (_state.value.importingPlaylistId != null) return
+        _state.value.importingPlaylistId?.let { _ -> return }
         _state.update { it.copy(importingPlaylistId = playlist.id) }
         viewModelScope.launch {
             try {
@@ -305,11 +297,8 @@ class PlatformAccountsViewModel @Inject constructor(
                     it.copy(
                         importingPlaylistId = null,
                         message = "已导入「$name」$added 首" +
-                            if (imported.missingCount > 0) {
-                                "（${imported.missingCount} 首下架/超上限没拿到）"
-                            } else {
-                                ""
-                            },
+                            ("（${imported.missingCount} 首下架/超上限没拿到）"
+                                .takeIf { imported.missingCount > 0 } ?: ""),
                     )
                 }
             } catch (e: Exception) {
@@ -333,7 +322,7 @@ class PlatformAccountsViewModel @Inject constructor(
         Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565).apply {
             for (x in 0 until size) {
                 for (y in 0 until size) {
-                    setPixel(x, y, if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+                    setPixel(x, y, 0xFF000000.toInt().takeIf { matrix[x, y] } ?: 0xFFFFFFFF.toInt())
                 }
             }
         }
@@ -383,11 +372,9 @@ fun PlatformAccountsSection(
                     onWebLogin = { viewModel.startWebLogin(platform) },
                     onQrLogin = { viewModel.startQrLogin(platform) },
                     onLogout = { viewModel.logout(platform) },
-                    onMyPlaylists = if (platform in MY_PLAYLIST_PLATFORMS) {
-                        { viewModel.loadMyPlaylists(platform) }
-                    } else {
-                        null
-                    },
+                    onMyPlaylists = platform
+                        .takeIf { it in MY_PLAYLIST_PLATFORMS }
+                        ?.let { { viewModel.loadMyPlaylists(platform) } },
                     loadingPlaylists = state.loadingPlaylists,
                     credentialUse = credentialUses[platform] ?: CredentialUse(),
                     onCredentialUse = { use ->
@@ -396,7 +383,7 @@ fun PlatformAccountsSection(
                 )
             }
             state.myPlaylists?.let { playlists ->
-                if (playlists.isNotEmpty()) {
+                playlists.isNotEmpty().takeIf { it }?.let { _ ->
                     Text(
                         text = "${state.myPlaylistsPlatform?.label.orEmpty()}我的歌单（点按导入到本机）",
                         style = MaterialTheme.typography.bodyMedium,
@@ -416,20 +403,19 @@ fun PlatformAccountsSection(
                                     color = tokens.onBackgroundVariant,
                                 )
                             }
-                            if (state.importingPlaylistId == playlist.id) {
+                            (state.importingPlaylistId == playlist.id)
+                                .takeIf { it }?.let { _ ->
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                 )
-                            } else {
-                                TextButton(
+                            } ?: TextButton(
                                     onClick = {
                                         state.myPlaylistsPlatform?.let { platform ->
                                             viewModel.importMyPlaylist(platform, playlist)
                                         }
                                     },
                                 ) { Text("导入") }
-                            }
                         }
                     }
                 }
@@ -466,16 +452,15 @@ fun PlatformAccountsSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val bitmap = state.qrBitmap
-                    if (bitmap != null) {
+                    state.qrBitmap?.let { bitmap ->
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "登录二维码",
                             modifier = Modifier.size(220.dp),
                         )
-                    } else {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                    }
+                    } ?: CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                    )
                     Text(
                         text = state.qrStatus,
                         style = MaterialTheme.typography.bodySmall,
@@ -487,7 +472,7 @@ fun PlatformAccountsSection(
                     TextButton(
                         onClick = {
                             val bitmap = state.qrBitmap
-                            if (bitmap != null) {
+                            bitmap?.let { bitmap ->
                                 viewModel.setMessage(saveQrImage(context, bitmap, platform))
                             }
                         },
@@ -540,29 +525,29 @@ private fun PlatformAccountRow(
                     },
                 )
             }
-            if (busy) {
+            busy.takeIf { it }?.let { _ ->
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (account.isLoggedIn) {
-                if (onMyPlaylists != null) {
+            account.isLoggedIn.takeIf { it }?.let { _ ->
+                onMyPlaylists?.let { onMyPlaylists ->
                     TextButton(onClick = onMyPlaylists, enabled = !loadingPlaylists) {
-                        Text(if (loadingPlaylists) "拉取中…" else "我的歌单")
+                        Text("拉取中…".takeIf { loadingPlaylists } ?: "我的歌单")
                     }
                 }
                 TextButton(onClick = onLogout) { Text("退出") }
-            } else {
-                if (PlatformLoginMethod.WEB in capability.methods) {
+            } ?: run {
+                (PlatformLoginMethod.WEB in capability.methods).takeIf { it }?.let { _ ->
                     TextButton(onClick = onWebLogin, enabled = !busy) { Text("跳转登录") }
                 }
-                if (PlatformLoginMethod.QR in capability.methods) {
+                (PlatformLoginMethod.QR in capability.methods).takeIf { it }?.let { _ ->
                     TextButton(onClick = onQrLogin, enabled = !busy) { Text("扫码登录") }
                 }
             }
         }
         // 凭据用途分离（骨架，视觉待预览）：登录后才有意义，未登录不展示假开关
-        if (account.isLoggedIn) {
+        account.isLoggedIn.takeIf { it }?.let { _ ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
                     onClick = {
@@ -575,12 +560,13 @@ private fun PlatformAccountRow(
                 ) {
                     Text(
                         "仅同步歌单：" +
-                            if (credentialUse.allowSyncPlaylists) "开" else "关",
+                            ("开".takeIf { credentialUse.allowSyncPlaylists } ?: "关"),
                     )
                 }
                 // 无直连解析的平台（网易云/酷我）「用于解析」没有
                 // 消费方：不给可拨的假开关，明确标注不适用
-                if (platform.resolveCredentialApplicable) {
+                platform.resolveCredentialApplicable
+                    .takeIf { it }?.let { _ ->
                     TextButton(
                         onClick = {
                             onCredentialUse(
@@ -592,16 +578,14 @@ private fun PlatformAccountRow(
                     ) {
                         Text(
                             "用于解析：" +
-                                if (credentialUse.allowResolve) "开" else "关",
+                                ("开".takeIf { credentialUse.allowResolve } ?: "关"),
                         )
                     }
-                } else {
-                    Text(
-                        text = "用于解析：不适用（无直连解析）",
+                } ?: Text(
+                    text = "用于解析：不适用（无直连解析）",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Text(
                 text = "关掉「用于解析」后直连按匿名取链（无直连的平台不适用）；" +
@@ -638,7 +622,7 @@ private fun WebLoginDialog(
         for (host in hosts) {
             manager.getCookie("https://$host")?.split(';')?.forEach { part ->
                 val eq = part.indexOf('=')
-                if (eq > 0) {
+                (eq > 0).takeIf { it }?.let { _ ->
                     merged[part.substring(0, eq).trim()] =
                         part.substring(eq + 1).trim()
                 }
@@ -664,9 +648,14 @@ private fun WebLoginDialog(
                     )
                     TextButton(onClick = onDismiss) { Text("取消") }
                     Button(
-                        onClick = { if (!completed) { completed = true; onComplete(extractCookie()) } },
+                        onClick = {
+                            completed.takeUnless { it }?.let { _ ->
+                                completed = true
+                                onComplete(extractCookie())
+                            }
+                        },
                         enabled = !busy,
-                    ) { Text(if (busy) "确认中…" else "我已登录完成") }
+                    ) { Text("确认中…".takeIf { busy } ?: "我已登录完成")}
                 }
                 Text(
                     text = "在官方页面完成登录后会自动返回；没自动返回就点「我已登录完成」",
@@ -698,11 +687,10 @@ private fun WebLoginDialog(
                                 }
 
                                 override fun onPageFinished(view: WebView, url: String) {
-                                    if (completed) return
+                                    completed.takeIf { it }?.let { _ -> return }
                                     val cookie = extractCookie()
-                                    if (cookie.isNotBlank() &&
-                                        hasLoginCookie(cookie)
-                                    ) {
+                                    (cookie.isNotBlank() &&
+                                        hasLoginCookie(cookie)).takeIf { it }?.let { _ ->
                                         completed = true
                                         onComplete(cookie)
                                     }

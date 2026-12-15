@@ -52,13 +52,10 @@ object AnnualReportLogic {
             .filter { it.listenedMs > 0L || it.playCount > 0 }
             .sortedBy { it.dayStartMs }
 
-        val monthly = MutableList(12) { 0L }
-        if (monthStartsMs.size == 12) {
-            for (day in daysInYear) {
-                val month = monthIndexOf(day.dayStartMs, monthStartsMs, yearEndMs)
-                if (month in monthly.indices) monthly[month] += day.listenedMs
-            }
-        }
+        val byMonth = monthStartsMs.takeIf { it.size == 12 }
+            ?.let { starts -> daysInYear.groupBy { monthIndexOf(it.dayStartMs, starts, yearEndMs) } }
+            .orEmpty()
+        val monthly = List(12) { month -> byMonth[month]?.sumOf { it.listenedMs } ?: 0L }
         val busiestMonth = monthly.indices
             .maxByOrNull { monthly[it] }
             ?.takeIf { monthly[it] > 0L } ?: -1
@@ -100,12 +97,10 @@ object AnnualReportLogic {
         monthStartsMs: List<Long>,
         yearEndMs: Long,
     ): Int {
-        for (index in monthStartsMs.indices) {
-            val start = monthStartsMs[index]
-            val end = monthStartsMs.getOrNull(index + 1) ?: yearEndMs
-            if (dayStartMs in start until end) return index
-        }
-        return -1
+        return monthStartsMs.indices.firstOrNull { index ->
+            dayStartMs in monthStartsMs[index] until
+                (monthStartsMs.getOrNull(index + 1) ?: yearEndMs)
+        } ?: -1
     }
 
     /** 最长连续收听天数。连续的判定走调用方给的日界序列下标相邻，不用固定 86400000ms 推算（夏令时日长不
@@ -121,17 +116,10 @@ object AnnualReportLogic {
         val activeIndices = daysInYear
             .mapNotNull { indexByDayStart[it.dayStartMs] }
             .sorted()
-        if (activeIndices.isEmpty()) return 1
-        var longest = 1
-        var current = 1
-        for (i in 1 until activeIndices.size) {
-            current = if (activeIndices[i] == activeIndices[i - 1] + 1) {
-                current + 1
-            } else {
-                1
-            }
-            if (current > longest) longest = current
-        }
-        return longest
+        // 状态折叠：(上一活跃下标, 当前连续, 历史最长)；无活跃下标落 0 再抬到 1
+        return activeIndices.fold(Triple(Int.MIN_VALUE, 0, 0)) { (prev, current, longest), index ->
+            val run = (current + 1).takeIf { index == prev + 1 } ?: 1
+            Triple(index, run, maxOf(longest, run))
+        }.third.coerceAtLeast(1)
     }
 }

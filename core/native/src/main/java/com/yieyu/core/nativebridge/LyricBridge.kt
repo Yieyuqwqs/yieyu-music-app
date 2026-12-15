@@ -118,22 +118,16 @@ object LyricBridge {
     internal fun decodeLrcEntries(
         entries: Array<String>,
     ): LyricParseResult<List<Pair<Long, String>>> {
-        var truncated = entries.size >= MAX_LRC_LINES
-        val lines = ArrayList<Pair<Long, String>>(entries.size)
-        var malformed = 0
-        for (entry in entries) {
-            if (entry == TRUNCATED_SENTINEL) {
-                truncated = true
-                continue
-            }
+        val truncated = entries.size >= MAX_LRC_LINES ||
+            entries.any { it == TRUNCATED_SENTINEL }
+        val parsed = entries.filterNot { it == TRUNCATED_SENTINEL }.map { entry ->
             val index = entry.indexOf(SEPARATOR)
-            val timeMs = if (index > 0) entry.substring(0, index).toLongOrNull() else null
-            if (timeMs == null) {
-                malformed++
-                continue
-            }
-            lines += timeMs.coerceAtLeast(0L) to entry.substring(index + 1)
+            entry.takeIf { index > 0 }
+                ?.substring(0, index)?.toLongOrNull()
+                ?.let { it.coerceAtLeast(0L) to entry.substring(index + 1) }
         }
+        val lines = parsed.filterNotNull()
+        val malformed = parsed.count { it == null }
         return when {
             lines.isNotEmpty() -> LyricParseResult.Success(lines, truncated)
             entries.isEmpty() -> LyricParseResult.Empty
@@ -146,17 +140,12 @@ object LyricBridge {
     internal fun decodeYrcEntries(
         entries: Array<String>,
     ): LyricParseResult<List<RawYrcWord>> {
-        var truncated = entries.size >= MAX_YRC_ENTRIES
-        val words = ArrayList<RawYrcWord>(entries.size)
-        var malformed = 0
-        for (entry in entries) {
-            if (entry == TRUNCATED_SENTINEL) {
-                truncated = true
-                continue
-            }
-            val word = decodeYrcEntry(entry)
-            if (word == null) malformed++ else words += word
-        }
+        val truncated = entries.size >= MAX_YRC_ENTRIES ||
+            entries.any { it == TRUNCATED_SENTINEL }
+        val parsed = entries.filterNot { it == TRUNCATED_SENTINEL }
+            .map { decodeYrcEntry(it) }
+        val words = parsed.filterNotNull()
+        val malformed = parsed.count { it == null }
         return when {
             words.isNotEmpty() -> LyricParseResult.Success(words, truncated)
             entries.isEmpty() -> LyricParseResult.Empty
@@ -165,24 +154,26 @@ object LyricBridge {
     }
 
     private fun decodeYrcEntry(entry: String): RawYrcWord? {
-        val parts = entry.split(SEPARATOR)
-        if (parts.size < 5) return null
+        val parts = entry.split(SEPARATOR).takeIf { it.size >= 5 } ?: return null
         val lineStart = parts[0].toLongOrNull() ?: return null
         // i = 字开始段下标；i>=2 且 parts[i]/parts[i+1] 都是数字、其后至少还有字文本段
-        for (i in 2..parts.size - 3) {
-            val wordStart = parts[i].toLongOrNull() ?: continue
-            val wordDuration = parts[i + 1].toLongOrNull() ?: continue
-            if (wordStart < 0L || wordDuration < 0L) continue
-            return RawYrcWord(
-                lineStartMs = lineStart.coerceAtLeast(0L),
-                lineText = parts.subList(1, i).joinToString(SEPARATOR.toString()),
-                wordStartMs = wordStart,
-                wordDurationMs = wordDuration,
-                wordText = parts.subList(i + 2, parts.size)
-                    .joinToString(SEPARATOR.toString()),
-            )
+        return (2..parts.size - 3).firstNotNullOfOrNull { i ->
+            val wordStart = parts[i].toLongOrNull()
+            val wordDuration = parts[i + 1].toLongOrNull()
+            listOfNotNull(wordStart, wordDuration)
+                .takeIf { it.size == 2 && it.all { value -> value >= 0L } }
+                ?.let { (start, duration) ->
+                    RawYrcWord(
+                        lineStartMs = lineStart.coerceAtLeast(0L),
+                        lineText = parts.subList(1, i)
+                            .joinToString(SEPARATOR.toString()),
+                        wordStartMs = start,
+                        wordDurationMs = duration,
+                        wordText = parts.subList(i + 2, parts.size)
+                            .joinToString(SEPARATOR.toString()),
+                    )
+                }
         }
-        return null
     }
 
     private external fun nativeParseLrc(raw: String): Array<String>

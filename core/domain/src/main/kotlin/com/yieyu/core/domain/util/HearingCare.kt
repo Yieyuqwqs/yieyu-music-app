@@ -94,15 +94,25 @@ object HearingCare {
         /** 回答当前纯音。返回 true = 状态已推进（换电平/换频率/结束），测试已结束时返回 false。 */
         fun answer(heard: Boolean): Boolean {
             val freq = currentFrequencyHz ?: return false
-            if (heard) {
-                results += Threshold(freq, currentLevelDb, atLimit = false)
-                advance()
-            } else if (currentLevelDb >= TONE_MAX_DB) {
-                results += Threshold(freq, TONE_MAX_DB, atLimit = true)
-                advance()
-            } else {
-                currentLevelDb = minOf(currentLevelDb + TONE_STEP_DB, TONE_MAX_DB)
-            }
+            // 听力状态机：听见记阈值 / 到上限记极限 / 否则升电平
+            listOf<() -> Unit?>(
+                {
+                    Unit.takeIf { heard }?.also {
+                        results += Threshold(freq, currentLevelDb, false)
+                        advance()
+                    }
+                },
+                {
+                    Unit.takeIf { currentLevelDb >= TONE_MAX_DB }?.also {
+                        results += Threshold(freq, TONE_MAX_DB, true)
+                        advance()
+                    }
+                },
+                {
+                    currentLevelDb =
+                        minOf(currentLevelDb + TONE_STEP_DB, TONE_MAX_DB)
+                },
+            ).firstNotNullOf { it() }
             return true
         }
 
@@ -129,7 +139,7 @@ object HearingCare {
         thresholds: List<HearingTestSession.Threshold>,
     ): FloatArray {
         val gains = FloatArray(EQ_BAND_HZ.size)
-        if (thresholds.size < 2) return gains
+        thresholds.takeIf { it.size >= 2 } ?: return gains
         val sorted = thresholds.sortedBy { it.frequencyHz }
         val best = sorted.minOf { it.levelDb }
         // 每个测试频点的补偿量
@@ -138,7 +148,8 @@ object HearingCare {
                 .coerceIn(0f, PERSONAL_EQ_MAX_BOOST_DB)
             t.frequencyHz.toFloat() to boost
         }
-        if (points.all { it.second <= 0f }) return gains
+        points.takeIf { pts -> pts.any { it.second > 0f } }
+            ?: return gains
         for (band in EQ_BAND_HZ.indices) {
             val hz = EQ_BAND_HZ[band].toFloat()
             gains[band] = when {
@@ -155,14 +166,13 @@ object HearingCare {
                 }
                 else -> {
                     var value = 0f
-                    for (i in 0 until points.lastIndex) {
+                    (0 until points.lastIndex).firstOrNull { i ->
+                        hz in points[i].first..points[i + 1].first
+                    }?.let { i ->
                         val (f1, g1) = points[i]
                         val (f2, g2) = points[i + 1]
-                        if (hz in f1..f2) {
-                            val t = log2(hz / f1) / log2(f2 / f1)
-                            value = g1 + (g2 - g1) * t
-                            break
-                        }
+                        val t = log2(hz / f1) / log2(f2 / f1)
+                        value = g1 + (g2 - g1) * t
                     }
                     value
                 }

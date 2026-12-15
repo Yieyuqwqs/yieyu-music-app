@@ -77,7 +77,7 @@ class SmartCacheManager @Inject constructor(
     /** 启动观察（MusicApp 调一次）：开关关时只挂观察不下载 */
     @Synchronized
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -110,8 +110,7 @@ class SmartCacheManager @Inject constructor(
             .apply()
         // 上限调小立刻淘汰到新上限（不等下一轮）
         scope.launch {
-            val evicted = evictOverLimit(next)
-            if (evicted > 0) {
+            evictOverLimit(next).takeIf { it > 0 }?.let { evicted ->
                 _status.value = _status.value.copy(
                     message = "已按新上限淘汰 $evicted 首最久没听的缓存",
                 )
@@ -137,7 +136,7 @@ class SmartCacheManager @Inject constructor(
     }
 
     private fun scheduleRound() {
-        if (!_settings.value.enabled) {
+        _settings.value.enabled.takeUnless { it }?.let { _ ->
             refreshNetworkBlockReason()
             return
         }
@@ -149,16 +148,16 @@ class SmartCacheManager @Inject constructor(
     }
 
     private suspend fun runRound(manual: Boolean) {
-        if (!roundMutex.tryLock()) return
+        roundMutex.tryLock().takeUnless { it }?.let { _ -> return }
         try {
             val settings = _settings.value
-            if (!manual && !settings.enabled) return
+            (!manual && !settings.enabled).takeIf { it }?.let { _ -> return }
             refreshNetworkBlockReason()
             val blockReason = _status.value.networkBlockReason
-            if (blockReason != null) {
-                if (manual) {
-                    _status.value = _status.value.copy(message = blockReason)
-                }
+            blockReason?.let { reason ->
+                _status.value = _status.value.copy(
+                    message = reason.takeIf { manual } ?: _status.value.message,
+                )
                 return
             }
             _status.value = _status.value.copy(running = true)
@@ -190,14 +189,11 @@ class SmartCacheManager @Inject constructor(
                         manual || (failedAt["${song.source.name}|${song.id}"]
                             ?.let { now - it >= FAILURE_BACKOFF_MS } ?: true)
                     }
-                if (candidates.isEmpty()) {
+                candidates.isEmpty().takeIf { it }?.let { _ ->
                     _status.value = _status.value.copy(
-                        message = if (manual) {
-                            "没有待缓存的常听歌（有效播放满 " +
-                                "${SmartCachePolicy.MIN_PLAY_COUNT} 次才会自动缓存）"
-                        } else {
-                            _status.value.message
-                        },
+                        message = ("没有待缓存的常听歌（有效播放满 " +
+                            "${SmartCachePolicy.MIN_PLAY_COUNT} 次才会自动缓存）")
+                            .takeIf { manual } ?: _status.value.message,
                     )
                     return
                 }
@@ -209,38 +205,30 @@ class SmartCacheManager @Inject constructor(
                     refreshNetworkBlockReason()
                     if (_status.value.networkBlockReason != null) break
                     _status.value = _status.value.copy(currentTitle = song.title)
-                    val error = cacheOne(song, settings)
-                    if (error == null) {
+                    val key = "${song.source.name}|${song.id}"
+                    cacheOne(song, settings)?.let { error ->
+                        lastError = error
+                        failedAt[key] = System.currentTimeMillis()
+                    } ?: run {
                         done++
                         evictOverLimit(settings)
                         // 平台只给低档时登记音质仍低于所选档：进 6 小时退避，自动轮次不反复重下同一首；
                         // 手动「立即缓存」清退避后可再试升级
-                        val committed =
-                            store.entryForKey(song.source.name, song.id)
-                        if (committed == null ||
-                            !SmartCachePolicy.preferCached(
-                                committed.quality,
-                                settings.quality,
-                            )
-                        ) {
-                            failedAt["${song.source.name}|${song.id}"] =
-                                System.currentTimeMillis()
-                        }
-                    } else {
-                        lastError = error
-                        failedAt["${song.source.name}|${song.id}"] =
-                            System.currentTimeMillis()
+                        store.entryForKey(song.source.name, song.id)
+                            ?.takeIf {
+                                SmartCachePolicy.preferCached(
+                                    it.quality,
+                                    settings.quality,
+                                )
+                            }
+                            ?: run { failedAt[key] = System.currentTimeMillis() }
                     }
                 }
                 _status.value = _status.value.copy(
-                    message = buildString {
-                        if (done > 0) append("已缓存 $done 首常听歌")
-                        if (lastError != null) {
-                            if (isNotEmpty()) append("；")
-                            append(lastError)
-                        }
-                        if (isEmpty()) append("本轮没有新缓存")
-                    },
+                    message = listOfNotNull(
+                        done.takeIf { it > 0 }?.let { "已缓存 $it 首常听歌" },
+                        lastError,
+                    ).ifEmpty { listOf("本轮没有新缓存") }.joinToString("；"),
                 )
             } finally {
                 _status.value = _status.value.copy(running = false, currentTitle = null)
@@ -259,10 +247,10 @@ class SmartCacheManager @Inject constructor(
         } catch (e: Exception) {
             return "「${song.title}」取链失败：${e.message ?: "未知错误"}"
         }
-        if (resolved.encrypted) {
+        resolved.encrypted.takeIf { it }?.let { _ ->
             return "「${song.title}」是加密/试听链，未缓存"
         }
-        if (!resolved.url.startsWith("http")) {
+        resolved.url.startsWith("http").takeUnless { it }?.let { _ ->
             return "「${song.title}」没有可下载的直链，未缓存"
         }
         val part = store.partFileFor(song)
@@ -281,13 +269,10 @@ class SmartCacheManager @Inject constructor(
                     quality = resolved.actualQuality ?: settings.quality,
                     nowMs = System.currentTimeMillis(),
                 )
-                if (entry == null) {
-                    // 登记失败也保留 .part：下轮 416 确认完整后重试登记
-                    "「${song.title}」下载不完整，未缓存"
-                } else {
-                    SmartCacheDownloader.clearMeta(part)
-                    null
-                }
+                // 登记失败也保留 .part：下轮 416 确认完整后重试登记
+                "「${song.title}」下载不完整，未缓存"
+                    .takeIf { entry == null }
+                    .also { entry?.let { SmartCacheDownloader.clearMeta(part) } }
             } catch (e: CancellationException) {
                 // 取消/失败都不删 .part：进度保留，下轮带 Range 续下
                 throw e
@@ -299,8 +284,8 @@ class SmartCacheManager @Inject constructor(
 
     private fun evictOverLimit(settings: SmartCacheSettings): Int {
         val plan = SmartCachePolicy.evictionPlan(store.entries.value, settings.limitBytes)
-        if (plan.isEmpty()) return 0
-        return store.remove(plan.map { it.identityKey })
+        return plan.takeIf { it.isNotEmpty() }
+            ?.let { store.remove(it.map { entry -> entry.identityKey }) } ?: 0
     }
 
     private fun refreshNetworkBlockReason() {

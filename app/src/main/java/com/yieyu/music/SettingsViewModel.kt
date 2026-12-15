@@ -22,6 +22,7 @@ import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.source.NeteaseApi
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.network.source.ResolveClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -186,23 +187,26 @@ class SettingsViewModel @Inject constructor(
     /** 音效摘要一行话：只报开着的，没开的明说全关，不让用户猜恢复了什么 */
     private fun effectSummary(): String {
         val options = audioEffectSettings.options()
-        val parts = mutableListOf<String>()
-        if (options.eqEnabled) {
-            parts += "EQ " + (options.eqCustomName ?: options.eqPresetName ?: "自定义曲线")
-        }
-        if (options.reverbPreset != 0) {
-            val room = com.yieyu.core.player.ReverbIr.room(options.reverbPreset)?.label
-                ?: "房间 ${options.reverbPreset}"
-            parts += "混响·$room"
-        }
-        if (options.surroundMode != 0) {
-            parts += "环绕·" + listOf("关", "声场", "沉浸", "旋转")
-                .getOrElse(options.surroundMode) { "模式 ${options.surroundMode}" }
-        }
-        if (options.vinylEnabled) parts += "Vinyl ${(options.vinylAmount * 100).toInt()}%"
-        if (options.hiresTarget != 0) parts += "Hi-Res ${options.hiresTarget / 1000}k"
-        if (player.state.value.hrtfEnabled) parts += "HRTF"
-        return if (parts.isEmpty()) "全部关闭" else parts.joinToString(" · ")
+        val parts = listOfNotNull(
+            options.eqEnabled.takeIf { it }?.let {
+                "EQ " + (options.eqCustomName ?: options.eqPresetName ?: "自定义曲线")
+            },
+            options.reverbPreset.takeIf { it != 0 }?.let { preset ->
+                val room = com.yieyu.core.player.ReverbIr.room(preset)?.label
+                    ?: "房间 $preset"
+                "混响·$room"
+            },
+            options.surroundMode.takeIf { it != 0 }?.let { mode ->
+                "环绕·" + listOf("关", "声场", "沉浸", "旋转")
+                    .getOrElse(mode) { "模式 $mode" }
+            },
+            options.vinylEnabled.takeIf { it }
+                ?.let { "Vinyl ${(options.vinylAmount * 100).toInt()}%" },
+            options.hiresTarget.takeIf { it != 0 }
+                ?.let { "Hi-Res ${it / 1000}k" },
+            player.state.value.hrtfEnabled.takeIf { it }?.let { "HRTF" },
+        )
+        return parts.ifEmpty { listOf("全部关闭") }.joinToString(" · ")
     }
 
     /** 只刷新只读字段，保留用户正在编辑、还没保存的输入。以前任何操作都整表 load()，
@@ -228,9 +232,13 @@ class SettingsViewModel @Inject constructor(
                 // 缓存占用是异步统计的，load() 里没有，别被只读刷新抹回 null
                 cacheUsage = current.cacheUsage,
                 message = message ?: current.message,
-                messageAnchor = if (message != null) anchor else current.messageAnchor,
-                messageSeq = if (message != null) current.messageSeq + 1 else current.messageSeq,
-                messageAutoDismiss = if (message != null) autoDismiss else current.messageAutoDismiss,
+                // 表驱动：有新消息用新锚点（可为 null），无消息保留旧锚点
+                messageAnchor = listOf(current.messageAnchor, anchor)[
+                    (message != null).asBit()
+                ],
+                messageSeq = current.messageSeq + (message?.let { 1 } ?: 0),
+                messageAutoDismiss = message?.let { autoDismiss }
+                    ?: current.messageAutoDismiss,
             )
         }
     }
@@ -262,7 +270,7 @@ class SettingsViewModel @Inject constructor(
             val usage = withContext(Dispatchers.IO) {
                 catching { cacheManager.usage() }.getOrNull()
             }
-            if (usage != null) {
+            usage?.let { usage ->
                 _state.update { it.copy(cacheUsage = usage, cachedUrls = usage.cachedUrlCount) }
             }
         }
@@ -327,11 +335,8 @@ class SettingsViewModel @Inject constructor(
             options.audioFocus, value, options.duckVolumePercent,
         )
         refreshReadOnly(
-            message = if (value) {
-                "耳机拔出 / 蓝牙断开时自动暂停，重新插上不自动出声"
-            } else {
-                "耳机拔出不暂停，声音会切到外放继续播"
-            },
+            message = "耳机拔出 / 蓝牙断开时自动暂停，重新插上不自动出声"
+                .takeIf { value } ?: "耳机拔出不暂停，声音会切到外放继续播",
             anchor = SettingsMessageAnchor.PLAYBACK,
         )
     }
@@ -374,11 +379,9 @@ class SettingsViewModel @Inject constructor(
     fun onDataSaverEnabled(value: Boolean) {
         player.setDataSaver(value, playbackSettings.options().dataSaverQuality)
         refreshReadOnly(
-            message = if (value) {
-                "省流量已开：计费网络上音质封顶，当前这首不打断、下一首生效"
-            } else {
-                "省流量已关：恢复用户音质档位（下一首生效）"
-            },
+            message = "省流量已开：计费网络上音质封顶，当前这首不打断、下一首生效"
+                .takeIf { value }
+                ?: "省流量已关：恢复用户音质档位（下一首生效）",
             anchor = SettingsMessageAnchor.PLAYBACK,
         )
     }
@@ -404,7 +407,7 @@ class SettingsViewModel @Inject constructor(
     fun onSilenceTrimEnabled(value: Boolean) {
         player.setSilenceTrim(value)
         refreshReadOnly(
-            message = if (value) "首尾静音裁剪已开" else "首尾静音裁剪已关",
+            message = "首尾静音裁剪已开".takeIf { value } ?: "首尾静音裁剪已关",
             anchor = SettingsMessageAnchor.PLAYBACK,
         )
     }
@@ -503,7 +506,7 @@ class SettingsViewModel @Inject constructor(
     /** 三层连接测试，逐层定位「放不了歌」断在哪：搜索：客户端直接打网易云公开接口（跟解析服务无关）取链：
      * 解析服务按 id 给直链直链可播：真去拉 1KB，确认那台 CDN 对本机可达且没防盗链。 */
     fun testConnection() {
-        if (_state.value.testingConnection) return
+        _state.value.testingConnection.takeIf { it }?.let { _ -> return }
         // 先把输入框里的值落盘，这样「测试」测的就是屏幕上看到的东西
         val snapshot = _state.value
         catching {
@@ -523,24 +526,21 @@ class SettingsViewModel @Inject constructor(
                 // 1) 搜索
                 val searched = catching { netease.search("夜航星", 1, 1).songs.firstOrNull() }
                 val sample = searched.getOrNull()
-                val searchText = if (sample != null) {
-                    "✓ 搜索（拿到样本 id=${sample.id}）"
-                } else {
-                    "✗ 搜索：${searched.exceptionOrNull()?.message ?: "无结果"}"
-                }
+                val searchError = searched.exceptionOrNull()?.message ?: "无结果"
+                val searchText = sample?.let { "✓ 搜索（拿到样本 id=${it.id}）" }
+                    ?: "✗ 搜索：$searchError"
 
                 // 2) 取链 + 3) 直链可播
-                val chainText = if (sample == null) {
-                    "— 取链/直链：缺样本，跳过"
-                } else {
+                val chainText = sample?.let { found ->
                     catching {
-                        val resolved = resolver.resolve(MusicPlatform.NETEASE, sample.id, AudioQuality.HIGH)
-                        val head = "✓ 取链（${resolved.quality.apiValue}${if (resolved.encrypted) "·加密" else ""}）"
+                        val resolved = resolver.resolve(MusicPlatform.NETEASE, found.id, AudioQuality.HIGH)
+                        val head = "✓ 取链（${resolved.quality.apiValue}" +
+                            "·加密".takeIf { resolved.encrypted }.orEmpty() + "）"
                         "$head · ${resolver.probeStream(resolved.url)}"
                     }.getOrElse { error ->
                         "✗ 取链：${error.message ?: "未知错误"}"
                     }
-                }
+                } ?: "— 取链/直链：缺样本，跳过"
 
                 showMessage("$searchText · $chainText", anchor = SettingsMessageAnchor.API)
             } finally {
@@ -551,7 +551,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 手动拉一次远程配置（热更新） */
     fun refreshRemoteConfig() {
-        if (_state.value.refreshingRemote) return
+        _state.value.refreshingRemote.takeIf { it }?.let { _ -> return }
         _state.update { it.copy(refreshingRemote = true) }
         viewModelScope.launch {
             try {
@@ -582,7 +582,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun formatCheckedAt(at: Long): String {
-        if (at <= 0L) return "从未"
+        (at <= 0L).takeIf { it }?.let { _ -> return "从未" }
         val minutes = ((System.currentTimeMillis() - at) / 60_000L).coerceAtLeast(0L)
         return when {
             minutes < 1 -> "刚刚"
@@ -593,7 +593,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 统一清缓存：播放链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史。 */
     fun clearCache() {
-        if (_state.value.clearingCache) return
+        _state.value.clearingCache.takeIf { it }?.let { _ -> return }
         _state.update { it.copy(clearingCache = true) }
         viewModelScope.launch {
             try {
@@ -623,10 +623,10 @@ class SettingsViewModel @Inject constructor(
                 catching { cacheManager.enforceLimit(limitMb) }.getOrNull()
             }
             refreshCacheUsage()
-            if (limitMb > 0 && after != null) {
+            after?.takeIf { limitMb > 0 }?.let { bytes ->
                 showMessage(
                     "缓存上限 ${limitMb}MB 已生效，当前可清理缓存 " +
-                        formatSettingsBytes(after),
+                        formatSettingsBytes(bytes),
                     anchor = SettingsMessageAnchor.CACHE,
                 )
             }
@@ -635,7 +635,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 删除已完成下载文件（界面已单独确认）；进行中/暂停的任务文件不动 */
     fun deleteFinishedDownloads() {
-        if (_state.value.deletingDownloads) return
+        _state.value.deletingDownloads.takeIf { it }?.let { _ -> return }
         _state.update { it.copy(deletingDownloads = true) }
         viewModelScope.launch {
             try {
@@ -645,7 +645,8 @@ class SettingsViewModel @Inject constructor(
                 showMessage(
                     result.fold(
                         onSuccess = { count ->
-                            if (count > 0) "已删除 $count 个已完成下载文件" else "没有已完成的下载可删"
+                            "已删除 $count 个已完成下载文件".takeIf { count > 0 }
+                                ?: "没有已完成的下载可删"
                         },
                         onFailure = { "删除失败：${it.message ?: "未知错误"}" },
                     ),
@@ -678,7 +679,7 @@ class SettingsViewModel @Inject constructor(
     fun onDownloadDir(treeUri: String?, label: String?) {
         downloads.setTargetDir(treeUri, label)
         refreshReadOnly(
-            message = if (label != null) "下载目录已设为「$label」" else "已清除下载目录",
+            message = label?.let { "下载目录已设为「$it」" } ?: "已清除下载目录",
             anchor = SettingsMessageAnchor.DOWNLOAD,
         )
     }
@@ -705,8 +706,9 @@ class SettingsViewModel @Inject constructor(
     fun discardBackup() = backup.discardImport()
 
     fun consumeMessage(seq: Long) {
-        _state.update {
-            if (it.messageSeq == seq) it.copy(message = null, messageAnchor = null) else it
+        _state.update { state ->
+            state.takeIf { it.messageSeq == seq }
+                ?.copy(message = null, messageAnchor = null) ?: state
         }
     }
 

@@ -180,7 +180,7 @@ internal class ProviderLink(
 
     /** 在主线程向所有监听器分发一次连接通知。@param notice 通知类型，null 表示无需分发。 */
     private fun dispatchNotice(notice: ConnectionEvent?) {
-        if (notice == null) return
+        notice ?: return
 
         callbackScope.launch {
             listeners.forEach { listener ->

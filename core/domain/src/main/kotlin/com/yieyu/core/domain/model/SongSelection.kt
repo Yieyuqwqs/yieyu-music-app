@@ -9,7 +9,8 @@ object SongSelection {
     /** 点选切换：已选取消、未选加入 */
     fun toggle(selected: Set<String>, song: Song): Set<String> {
         val key = keyOf(song)
-        return if (key in selected) selected - key else selected + key
+        // 对称差：已选的被减掉、未选的被补上
+        return (selected - key) + (setOf(key) - selected)
     }
 
     /** 全选当前列表（只选列表里真实存在的） */

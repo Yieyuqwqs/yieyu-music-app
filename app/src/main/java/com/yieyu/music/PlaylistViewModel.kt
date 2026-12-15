@@ -57,7 +57,9 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun consumeMessage(seq: Long) {
-        _message.update { if (it.seq == seq) it.copy(text = null) else it }
+        _message.update { state ->
+            state.takeIf { it.seq == seq }?.copy(text = null) ?: state
+        }
     }
 
     fun playlist(): UserPlaylist? = library.playlist(playlistId)
@@ -101,7 +103,7 @@ class PlaylistViewModel @Inject constructor(
 
     /** 整个歌单加入下载队列；added 数要报给用户，以前点了毫无反馈 */
     fun downloadAll(songs: List<Song>) {
-        if (songs.isEmpty()) return
+        songs.isEmpty().takeIf { it }?.let { _ -> return }
         val added = catching { downloads.enqueue(songs) }.getOrElse { error ->
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
@@ -148,14 +150,12 @@ class PlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             val path = coverStore.saveCropped(playlistId, bitmap, square)
             bitmap.recycle()
-            if (path == null) {
-                showMessage("封面保存失败，换一张图试试")
-            } else {
-                library.setPlaylistCover(playlistId, path)
+            path?.let { saved ->
+                library.setPlaylistCover(playlistId, saved)
                 // 新路径落盘后再清旧封面文件，顺序反了取消即断图
-                coverStore.deleteStaleCovers(playlistId, path)
+                coverStore.deleteStaleCovers(playlistId, saved)
                 showMessage("歌单封面已更新")
-            }
+            } ?: showMessage("封面保存失败，换一张图试试")
         }
     }
 

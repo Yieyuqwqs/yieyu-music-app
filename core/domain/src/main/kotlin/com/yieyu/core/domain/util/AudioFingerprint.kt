@@ -33,20 +33,13 @@ object AudioFingerprint {
     }
 
     /** 每个 FFT bin 所属频带，-1 = 带外不计 */
+    private val bandEdges = DoubleArray(BANDS + 1) { i ->
+        BAND_LOW_HZ * Math.pow(BAND_HIGH_HZ / BAND_LOW_HZ, i.toDouble() / BANDS)
+    }
+
     private val binBand = IntArray(FFT_SIZE / 2 + 1) { k ->
         val freq = k.toDouble() * SAMPLE_RATE / FFT_SIZE
-        var band = -1
-        for (i in 0 until BANDS) {
-            val lo = BAND_LOW_HZ * Math.pow(BAND_HIGH_HZ / BAND_LOW_HZ, i.toDouble() / BANDS)
-            val hi = BAND_LOW_HZ * Math.pow(
-                BAND_HIGH_HZ / BAND_LOW_HZ, (i + 1).toDouble() / BANDS,
-            )
-            if (freq >= lo && freq < hi) {
-                band = i
-                break
-            }
-        }
-        band
+        (0 until BANDS).firstOrNull { freq >= bandEdges[it] && freq < bandEdges[it + 1] } ?: -1
     }
 
     /** 计算指纹。输入任意采样率的单声道浮点 PCM（-1..1），内部重采样到 [SAMPLE_RATE]。样本太
@@ -77,13 +70,10 @@ object AudioFingerprint {
             }
             val bandLog = DoubleArray(BANDS) { ln(bandEnergy[it] + 1e-9) }
             val diff = DoubleArray(BANDS - 1) { bandLog[it + 1] - bandLog[it] }
-            val previous = prevDiff
-            if (previous != null) {
-                var hash = 0
-                for (i in 0 until BANDS - 1) {
-                    if (diff[i] - previous[i] > 0) hash = hash or (1 shl i)
+            prevDiff?.let { previous ->
+                hashes[frame - 1] = (0 until BANDS - 1).fold(0) { hash, i ->
+                    hash or ((1 shl i).takeIf { diff[i] - previous[i] > 0 } ?: 0)
                 }
-                hashes[frame - 1] = hash
             }
             prevDiff = diff
         }
@@ -93,22 +83,15 @@ object AudioFingerprint {
     /** 两份指纹的相似度 0..1（1 = 逐帧一致，异曲约 0.5）。在 ±[MAX_OFFSET_FRAMES]
      * 帧内搜索最佳对齐后算误码率；任一为空或重叠不足六成返回 0（判不了就不判重复）。 */
     fun similarity(a: IntArray, b: IntArray): Float {
-        if (a.isEmpty() || b.isEmpty()) return 0f
         val minOverlap = (min(a.size, b.size) * 0.6).toInt()
-        var best = 0f
-        for (offset in -MAX_OFFSET_FRAMES..MAX_OFFSET_FRAMES) {
+        return (-MAX_OFFSET_FRAMES..MAX_OFFSET_FRAMES).mapNotNull { offset ->
             val lo = max(0, offset)
             val hi = min(a.size, b.size + offset)
-            val n = hi - lo
-            if (n < minOverlap || n <= 0) continue
-            var bits = 0
-            for (i in lo until hi) {
-                bits += Integer.bitCount(a[i] xor b[i - offset])
+            (hi - lo).takeIf { it >= minOverlap && it > 0 }?.let { n ->
+                val bits = (lo until hi).sumOf { Integer.bitCount(a[it] xor b[it - offset]) }
+                1f - bits.toFloat() / (n * 32f)
             }
-            val sim = 1f - bits.toFloat() / (n * 32f)
-            if (sim > best) best = sim
-        }
-        return best
+        }.maxOrNull() ?: 0f
     }
 
     /** 片段匹配结果：相似度 + 片段在参考曲中的起始位置（秒） */
@@ -131,31 +114,18 @@ object AudioFingerprint {
             return null
         }
         val maxOffset = reference.size - query.size / 2
-        if (maxOffset < 0) return null
-        // 粗扫：抽样帧比对，保留最佳偏移
-        var bestOffset = 0
-        var bestCoarse = -1f
-        var offset = 0
-        while (offset <= maxOffset) {
-            val sim = sampledSimilarity(query, reference, offset)
-            if (sim > bestCoarse) {
-                bestCoarse = sim
-                bestOffset = offset
-            }
-            offset += COARSE_STEP_FRAMES
-        }
-        // 精扫：候选 ±粗步进内逐帧全量比对
-        var best = 0f
-        var bestFineOffset = bestOffset
+        // 粗扫：抽样帧比对取最佳偏移（并列取先到者，与逐个扫描同口径）
+        val bestOffset = generateSequence(0) { it + COARSE_STEP_FRAMES }
+            .takeWhile { it <= maxOffset }
+            .maxByOrNull { sampledSimilarity(query, reference, it) } ?: 0
+        // 精扫：候选 ±粗步进内逐帧全量比对；全零时保留粗扫偏移（折叠初值）
         val from = max(0, bestOffset - COARSE_STEP_FRAMES)
         val until = min(maxOffset, bestOffset + COARSE_STEP_FRAMES)
-        for (candidate in from..until) {
-            val sim = fullSimilarity(query, reference, candidate)
-            if (sim > best) {
-                best = sim
-                bestFineOffset = candidate
+        val (bestFineOffset, best) = (from..until)
+            .fold(bestOffset to 0f) { (bestAt, bestSim), candidate ->
+                val sim = fullSimilarity(query, reference, candidate)
+                (candidate to sim).takeIf { sim > bestSim } ?: (bestAt to bestSim)
             }
-        }
         // 帧步进 = HOP/SAMPLE_RATE 秒
         return SnippetMatch(
             similarity = best,
@@ -172,16 +142,13 @@ object AudioFingerprint {
         reference: IntArray,
         offset: Int,
     ): Float {
-        var bits = 0
-        var frames = 0
-        var i = 0
-        while (i < query.size && offset + i < reference.size) {
-            bits += Integer.bitCount(query[i] xor reference[offset + i])
-            frames++
-            i += COARSE_SAMPLE_STRIDE
-        }
-        if (frames == 0) return 0f
-        return 1f - bits.toFloat() / (frames * 32f)
+        val sampled = generateSequence(0) { it + COARSE_SAMPLE_STRIDE }
+            .takeWhile { it < query.size && offset + it < reference.size }
+            .toList()
+        return sampled.takeIf { it.isNotEmpty() }?.let { indices ->
+            val bits = indices.sumOf { Integer.bitCount(query[it] xor reference[offset + it]) }
+            1f - bits.toFloat() / (indices.size * 32f)
+        } ?: 0f
     }
 
     /** 全量相似度：查询与参考在 [offset] 处重叠部分逐帧比对 */
@@ -191,12 +158,12 @@ object AudioFingerprint {
         offset: Int,
     ): Float {
         val overlap = min(query.size, reference.size - offset)
-        if (overlap <= 0) return 0f
-        var bits = 0
-        for (i in 0 until overlap) {
-            bits += Integer.bitCount(query[i] xor reference[offset + i])
-        }
-        return 1f - bits.toFloat() / (overlap * 32f)
+        return overlap.takeIf { it > 0 }?.let { frames ->
+            val bits = (0 until frames).sumOf {
+                Integer.bitCount(query[it] xor reference[offset + it])
+            }
+            1f - bits.toFloat() / (frames * 32f)
+        } ?: 0f
     }
 
     /** 一条可比对的本地条目：[id] 由调用方定义（uri/任务 id），时长做预筛 */
@@ -213,7 +180,6 @@ object AudioFingerprint {
         threshold: Float = MATCH_THRESHOLD,
     ): List<List<Entry>> {
         val usable = entries.filter { it.fingerprint.isNotEmpty() }
-        if (usable.size < 2) return emptyList()
         val parent = IntArray(usable.size) { it }
         fun find(x: Int): Int {
             var root = x
@@ -253,20 +219,16 @@ object AudioFingerprint {
         if (sampleRate == SAMPLE_RATE) return pcm
         val ratio = sampleRate.toDouble() / SAMPLE_RATE
         val outSize = (pcm.size / ratio).toInt()
-        if (outSize <= 0) return FloatArray(0)
         val out = FloatArray(outSize)
         val smoothWidth = max(1, ratio.toInt())
         for (i in 0 until outSize) {
             val center = (i * ratio).toInt()
             var sum = 0f
-            var count = 0
             val from = max(0, center - smoothWidth / 2)
             val until = min(pcm.size, from + smoothWidth)
-            for (j in from until until) {
-                sum += pcm[j]
-                count++
-            }
-            out[i] = if (count > 0) sum / count else 0f
+            for (j in from until until) sum += pcm[j]
+            // 窗口恒非空（from <= center < pcm.size 且宽 >= 1）
+            out[i] = sum / (until - from)
         }
         return out
     }

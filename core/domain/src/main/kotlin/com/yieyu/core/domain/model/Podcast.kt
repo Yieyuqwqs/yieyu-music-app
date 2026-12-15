@@ -199,35 +199,25 @@ object PodcastEntryCodec {
             )
         }.sortedBy { it.startMs }
 
+    private val escapes = mapOf(
+        '%' to "%25", '\t' to "%09", '\n' to "%0A",
+        '\r' to "%0D", ';' to "%3B", ',' to "%2C",
+    )
+
     private fun escape(text: String): String = buildString(text.length) {
-        for (char in text) {
-            when (char) {
-                '%' -> append("%25")
-                '\t' -> append("%09")
-                '\n' -> append("%0A")
-                '\r' -> append("%0D")
-                ';' -> append("%3B")
-                ',' -> append("%2C")
-                else -> append(char)
-            }
-        }
+        for (char in text) append(escapes[char] ?: char.toString())
     }
 
     private fun unescape(text: String): String {
-        if ('%' !in text) return text
         val out = StringBuilder(text.length)
         var i = 0
         while (i < text.length) {
-            if (text[i] == '%' && i + 2 < text.length) {
-                val code = text.substring(i + 1, i + 3).toIntOrNull(16)
-                if (code != null) {
-                    out.append(code.toChar())
-                    i += 3
-                    continue
-                }
+            val code = text[i].takeIf { it == '%' }?.let {
+                text.substring(i + 1, minOf(i + 3, text.length))
+                    .takeIf { hex -> hex.length == 2 }?.toIntOrNull(16)
             }
-            out.append(text[i])
-            i++
+            out.append(code?.toChar() ?: text[i])
+            i += code?.let { 3 } ?: 1
         }
         return out.toString()
     }
@@ -237,32 +227,27 @@ object PodcastEntryCodec {
 object Id3ChapterParser {
 
     fun parse(bytes: ByteArray): List<PodcastChapter> {
-        if (bytes.size < 10) return emptyList()
-        if (bytes[0] != 'I'.code.toByte() ||
-            bytes[1] != 'D'.code.toByte() ||
-            bytes[2] != '3'.code.toByte()
-        ) {
-            return emptyList()
-        }
-        val major = bytes[3].toInt() and 0xFF
-        if (major != 3 && major != 4) return emptyList()
+        val major = bytes.getOrNull(3)?.toInt()?.and(0xFF)
+            ?.takeIf {
+                bytes.size >= 10 && it in setOf(3, 4) &&
+                    bytes[0] == 'I'.code.toByte() &&
+                    bytes[1] == 'D'.code.toByte() &&
+                    bytes[2] == '3'.code.toByte()
+            } ?: return emptyList()
         val tagSize = synchsafe(bytes, 6)
         val tagEnd = minOf(bytes.size, 10 + tagSize)
         val chapters = mutableListOf<PodcastChapter>()
         var offset = 10
         // 扩展头（v2.3 flag 0x40 / v2.4 flag 0x40）跳过，播客文件少见但不能错位
         if (bytes[5].toInt() and 0x40 != 0 && offset + 4 <= tagEnd) {
-            val extSize = if (major == 4) synchsafe(bytes, offset) else u32(bytes, offset) + 4
+            val extSize = sizeOf(bytes, offset, major) +
+                (4.takeIf { major != 4 } ?: 0)
             offset += extSize.coerceAtLeast(0)
         }
         while (offset + 10 <= tagEnd) {
             val frameId = String(bytes, offset, 4, Charsets.US_ASCII)
             if (frameId.any { it !in 'A'..'Z' && it !in '0'..'9' }) break
-            val frameSize = if (major == 4) {
-                synchsafe(bytes, offset + 4)
-            } else {
-                u32(bytes, offset + 4)
-            }
+            val frameSize = sizeOf(bytes, offset + 4, major)
             val frameStart = offset + 10
             if (frameSize < 0 || frameStart + frameSize > tagEnd) break
             if (frameId == "CHAP") {
@@ -291,7 +276,7 @@ object Id3ChapterParser {
         while (cursor + 10 <= end) {
             val subId = String(bytes, cursor, 4, Charsets.US_ASCII)
             if (subId.any { it !in 'A'..'Z' && it !in '0'..'9' }) break
-            val subSize = if (major == 4) synchsafe(bytes, cursor + 4) else u32(bytes, cursor + 4)
+            val subSize = sizeOf(bytes, cursor + 4, major)
             val subStart = cursor + 10
             if (subSize < 0 || subStart + subSize > end) break
             if (subId == "TIT2" && subSize > 1) {
@@ -318,6 +303,10 @@ object Id3ChapterParser {
         return String(bytes, start + 1, size - 1, charset)
             .trim('\u0000', ' ', '\t', '\n', '\r')
     }
+
+    // v2.4 帧长 synchsafe、v2.3 普通 u32：版本选读者
+    private fun sizeOf(bytes: ByteArray, offset: Int, major: Int): Int =
+        synchsafe(bytes, offset).takeIf { major == 4 } ?: u32(bytes, offset)
 
     private fun synchsafe(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset].toInt() and 0x7F) shl 21) or

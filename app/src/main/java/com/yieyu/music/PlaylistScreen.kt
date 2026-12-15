@@ -61,6 +61,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.PlaylistCoverCrop
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import kotlinx.coroutines.launch
@@ -107,14 +108,13 @@ fun PlaylistRoute(
     var cropBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val context = LocalContext.current
     fun onCoverPicked(uri: android.net.Uri?) {
-        if (uri == null) return
+        uri ?: return
         scope.launch {
             val bitmap = viewModel.decodeCoverForCrop(uri)
-            if (bitmap == null) {
+            bitmap.takeIf { it == null }?.let {
                 snackbarHostState.showSnackbar("这张图读不到或格式不支持，换一张 JPG/PNG 试试")
-            } else {
-                cropBitmap = bitmap
             }
+            bitmap?.let { cropBitmap = it }
         }
     }
     val coverPicker = rememberLauncherForActivityResult(
@@ -124,13 +124,20 @@ fun PlaylistRoute(
         ActivityResultContracts.GetContent(),
     ) { uri -> onCoverPicked(uri) }
     fun pickCover() {
-        if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
-            coverPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            )
-        } else {
-            coverFallbackPicker.launch("image/*")
-        }
+        // 选图动作表：下标 = 系统照片选择器可用 asBit
+        listOf(
+            { coverFallbackPicker.launch("image/*") },
+            {
+                coverPicker.launch(
+                    PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                    ),
+                )
+            },
+        )[
+            ActivityResultContracts.PickVisualMedia
+                .isPhotoPickerAvailable(context).asBit()
+        ]()
     }
     var showMenu by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
@@ -200,7 +207,7 @@ fun PlaylistRoute(
                 )
             }
         } else {
-            if (!selecting) {
+            selecting.takeUnless { it }?.let {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,20 +246,21 @@ fun PlaylistRoute(
                     SongLine(
                         song = song,
                         onClick = {
-                            if (selecting) {
-                                selectedKeys = com.yieyu.core.domain.model
-                                    .SongSelection.toggle(aliveSelected, song)
-                            } else {
-                                viewModel.play(playlist.songs, song)
-                            }
+                            // 点按动作表：下标 = 多选中 asBit（0 播放 / 1 勾选）
+                            listOf(
+                                { viewModel.play(playlist.songs, song) },
+                                {
+                                    selectedKeys = com.yieyu.core.domain.model
+                                        .SongSelection.toggle(aliveSelected, song)
+                                },
+                            )[selecting.asBit()]()
                         },
-                        onClickMore = if (selecting) {
-                            null
-                        } else {
-                            { actionSong = song }
-                        },
+                        onClickMore = listOf<(() -> Unit)?>(
+                            { actionSong = song },
+                            null,
+                        )[selecting.asBit()],
                         onLongClick = {
-                            if (!selecting) {
+                            selecting.takeUnless { it }?.let {
                                 selecting = true
                                 selectedKeys = setOf(
                                     com.yieyu.core.domain.model
@@ -260,21 +268,16 @@ fun PlaylistRoute(
                                 )
                             }
                         },
-                        selected = if (selecting) {
-                            com.yieyu.core.domain.model.SongSelection
-                                .keyOf(song) in aliveSelected
-                        } else {
-                            null
-                        },
+                        selected = (com.yieyu.core.domain.model.SongSelection
+                            .keyOf(song) in aliveSelected)
+                            .takeIf { selecting },
                         highlighted = nowPlaying.highlighted(song),
                         buffering = nowPlaying.buffering(song),
                         modifier = Modifier.animateItem(),
-                        onOpenArtist = if (selecting) null else onOpenArtist,
-                        onOpenAlbum = if (selecting) null else onOpenAlbum,
+                        onOpenArtist = onOpenArtist.takeUnless { selecting },
+                        onOpenAlbum = onOpenAlbum.takeUnless { selecting },
                         // 行尾已有删除+⋯，不再加红心挤标题；收藏走菜单
-                        trailing = if (selecting) {
-                            null
-                        } else {
+                        trailing = listOf<(@Composable () -> Unit)?>(
                             {
                                 IconButton(
                                     onClick = { removeWithUndo(song) },
@@ -287,12 +290,13 @@ fun PlaylistRoute(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
-                            }
-                        },
+                            },
+                            null,
+                        )[selecting.asBit()],
                     )
                 }
             }
-            if (selecting) {
+            selecting.takeIf { it }?.let {
                 val selectedSongs = com.yieyu.core.domain.model.SongSelection
                     .selectedSongs(playlist.songs, aliveSelected)
                 SongSelectionBar(
@@ -353,7 +357,7 @@ fun PlaylistRoute(
         onOpenAlbum = onOpenAlbum,
     )
 
-    if (showRemoveConfirm) {
+    showRemoveConfirm.takeIf { it }?.let {
         val selectedSongs = com.yieyu.core.domain.model.SongSelection
             .selectedSongs(
                 playlist.songs,
@@ -385,7 +389,7 @@ fun PlaylistRoute(
         )
     }
 
-    if (showBatchPlaylist) {
+    showBatchPlaylist.takeIf { it }?.let {
         val selectedSongs = com.yieyu.core.domain.model.SongSelection
             .selectedSongs(
                 playlist.songs,
@@ -403,11 +407,10 @@ fun PlaylistRoute(
                 selectedKeys = emptySet()
                 scope.launch {
                     snackbarHostState.showSnackbar(
-                        if (added > 0) {
-                            "已把 $added 首加入「${target.name}」"
-                        } else {
-                            "这些歌已经都在「${target.name}」里了"
-                        },
+                        listOf(
+                            "这些歌已经都在「${target.name}」里了",
+                            "已把 $added 首加入「${target.name}」",
+                        )[(added > 0).asBit()],
                     )
                 }
             },
@@ -421,18 +424,17 @@ fun PlaylistRoute(
                 selectedKeys = emptySet()
                 scope.launch {
                     snackbarHostState.showSnackbar(
-                        if (added >= 0) {
-                            "已新建「${name.trim()}」并加入 $added 首"
-                        } else {
-                            "创建失败：名字不能为空或歌单数量已达上限"
-                        },
+                        listOf(
+                            "创建失败：名字不能为空或歌单数量已达上限",
+                            "已新建「${name.trim()}」并加入 $added 首",
+                        )[(added >= 0).asBit()],
                     )
                 }
             },
         )
     }
 
-    if (showMenu) {
+    showMenu.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showMenu = false },
             title = { Text(playlist.name) },
@@ -446,7 +448,7 @@ fun PlaylistRoute(
                         showMenu = false
                         pickCover()
                     }) { Text("更换封面") }
-                    if (playlist.customCoverPath != null) {
+                    playlist.customCoverPath?.let {
                         TextButton(onClick = {
                             showMenu = false
                             viewModel.clearCover()
@@ -479,7 +481,7 @@ fun PlaylistRoute(
         )
     }
 
-    if (showShare) {
+    showShare.takeIf { it }?.let {
         PlaylistShareDialog(
             playlist = playlist,
             onDismiss = { showShare = false },
@@ -505,7 +507,7 @@ fun PlaylistRoute(
         )
     }
 
-    if (showRename) {
+    showRename.takeIf { it }?.let {
         NameInputDialog(
             title = "重命名歌单",
             initial = playlist.name,
@@ -518,7 +520,7 @@ fun PlaylistRoute(
         )
     }
 
-    if (showDeleteConfirm) {
+    showDeleteConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("删除这个歌单？") },
@@ -636,7 +638,8 @@ private fun PlaylistCoverCropDialog(
                 fun panFraction(offset: Float, edge: Int): Float {
                     val max = maxOffsetFraction(edge)
                     // 拖右 = 取景左移，所以取负
-                    return if (max <= 0f) 0f else (-offset / max).coerceIn(-1f, 1f)
+                    return max.takeIf { it > 0f }
+                        ?.let { (-offset / it).coerceIn(-1f, 1f) } ?: 0f
                 }
                 onConfirm(
                     PlaylistCoverCrop.square(

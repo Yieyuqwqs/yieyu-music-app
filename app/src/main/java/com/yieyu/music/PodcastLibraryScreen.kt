@@ -140,8 +140,7 @@ class PodcastLibraryViewModel @Inject constructor(
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
     private fun ensurePodcastMode() {
-        val playback = player.state.value
-        if (!playback.podcastMode) {
+        player.state.value.podcastMode.takeUnless { it }?.let {
             player.setPodcastMode(enabled = true, skipSilence = true)
         }
     }
@@ -184,7 +183,7 @@ internal fun PodcastLibraryPage(
         }
 
         item { SectionTitle("继续听") }
-        if (state.entries.isEmpty()) {
+        state.entries.isEmpty().takeIf { it }?.let {
             item {
                 HintText("还没有收听记录。从下面选一集开始听，进度会自动记。")
             }
@@ -204,31 +203,24 @@ internal fun PodcastLibraryPage(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = buildString {
-                                if (entry.artist.isNotBlank()) {
-                                    append(entry.artist)
-                                    append(" · ")
-                                }
-                                append(
-                                    when {
-                                        entry.finished -> "已听完，点按重听"
-                                        entry.progressMs > 0L ->
-                                            "听到 " + formatDuration(entry.progressMs) +
-                                                if (entry.durationMs > 0L) {
-                                                    " / " + formatDuration(entry.durationMs)
-                                                } else {
-                                                    ""
-                                                }
-                                        else -> "还没开始"
-                                    },
-                                )
-                                if (entry.bookmarks.isNotEmpty()) {
-                                    append(" · ${entry.bookmarks.size} 个书签")
-                                }
-                                if (entry.chapters.isNotEmpty()) {
-                                    append(" · ${entry.chapters.size} 个手动章节")
-                                }
-                            },
+                            // 副标题段落表：空段落不入表，拼出来与逐段 append 一致
+                            text = listOfNotNull(
+                                entry.artist.takeIf { it.isNotBlank() }
+                                    ?.let { "$it · " },
+                                when {
+                                    entry.finished -> "已听完，点按重听"
+                                    entry.progressMs > 0L ->
+                                        "听到 " + formatDuration(entry.progressMs) +
+                                            entry.durationMs.takeIf { it > 0L }
+                                                ?.let { " / " + formatDuration(it) }
+                                                .orEmpty()
+                                    else -> "还没开始"
+                                },
+                                " · ${entry.bookmarks.size} 个书签"
+                                    .takeIf { entry.bookmarks.isNotEmpty() },
+                                " · ${entry.chapters.size} 个手动章节"
+                                    .takeIf { entry.chapters.isNotEmpty() },
+                            ).joinToString(""),
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.onBackgroundVariant,
                         )
@@ -237,7 +229,8 @@ internal fun PodcastLibraryPage(
                         Text("删记录")
                     }
                 }
-                if (entry.durationMs > 0L && !entry.finished) {
+                (entry.durationMs > 0L && !entry.finished)
+                    .takeIf { it }?.let {
                     Spacer(Modifier.height(6.dp))
                     Box(
                         modifier = Modifier
@@ -261,7 +254,7 @@ internal fun PodcastLibraryPage(
         }
 
         item { SectionTitle("已下载") }
-        if (state.downloaded.isEmpty()) {
+        state.downloaded.isEmpty().takeIf { it }?.let {
             item {
                 HintText("没有已下载完成的内容。下载好的歌/节目会出现在这里。")
             }
@@ -270,17 +263,14 @@ internal fun PodcastLibraryPage(
             EpisodeRow(
                 title = episode.song.title,
                 subtitle = episode.song.artist +
-                    if (episode.song.durationMs > 0L) {
-                        " · " + formatDuration(episode.song.durationMs)
-                    } else {
-                        ""
-                    },
+                    episode.song.durationMs.takeIf { it > 0L }
+                        ?.let { " · " + formatDuration(it) }.orEmpty(),
                 onClick = { viewModel.playDownloaded(episode) },
             )
         }
 
         item { SectionTitle("本地文件") }
-        if (localState.songs.isEmpty()) {
+        localState.songs.isEmpty().takeIf { it }?.let {
             item {
                 HintText(
                     "本地列表是空的。去「设置 > 本地音乐」选目录扫描，" +
@@ -296,11 +286,8 @@ internal fun PodcastLibraryPage(
             EpisodeRow(
                 title = localSong.title,
                 subtitle = localSong.artist +
-                    if (localSong.durationMs > 0L) {
-                        " · " + formatDuration(localSong.durationMs)
-                    } else {
-                        ""
-                    },
+                    localSong.durationMs.takeIf { it > 0L }
+                        ?.let { " · " + formatDuration(it) }.orEmpty(),
                 onClick = { viewModel.playLocal(localState.songs, index) },
             )
         }
@@ -364,9 +351,9 @@ private fun EpisodeRow(title: String, subtitle: String, onClick: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
         )
-        if (subtitle.isNotBlank()) {
+        subtitle.takeIf { it.isNotBlank() }?.let { shown ->
             Text(
-                text = subtitle,
+                text = shown,
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalYieYuTokens.current.onBackgroundVariant,
             )

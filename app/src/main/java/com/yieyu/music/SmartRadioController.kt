@@ -65,20 +65,20 @@ class SmartRadioController @Inject constructor(
     private val extendMutex = Mutex()
 
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
-        if (_enabled.value) startWatching()
+        _enabled.value.takeIf { it }?.let { startWatching() }
     }
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
         _enabled.value = enabled
-        if (!started) return
-        if (enabled) startWatching() else stopWatching()
+        started.takeUnless { it }?.let { _ -> return }
+        enabled.takeIf { it }?.let { startWatching() } ?: stopWatching()
     }
 
     private fun startWatching() {
-        if (watchJob?.isActive == true) return
+        (watchJob?.isActive == true).takeIf { it }?.let { _ -> return }
         // 事件驱动 + 播放中轮询：剩余窗口靠位置推进、只能轮询，但暂停/播完/没歌时不每秒醒来。
         // playWhenReady 落下时补查一次，覆盖「队列播完（isCompleted）」的触发。
         watchJob = scope.launch {
@@ -86,16 +86,16 @@ class SmartRadioController @Inject constructor(
             player.state.map { it.playWhenReady }.distinctUntilChanged()
                 .collect { playing ->
                     pollJob?.cancel()
-                    if (playing) {
-                        pollJob = launch {
+                    pollJob = playing.takeIf { it }?.let {
+                        launch {
                             while (true) {
                                 checkTrigger()
                                 delay(CHECK_INTERVAL_MS)
                             }
                         }
-                    } else {
-                        pollJob = null
+                    } ?: run {
                         checkTrigger()
+                        null
                     }
                 }
         }
@@ -109,11 +109,11 @@ class SmartRadioController @Inject constructor(
     private suspend fun checkTrigger() {
         val state = player.state.value
         val seed = state.currentSong ?: return
-        if (state.sleepAfterCurrent) return
-        if (state.isCompleted) {
+        state.sleepAfterCurrent.takeIf { it }?.let { _ -> return }
+        state.isCompleted.takeIf { it }?.let { _ ->
             // 队列真播完了（非常规路径）：有依据才接上，没有就停着
             val mark = "done|${seed.source.name}|${seed.id}|${state.queue.size}"
-            if (mark == lastTriggerMark) return
+            (mark == lastTriggerMark).takeIf { it }?.let { _ -> return }
             lastTriggerMark = mark
             extendMutex.withLock {
                 val result = buildFor(seed)
@@ -132,15 +132,15 @@ class SmartRadioController @Inject constructor(
             }
             return
         }
-        if (state.playMode != PlayMode.LIST_LOOP) return
-        if (!state.playWhenReady || state.queue.isEmpty()) return
-        if (state.index != state.queue.lastIndex) return
+        (state.playMode != PlayMode.LIST_LOOP).takeIf { it }?.let { _ -> return }
+        (!state.playWhenReady || state.queue.isEmpty()).takeIf { it }?.let { _ -> return }
+        (state.index != state.queue.lastIndex).takeIf { it }?.let { _ -> return }
         val duration = state.durationMs
-        if (duration <= 0L) return
+        (duration <= 0L).takeIf { it }?.let { _ -> return }
         val remaining = duration - player.positionMs.value
-        if (remaining !in TRIGGER_MIN_REMAINING_MS..TRIGGER_MAX_REMAINING_MS) return
+        (remaining !in TRIGGER_MIN_REMAINING_MS..TRIGGER_MAX_REMAINING_MS).takeIf { it }?.let { _ -> return }
         val mark = "tail|${seed.source.name}|${seed.id}|${state.queue.size}"
-        if (mark == lastTriggerMark) return
+        (mark == lastTriggerMark).takeIf { it }?.let { _ -> return }
         lastTriggerMark = mark
         extend(seed, automatic = true)
     }
@@ -176,7 +176,7 @@ class SmartRadioController @Inject constructor(
                 (it.song.source.name to it.song.id) in taken
             }
             val result = built.copy(
-                tracks = if (stillSeed) fresh else emptyList(),
+                tracks = fresh.takeIf { stillSeed }.orEmpty(),
             )
             result.tracks.forEach { player.enqueue(it.song) }
             result.tracks.firstOrNull()?.let {

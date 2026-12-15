@@ -66,28 +66,20 @@ internal fun RoomIrPage(
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            permissionDenied = false
-            viewModel.startMeasurement()
-        } else {
-            permissionDenied = true
-        }
+        permissionDenied = !granted
+        granted.takeIf { it }?.let { _ -> viewModel.startMeasurement() }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             val (name, bytes) = withContext(Dispatchers.IO) {
                 readImportFile(context, uri)
             }
-            if (bytes == null) {
-                // 读不到/超限在 VM 侧没有入口，这里直接提示
-                viewModel.importIr(name, ByteArray(0))
-            } else {
-                viewModel.importIr(name, bytes)
-            }
+            // 读不到/超限在 VM 侧没有入口，空字节让 VM 如实报错
+            viewModel.importIr(name, bytes ?: ByteArray(0))
         }
     }
 
@@ -135,7 +127,7 @@ internal fun RoomIrPage(
         enabled = state.roomEqEnabled || state.roomEqProfileName != null,
     )
 
-    if (state.measuring) {
+    state.measuring.takeIf { it }?.let { _ ->
         SettingsInfoRow(
             "测量中",
             "${(state.measureProgress * 100).toInt()}%（请保持安静）",
@@ -149,20 +141,16 @@ internal fun RoomIrPage(
         OutlinedButton(onClick = viewModel::cancelMeasurement) {
             Text("取消测量")
         }
-    } else {
-        Button(
-            onClick = {
-                if (viewModel.hasMicPermission()) {
-                    viewModel.startMeasurement()
-                } else {
-                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            },
-        ) {
-            Text("开始扫频测量（约 7 秒）")
-        }
+    } ?: Button(
+        onClick = {
+            viewModel.hasMicPermission().takeIf { it }
+                ?.let { _ -> viewModel.startMeasurement() }
+                ?: micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        },
+    ) {
+        Text("开始扫频测量（约 7 秒）")
     }
-    if (permissionDenied) {
+    permissionDenied.takeIf { it }?.let { _ ->
         SettingsNote(
             "麦克风权限被拒绝：没有它就录不到扫频，测不了房间。" +
                 "可以在系统设置里给本应用打开麦克风权限后重试；" +
@@ -183,21 +171,22 @@ internal fun RoomIrPage(
 
     val pending = state.pendingCorrection
     val metrics = state.pendingMetrics
-    if (pending != null && metrics != null) {
-        SettingsSectionTitle("测量结果（待确认）")
-        SettingsInfoRow(
-            "信噪比 / 峰值",
-            String.format(
-                Locale.US, "%.0f dB / %.0f dBFS",
-                metrics.snrDb, metrics.peakDb,
-            ),
-        )
-        SettingsInfoRow(
-            "校正范围",
-            String.format(
-                Locale.US, "最大提升 %+.1f dB · 最大衰减 %+.1f dB",
-                pending.max(), pending.min(),
-            ),
+    pending?.let { correction ->
+        metrics?.let { m ->
+            SettingsSectionTitle("测量结果（待确认）")
+            SettingsInfoRow(
+                "信噪比 / 峰值",
+                String.format(
+                    Locale.US, "%.0f dB / %.0f dBFS",
+                    m.snrDb, m.peakDb,
+                ),
+            )
+            SettingsInfoRow(
+                "校正范围",
+                String.format(
+                    Locale.US, "最大提升 %+.1f dB · 最大衰减 %+.1f dB",
+                    correction.max(), correction.min(),
+                ),
         )
         SettingsNote(
             "曲线已平滑并限幅（+6/-12dB），20Hz 以下与 16kHz 以上" +
@@ -225,9 +214,10 @@ internal fun RoomIrPage(
                 Text("丢弃这次结果")
             }
         }
+        }
     }
 
-    if (state.profiles.isNotEmpty()) {
+    state.profiles.isNotEmpty().takeIf { it }?.let { _ ->
         SettingsSectionTitle("房间档案（最多 ${RoomIrViewModel.MAX_PROFILES} 个）")
         state.profiles.forEach { profile ->
             Row(
@@ -236,14 +226,10 @@ internal fun RoomIrPage(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = profile.name +
-                            if (profile.name == state.roomEqProfileName &&
+                        text = profile.name + ("（应用中）".takeIf {
+                            profile.name == state.roomEqProfileName &&
                                 state.roomEqEnabled
-                            ) {
-                                "（应用中）"
-                            } else {
-                                ""
-                            },
+                        } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalYieYuTokens.current.onBackground,
                     )
@@ -313,25 +299,20 @@ internal fun RoomIrPage(
             "四声道真立体声，时长 0.05..4 秒，文件 ≤16MB。" +
             "导入时校验并把峰值归一化到 -1dBFS 后存储。",
     )
-    if (state.imported.isEmpty()) {
+    state.imported.isEmpty().takeIf { it }?.let { _ ->
         SettingsNote("还没有导入的 IR。")
-    } else {
-        state.imported.forEach { entry ->
+    } ?: state.imported.forEach { entry ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = entry.name +
-                            if (state.irSourceKind ==
+                        text = entry.name + ("（使用中）".takeIf {
+                            state.irSourceKind ==
                                 AudioEffectOptions.IR_SOURCE_IMPORTED &&
                                 state.irImportedId == entry.id
-                            ) {
-                                "（使用中）"
-                            } else {
-                                ""
-                            },
+                        } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalYieYuTokens.current.onBackground,
                     )
@@ -353,7 +334,6 @@ internal fun RoomIrPage(
                 }
             }
         }
-    }
     Button(
         onClick = {
             importLauncher.launch(
@@ -362,7 +342,7 @@ internal fun RoomIrPage(
         },
         enabled = !state.importing,
     ) {
-        Text(if (state.importing) "导入中…" else "导入 WAV 脉冲响应")
+        Text("导入中…".takeIf { state.importing } ?: "导入 WAV 脉冲响应")
     }
 
     Spacer(Modifier.height(8.dp))
@@ -389,12 +369,10 @@ internal fun RoomIrPage(
             text = {
                 Text(
                     "「${profile.name}」的测量曲线会被删除。" +
-                        if (profile.name == state.roomEqProfileName) {
-                            "它正在应用中：删除档案不会关掉当前校正，" +
-                                "撤销请用上方开关。"
-                        } else {
-                            ""
-                        },
+                        (("它正在应用中：删除档案不会关掉当前校正，" +
+                            "撤销请用上方开关。")
+                            .takeIf { profile.name == state.roomEqProfileName }
+                            ?: ""),
                 )
             },
             confirmButton = {
@@ -425,9 +403,9 @@ private fun readImportFile(
         context.contentResolver.query(
             uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
         )?.use { cursor ->
-            if (cursor.moveToFirst()) {
+            cursor.moveToFirst().takeIf { it }?.let { _ ->
                 val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) {
+                (index >= 0).takeIf { it }?.let { _ ->
                     cursor.getString(index)?.let { name = it }
                 }
             }
