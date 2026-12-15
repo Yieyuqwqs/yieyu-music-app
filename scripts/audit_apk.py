@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+from gen_jni_register import bridge_classes  # noqa: E402
 from obfuscation import load_inventory  # noqa: E402
 
 
@@ -162,6 +163,13 @@ ALLOWED_ORIGINAL_DESCRIPTORS = {
 SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
 
 
+def native_methods_missing(strings):
+    """RegisterNatives 按原名匹配：dex 里缺任一 native 方法名 = 注册失败闪退
+    （#665 allowobfuscation 改名实证），审计必须拦下不发包。"""
+    expected = {m for _, methods in bridge_classes() for m, _ in methods}
+    return sorted(expected - strings)
+
+
 def check(apk, mapping):
     entries = load_inventory()
     strings = apk_strings(apk)
@@ -206,6 +214,7 @@ def check(apk, mapping):
         "unexpected_original_descriptors": sorted(
             set(original_names) - ALLOWED_ORIGINAL_DESCRIPTORS)[:20],
         "so_jni_symbol_leaks": so.get("so_jni_symbol_leaks", []),
+        "native_methods_missing": native_methods_missing(strings),
         "decoy_class_renamed": pairs.get(
             "com.yieyu.core.domain.util.LegacyApiEndpoints",
             "com.yieyu.core.domain.util.LegacyApiEndpoints")
@@ -225,6 +234,7 @@ def check(apk, mapping):
         and len(kept) <= MAX_KEPT_CLASSES
         and not report["unexpected_original_descriptors"]
         and not report["so_jni_symbol_leaks"]
+        and not report["native_methods_missing"]
         and report["decoy_class_renamed"]
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8

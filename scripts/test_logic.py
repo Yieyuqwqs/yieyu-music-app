@@ -5725,6 +5725,22 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertIn("NativeBind_nativeBind", exports)
         self.assertIn("local:", exports)
 
+    def test_native_method_names_never_obfuscated(self):
+        # #665 闪退根因：allowobfuscation 把 native 方法改名，
+        # RegisterNatives 按原名注册全失败。规则与审计双钉。
+        for rel in ("app/proguard-rules.pro", "core/native/proguard-rules.pro"):
+            rules = src_of(ROOT / rel)
+            self.assertNotIn("allowobfuscation class *", rules, rel)
+            self.assertIn("-keepclassmembers class * {\n    native <methods>;",
+                          rules, rel)
+        audit = self._mod("audit_apk")
+        missing = audit.native_methods_missing({"nativeBind"})
+        self.assertIn("nativeDecode", missing)
+        self.assertIn("nativeShare", missing)
+        gen = self._mod("gen_jni_register")
+        all_names = {m for _, ms in gen.bridge_classes() for m, _ in ms}
+        self.assertEqual(audit.native_methods_missing(all_names), [])
+
 
 
 if __name__ == "__main__":
