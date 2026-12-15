@@ -22,6 +22,6 @@ class SensitiveStringsTest {
         assertTrue(SensitiveStrings.uYQqMusicu.endsWith("musicu.fcg"))
         assertTrue(SensitiveStrings.neteaseSearchGet.startsWith("/api/search/"))
         assertEquals(SensitiveStrings.gatewayDefault, SensitiveStrings.gatewayDefault)
-        assertEquals("", SensitiveStrings.decryptExternal(""))
+        assertTrue(SensitiveStrings.gatewayDefault.startsWith("https://"))
     }
 }

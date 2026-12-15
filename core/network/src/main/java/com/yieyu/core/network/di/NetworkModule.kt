@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.util.SensitiveStrings
+import com.yieyu.core.network.ExternalStrings
 import com.yieyu.core.network.RemoteApiSettingsImpl
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.ListeningStatsRepository
@@ -95,7 +96,7 @@ object NetworkModule {
             .map { it.trim() }
             .filter { it.startsWith("sha256/") }
         if (pins.size < 2) return null
-        val host = runCatching { URI(SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED)).host }
+        val host = runCatching { URI(ExternalStrings.baseUrl).host }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
         return CertificatePinner.Builder()
             .add(host, *pins.toTypedArray())

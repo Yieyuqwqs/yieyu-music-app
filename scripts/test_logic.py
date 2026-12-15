@@ -5646,6 +5646,30 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
 
 
 
+    def test_polymorphic_generator_no_static_ciphertext(self):
+        import tempfile
+        obf = self._mod("obfuscation")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            obf.write_sensitive(out, "seed-a", "commit1")
+            source = (out / "SensitiveStrings.kt").read_text()
+            obf.write_sensitive(out, "seed-b", "commit1")
+            other = (out / "SensitiveStrings.kt").read_text()
+        self.assertNotEqual(source, other)
+        self.assertIn("generators[dispatch[index]]()", source)
+        self.assertEqual(source.count("private fun g"), len(obf.load_inventory(ROOT)))
+        for entry in obf.load_inventory(ROOT):
+            self.assertNotIn(chr(34) + entry["value"] + chr(34), source)
+            cipher = obf.encrypt_value("seed-a", "commit1", entry["value"])
+            self.assertNotIn(cipher, source)
+        # 表达式真值往返：生成器算出的字节等于密文
+        cipher = bytes.fromhex(obf.encrypt_value("s", "c", "https://c.wwwweb.top"))
+        exprs = obf.polymorphic_exprs("s", "c", "gatewayDefault", cipher)
+        values = [eval(e.replace(" xor ", " ^ ")) & 0xFF for e in exprs]
+        self.assertEqual(bytes(values), cipher)
+
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

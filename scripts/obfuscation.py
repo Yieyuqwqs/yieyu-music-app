@@ -191,6 +191,31 @@ def env_seed_commit():
     return seed, commit
 
 
+def polymorphic_exprs(seed, commit, purpose, data):
+    """运行时多态生成：密文字节拆成随机算术表达式，dex 里无静态密文常量。
+    每包掩码/运算符/顺序全漂移，反编译只见生成器不见真值。"""
+    stream = derive(seed, commit, "poly:" + purpose, len(data) * 4)
+    exprs = []
+    for i, byte in enumerate(data):
+        mask, op, extra = stream[i * 4], stream[i * 4 + 1] % 3, stream[i * 4 + 2]
+        forms = [
+            f"({byte ^ mask} xor {mask})",
+            f"({(byte - mask) & 0xFF} + {mask})",
+            f"({(byte + mask) & 0xFF} - {mask})",
+        ]
+        exprs.append(forms[op] + (f" xor {extra} xor {extra}" if stream[i * 4 + 3] % 4 == 0 else ""))
+    return exprs
+
+
+def shuffled_order(seed, commit, purpose, count):
+    order = list(range(count))
+    stream = derive(seed, commit, "shuffle:" + purpose, count * 2)
+    for i in range(count - 1, 0, -1):
+        j = int.from_bytes(stream[i * 2:i * 2 + 2], "little") % (i + 1)
+        order[i], order[j] = order[j], order[i]
+    return order
+
+
 def write_dict(out_dir, seed, commit):
     out_dir.mkdir(parents=True, exist_ok=True)
     class_names = dictionary_names(seed, commit, "class", 60000)
@@ -218,47 +243,60 @@ def write_sensitive(out_dir, seed, commit):
     out_dir.mkdir(parents=True, exist_ok=True)
     dex_half, _ = key_shares(seed, commit)
     entries = load_inventory()
-    ciphers = ",\n        ".join(
-        f'"{encrypt_value(seed, commit, e["value"])}"' for e in entries
-    )
+    order = shuffled_order(seed, commit, "generators", len(entries))
+    dispatch = [0] * len(entries)
+    for position, entry_index in enumerate(order):
+        dispatch[entry_index] = position
+    functions = []
+    for position, entry_index in enumerate(order):
+        entry = entries[entry_index]
+        cipher = bytes.fromhex(encrypt_value(seed, commit, entry["value"]))
+        exprs = ", ".join(
+            f"({expr}).toByte()"
+            for expr in polymorphic_exprs(seed, commit, entry["name"], cipher)
+        )
+        functions.append(
+            f"    private fun g{position}(): String = "
+            f"decryptBytes(byteArrayOf({exprs}))"
+        )
     accessors = "\n".join(
         f"    val {e['name']}: String get() = value({i})"
         for i, e in enumerate(entries)
     )
-    dex_bytes = ", ".join(str(b - 256 if b > 127 else b) for b in dex_half)
+    dex_exprs = ", ".join(
+        f"({expr}).toByte()"
+        for expr in polymorphic_exprs(seed, commit, "dex-half", dex_half)
+    )
+    dispatch_text = ", ".join(str(d) for d in dispatch)
+    generators_text = ", ".join(f"::g{position}" for position in range(len(entries)))
     source = f'''package com.yieyu.core.domain.util
 
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
-// 生成文件：敏感常量密文注册表（清单 scripts/sensitive_strings.json，勿手改）。
-// 懒解密+缓存：首次用到才解（微秒级），不挡秒播；密钥另一半在 native .so。
+// 生成文件：敏感常量运行时多态生成器（清单 scripts/sensitive_strings.json，勿手改）。
+// 无静态密文常量：每条真值由随机算术表达式+动态派发在首次用到时生成并缓存，不挡秒播。
 object SensitiveStrings {{
 
-    private val dexHalf = byteArrayOf({dex_bytes})
-    private val ciphers = arrayOf(
-        {ciphers},
-    )
+    private val dexHalf: ByteArray get() = byteArrayOf({dex_exprs})
+    private val dispatch = intArrayOf({dispatch_text})
+    private val generators: Array<() -> String> = arrayOf({generators_text})
     private val cache = ConcurrentHashMap<Int, String>()
-    private val externalCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var nativeHalf: ByteArray? = null
 
 {accessors}
 
+{chr(10).join(functions)}
+
     private fun value(index: Int): String =
-        cache.getOrPut(index) {{ decrypt(ciphers[index]) }}
+        cache.getOrPut(index) {{ generators[dispatch[index]]() }}
 
-    /** BuildConfig 等外部密文同密钥解密（网关地址/请求头名/远程配置）。 */
-    fun decryptExternal(hex: String): String =
-        hex.takeIf {{ it.isNotEmpty() }}
-            ?.let {{ externalCache.getOrPut(it) {{ decrypt(it) }} }}.orEmpty()
+    /** 外部生成器密文字节同密钥解密（网关地址/请求头名/远程配置）。 */
+    fun decryptGenerated(raw: ByteArray): String = decryptBytes(raw)
 
-    private fun decrypt(hex: String): String {{
-        val raw = ByteArray(hex.length / 2) {{
-            hex.substring(it * 2, it * 2 + 2).toInt(16).toByte()
-        }}
+    private fun decryptBytes(raw: ByteArray): String {{
         val key = dexHalf + keyShare()
         val nonce = raw.copyOfRange(0, 8)
         val cipher = raw.copyOfRange(8, raw.size)
@@ -305,6 +343,35 @@ object SensitiveStrings {{
 '''
     (out_dir / "SensitiveStrings.kt").write_text(source)
 
+
+def write_external(out_dir, seed, commit):
+    """网关地址/头名/远程配置：构建期注入值同样多态生成，不进 BuildConfig 静态串。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fields = [
+        ("baseUrl", os.environ.get("OBF_EXTERNAL_BASE_URL", "")),
+        ("keyHeader", os.environ.get("OBF_EXTERNAL_KEY_HEADER", "")),
+        ("remoteConfigUrl", os.environ.get("OBF_EXTERNAL_REMOTE_CONFIG_URL", "")),
+        ("apiKey", os.environ.get("OBF_EXTERNAL_API_KEY", "")),
+    ]
+    functions = []
+    for name, plain in fields:
+        cipher = bytes.fromhex(encrypt_value(seed, commit, plain))
+        exprs = ", ".join(
+            f"({expr}).toByte()"
+            for expr in polymorphic_exprs(seed, commit, "external:" + name, cipher)
+        )
+        functions.append(
+            f"    val {name}: String by lazy {{\n"
+            f"        SensitiveStrings.decryptGenerated(byteArrayOf({exprs}))\n"
+            f"    }}"
+        )
+    source = (
+        "package com.yieyu.core.network\n\n"
+        "import com.yieyu.core.domain.util.SensitiveStrings\n\n"
+        "// 生成文件：构建期注入值的多态生成器（勿手改）。\n"
+        "object ExternalStrings {\n\n" + "\n\n".join(functions) + "\n}\n"
+    )
+    (out_dir / "ExternalStrings.kt").write_text(source)
 
 def write_native_share(out_dir, seed, commit):
     _, native_half = key_shares(seed, commit)
@@ -355,7 +422,8 @@ def main(argv):
         return 0
     out_dir = Path(argv[2]).resolve()
     {"dict": write_dict, "sensitive": write_sensitive,
-     "native-share": write_native_share}[mode](out_dir, seed, commit)
+     "native-share": write_native_share,
+     "external": write_external}[mode](out_dir, seed, commit)
     return 0
 
 

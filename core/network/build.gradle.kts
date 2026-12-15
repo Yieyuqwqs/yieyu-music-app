@@ -17,16 +17,6 @@ val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
 val gatewayCertPins: String = ((findProperty("gatewayCertPins") as String?)
     ?: System.getenv("GATEWAY_CERT_PINS") ?: "")
 
-/** 构建期把网关 API key 编码成 hex 再进 BuildConfig，dex 里不落明文。 */
-fun obfuscateForBuildConfig(plain: String): String {
-    var state = 0x5A3C91E7 xor 0x1F6D48B2
-    return plain.encodeToByteArray().joinToString("") { byte ->
-        state = state xor (state shl 13)
-        state = state xor (state ushr 17)
-        state = state xor (state shl 5)
-        "%02x".format((byte.toInt() and 0xFF) xor (state ushr 24))
-    }
-}
 val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) ?: "")
     // 网关（LX-Source 1.1.17）认的是 X-Request-Key；X-Api-Key 会 403
     .ifBlank { "X-Request-Key" }
@@ -38,23 +28,6 @@ val streamReferer: String = (findProperty("musicStreamReferer") as String?) ?: "
 val remoteConfigUrl: String = (findProperty("remoteConfigUrl") as String?) ?: ""
     .ifBlank { "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/config.json" }
 
-// BuildConfig 敏感值同密钥加密（混淆漂移 B）：dex 里只有密文，运行时懒解密。
-fun encryptForBuildConfig(plain: String): String {
-    val commit = System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
-        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
-            .start().inputStream.bufferedReader().readText().trim().ifBlank { "local" }
-    val process = ProcessBuilder(
-        "python3", rootProject.file("scripts/obfuscation.py").absolutePath, "encrypt",
-    ).directory(rootProject.projectDir).apply {
-        environment()["OBFUSCATION_SEED"] = System.getenv("OBFUSCATION_SEED") ?: ""
-        environment()["OBFUSCATION_COMMIT"] = commit
-        environment()["OBF_VALUE"] = plain
-    }.start()
-    val out = process.inputStream.bufferedReader().readText().trim()
-    check(process.waitFor() == 0 && out.isNotEmpty()) { "敏感值加密失败" }
-    return out
-}
-
 android {
     namespace = "com.yieyu.core.network"
     compileSdk = 35
@@ -62,14 +35,10 @@ android {
     defaultConfig {
         minSdk = 24
 
-        buildConfigField("String", "MUSIC_API_BASE_URL_OBFUSCATED", "\"${encryptForBuildConfig(musicApiBaseUrl)}\"")
-        buildConfigField("String", "MUSIC_API_KEY_OBFUSCATED", "\"${obfuscateForBuildConfig(musicApiKey)}\"")
         buildConfigField("String", "GATEWAY_CERT_PINS", "\"$gatewayCertPins\"")
-        buildConfigField("String", "MUSIC_API_KEY_HEADER_OBFUSCATED", "\"${encryptForBuildConfig(musicApiKeyHeader)}\"")
         buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
         buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")
         buildConfigField("String", "STREAM_REFERER", "\"$streamReferer\"")
-        buildConfigField("String", "REMOTE_CONFIG_URL_OBFUSCATED", "\"${encryptForBuildConfig(remoteConfigUrl)}\"")
     }
 
     buildFeatures { buildConfig = true }
@@ -95,3 +64,43 @@ dependencies {
     // JVM 单测取敏感常量密钥半边（debug 变体，不进 APK）
     testImplementation(project(":core:native"))
 }
+
+// 构建期注入值多态生成（运行时生成、无静态密文串）：种子=CI secret+commit。
+val obfuscationSeed: String = System.getenv("OBFUSCATION_SEED") ?: ""
+val obfuscationCommit: String =
+    System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
+            .start().inputStream.bufferedReader().readText().trim()
+            .ifBlank { "local" }
+val externalGenDir = layout.buildDirectory.dir("generated/obfuscation/external")
+val generateExternalStrings by tasks.registering(Exec::class) {
+    inputs.property("seed", obfuscationSeed)
+    inputs.property("commit", obfuscationCommit)
+    inputs.property("baseUrl", musicApiBaseUrl)
+    inputs.property("keyHeader", musicApiKeyHeader)
+    inputs.property("remoteConfigUrl", remoteConfigUrl)
+    inputs.property("apiKey", musicApiKey)
+    inputs.file(rootProject.file("scripts/obfuscation.py"))
+    outputs.dir(externalGenDir)
+    environment("OBFUSCATION_SEED", obfuscationSeed)
+    environment("OBFUSCATION_COMMIT", obfuscationCommit)
+    environment("OBF_EXTERNAL_BASE_URL", musicApiBaseUrl)
+    environment("OBF_EXTERNAL_KEY_HEADER", musicApiKeyHeader)
+    environment("OBF_EXTERNAL_REMOTE_CONFIG_URL", remoteConfigUrl)
+    environment("OBF_EXTERNAL_API_KEY", musicApiKey)
+    commandLine(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
+        "external", externalGenDir.get().asFile.absolutePath,
+    )
+}
+android {
+    sourceSets {
+        getByName("main") {
+            java.srcDir(externalGenDir)
+        }
+    }
+}
+tasks.matching {
+    it.name.startsWith("compile") || it.name.startsWith("ksp") ||
+        it.name.contains("LintVital")
+}.configureEach { dependsOn(generateExternalStrings) }

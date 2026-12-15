@@ -127,6 +127,7 @@ def so_audit(apk, values):
 
 # 误杀/启动门禁阈值（1000 绿口径）：密文总量与壳特征钉死，超了不发包。
 MAX_CIPHER_TOTAL_CHARS = 16384
+MAX_STATIC_CIPHER_CANDIDATES = 16
 SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
 
 
@@ -153,6 +154,7 @@ def check(apk, mapping):
         "so_plaintext_hits": so["so_plaintext_hits"],
         "own_so_has_symtab": so["own_so_has_symtab"],
         "cipher_total_chars": cipher_total,
+        "static_cipher_candidates": len(cipher_candidates(strings, entries)),
         "shell_markers": shell_hits,
         "sensitive_plaintext_hits": hits,
         "mapping_classes": len(pairs),
@@ -168,6 +170,7 @@ def check(apk, mapping):
         and not so["so_plaintext_hits"]
         and not so["own_so_has_symtab"]
         and cipher_total <= MAX_CIPHER_TOTAL_CHARS
+        and report["static_cipher_candidates"] <= MAX_STATIC_CIPHER_CANDIDATES
         and "InMemoryDexClassLoader" not in shell_hits
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
@@ -187,16 +190,24 @@ def compare(apk_a, map_a, apk_b, map_b):
     classes_a = class_descriptors(strings_a) - kept
     classes_b = class_descriptors(strings_b) - kept
     class_report = compare_string_sets(classes_a, classes_b)
-    cipher_report = compare_string_sets(
-        cipher_candidates(strings_a, entries),
-        cipher_candidates(strings_b, entries),
-    )
+    cipher_a = cipher_candidates(strings_a, entries)
+    cipher_b = cipher_candidates(strings_b, entries)
+    targets_a = set(parse_mapping(map_a).values())
+    targets_b = set(parse_mapping(map_b).values())
+    target_report = compare_string_sets(targets_a, targets_b)
     report = {
         "nonkept_class_descriptors": class_report,
-        "sensitive_ciphertext_candidates": cipher_report,
+        "mapping_target_names": target_report,
+        # 多态生成：静态密文串应接近零（只剩第三方库的 hex 哈希）
+        "static_cipher_candidates": {"a": len(cipher_a), "b": len(cipher_b)},
     }
     print(json.dumps(report, ensure_ascii=False, indent=1))
-    ok = class_report["drift_rate"] >= 0.9 and cipher_report["drift_rate"] >= 0.9
+    ok = (
+        class_report["drift_rate"] >= 0.9
+        and target_report["drift_rate"] >= 0.9
+        and len(cipher_a) <= MAX_STATIC_CIPHER_CANDIDATES
+        and len(cipher_b) <= MAX_STATIC_CIPHER_CANDIDATES
+    )
     print("DRIFT PASS" if ok else "DRIFT FAIL：两包未全漂移，不发包")
     return 0 if ok else 1
 

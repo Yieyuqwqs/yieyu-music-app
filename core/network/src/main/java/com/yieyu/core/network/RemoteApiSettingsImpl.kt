@@ -29,13 +29,13 @@ class RemoteApiSettingsImpl @Inject constructor(
         // 用户显式保存的地址（含 http://127.0.0.1:1101 本地网关）原样生效，不回落云端。
         val stored = prefs.getString(KEY_BASE_URL, null)
         return stored?.takeIf { storedGatewayCustomized() }
-            ?.let(::normalize) ?: normalize(SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED))
+            ?.let(::normalize) ?: normalize(ExternalStrings.baseUrl)
     }
 
     override fun apiKey(): String =
         cleanCredential(prefs.getString(KEY_API_KEY, null)
             // 构建期注入的默认密钥以编码形态进 BuildConfig（dex 不落明文，见 build.gradle.kts）
-            ?: ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED))
+            ?: ExternalStrings.apiKey)
 
     override fun gatewayCardKey(): String {
         val stored = cleanCredential(
@@ -66,7 +66,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun keyHeader(): String =
-        cleanHeaderName(prefs.getString(KEY_HEADER, null) ?: SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_KEY_HEADER_OBFUSCATED))
+        cleanHeaderName(prefs.getString(KEY_HEADER, null) ?: ExternalStrings.keyHeader)
 
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
@@ -81,7 +81,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     private fun storedGatewayCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
         storedBase = prefs.getString(KEY_BASE_URL, null),
         explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
-        defaultBase = SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED),
+        defaultBase = ExternalStrings.baseUrl,
         legacyFactoryBase = LEGACY_LOOPBACK_BASE,
         hasExplicitCompanionConfig = hasExplicitCompanionConfig(),
     )
@@ -97,12 +97,12 @@ class RemoteApiSettingsImpl @Inject constructor(
         val keyDiffers = prefs.contains(KEY_API_KEY) &&
             cleanCredential(prefs.getString(KEY_API_KEY, null).orEmpty()) !=
             cleanCredential(
-                ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED),
+                ExternalStrings.apiKey,
             )
         val storedHeader = prefs.getString(KEY_HEADER, null)?.trim()
         val headerDiffers = !storedHeader.isNullOrEmpty() &&
             !storedHeader.equals(
-                SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_KEY_HEADER_OBFUSCATED).trim(), ignoreCase = true,
+                ExternalStrings.keyHeader.trim(), ignoreCase = true,
             )
         val inQueryDiffers = prefs.contains(KEY_IN_QUERY) &&
             prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY) !=
@@ -119,7 +119,7 @@ class RemoteApiSettingsImpl @Inject constructor(
             // 不能把默认值当用户自定义落盘（远程改默认跟不上）
             val custom = normalized.takeIf {
                 baseUrl.isNotBlank() &&
-                    it != normalize(SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED))
+                    it != normalize(ExternalStrings.baseUrl)
             }
             custom?.let {
                 putString(KEY_BASE_URL, it)
@@ -192,7 +192,7 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     /** 空白/非法一律回落默认；返回的地址**不带**结尾斜杠（拼接由协议层统一负责） */
     private fun normalize(url: String): String {
-        val candidate = url.trim().ifBlank { SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED).trim() }
+        val candidate = url.trim().ifBlank { ExternalStrings.baseUrl.trim() }
         val normalized = SourceProtocol.normalizeBase(candidate)
         return normalized.ifBlank { DEFAULT_BASE_URL }
     }
