@@ -153,6 +153,11 @@ ALLOWED_ORIGINAL_DESCRIPTORS = {
     "Lcom/yieyu/music/TimeCapsuleBootReceiver;",
     "Lcom/yieyu/music/widget/NowPlayingWidgetProvider;",
     "Lcom/yieyu/core/nativebridge/NativeBind;",
+    # core:player 库 manifest 入口（服务/广播，系统按类名拉起）
+    "Lcom/yieyu/core/player/DualEarActionReceiver;",
+    "Lcom/yieyu/core/player/DualEarService;",
+    "Lcom/yieyu/core/player/service/NotificationActionReceiver;",
+    "Lcom/yieyu/core/player/service/PlaybackService;",
 }
 SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
 
