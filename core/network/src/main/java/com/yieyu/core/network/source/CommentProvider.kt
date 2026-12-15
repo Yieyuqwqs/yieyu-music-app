@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongComment
 import com.yieyu.core.domain.repository.CommentRepository
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -63,11 +64,11 @@ class CommentProvider @Inject constructor(
 
     private suspend fun netease(song: Song, page: Int, pageSize: Int): CommentResult {
         val root = http.getJsonObject(
-            "https://music.163.com/api/v1/resource/comments/" +
+            SensitiveStrings.music163ResourceComments +
                 "R_SO_4_${PlatformHttp.encode(song.id.trim())}" +
                 "?limit=$pageSize&offset=${page.toLong() * pageSize}",
             song.source.label,
-            headers = mapOf("Referer" to "https://music.163.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.neteaseOriginSlash),
         ) ?: throw SourceError(502, "网易云评论返回的不是 JSON")
         return parseNeteaseComments(root).toResult()
     }
@@ -76,12 +77,12 @@ class CommentProvider @Inject constructor(
         val numericId = qqNumericId(song)
             ?: throw SourceError(502, "QQ音乐歌曲 id 换算失败，评论暂时打不开")
         val root = http.getJsonObject(
-            "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg" +
+            SensitiveStrings.cYQqBaseFcgiGlobalCommentH5 +
                 "?biztype=1&topid=${PlatformHttp.encode(numericId)}" +
                 "&cmd=8&needmusiccrit=0&pagenum=$page&pagesize=$pageSize" +
                 "&format=json&cid=205360772&reqtype=2",
             song.source.label,
-            headers = mapOf("Referer" to "https://y.qq.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         ) ?: throw SourceError(502, "QQ音乐评论返回的不是 JSON")
         return parseQqComments(root).toResult()
     }
@@ -93,10 +94,10 @@ class CommentProvider @Inject constructor(
         val mid = song.id.trim()
         qqNumericIds[mid]?.let { return it }
         val root = http.getJsonObject(
-            "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg" +
+            SensitiveStrings.cYQqV8PlaySingleSong +
                 "?songmid=${PlatformHttp.encode(mid)}&tpl=yqq_song_detail&format=json",
             song.source.label,
-            headers = mapOf("Referer" to "https://y.qq.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         ) ?: return null
         val numericId = parseQqNumericId(root, mid) ?: return null
         qqNumericIds[mid] = numericId
@@ -106,12 +107,12 @@ class CommentProvider @Inject constructor(
     private suspend fun kuwo(song: Song, page: Int, pageSize: Int): CommentResult {
         val sid = song.id.trim().removePrefix("MUSIC_")
         val root = http.getJsonObject(
-            "https://comment.kuwo.cn/com.s?f=web&type=get_comment&aapiver=1" +
+            "${SensitiveStrings.commentKuwo}?f=web&type=get_comment&aapiver=1" +
                 "&prod=kwplayer_ar_9.2.2.1&digest=15&sid=${PlatformHttp.encode(sid)}" +
                 "&start=${page.toLong() * pageSize}&msgflag=1&count=$pageSize" +
                 "&newver=3&uid=0",
             song.source.label,
-            headers = mapOf("Referer" to "https://www.kuwo.cn/"),
+            headers = mapOf("Referer" to SensitiveStrings.kuwoOrigin),
         ) ?: throw SourceError(502, "酷我评论返回的不是 JSON")
         return parseKuwoComments(root, page, pageSize).toResult()
     }
@@ -127,7 +128,7 @@ class CommentProvider @Inject constructor(
         // UI 不会再请求下一页；真被请求到就如实回空，不重复首页冒充新页
         page.takeIf { it <= 0 } ?: return CommentResult.Empty()
         val root = http.getJsonObject(
-            "https://api.bilibili.com/x/v2/reply?type=1" +
+            "${SensitiveStrings.bilibiliReply}?type=1" +
                 "&oid=${PlatformHttp.encode(aid)}&pn=1&ps=$pageSize&sort=2",
             song.source.label,
             headers = mapOf(
@@ -135,7 +136,7 @@ class CommentProvider @Inject constructor(
                 "User-Agent" to
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                "Referer" to "https://www.bilibili.com/video/${song.id.trim()}",
+                "Referer" to "${SensitiveStrings.bilibiliVideo}${song.id.trim()}",
             ),
         ) ?: throw SourceError(502, "哔哩哔哩评论返回的不是 JSON")
         return parseBilibiliComments(root).toResult()

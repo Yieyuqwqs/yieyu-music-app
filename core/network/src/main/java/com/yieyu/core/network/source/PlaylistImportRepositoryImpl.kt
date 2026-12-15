@@ -6,6 +6,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaylistImportException
 import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.util.PlaylistImportLinkParser
+import com.yieyu.core.domain.util.SensitiveStrings
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,7 +51,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         while (songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
-                    "http://mobilecdn.kugou.com/api/v3/special/song?format=json" +
+                    "${SensitiveStrings.mobilecdnKugouSpecialSong}?format=json" +
                         "&specialid=$id&page=$page&pagesize=$KUGOU_PAGE_SIZE" +
                         "&area_code=1&plat=0&version=9108",
                     "酷狗音乐",
@@ -97,7 +98,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         val root = try {
             http.getJsonObject(
                 KugouGateway.signedUrl(
-                    "/v4/get_list_all_file",
+                    SensitiveStrings.kugouGetListAllFile,
                     session[0],
                     session[1],
                     mapOf("listid" to id, "page" to "1", "pagesize" to MAX_TRACKS.toString()),
@@ -128,7 +129,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         while (songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
-                    "https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id" +
+                    "${SensitiveStrings.nplserverKuwoPlSvc}?op=getlistinfo&pid=$id" +
                         "&pn=$pn&rn=$KUWO_PAGE_SIZE&encode=utf-8&keyset=pl2012" +
                         "&identity=kuwo&pcmp4=1&vipver=MUSIC_9.1.1.2_W1&newver=1",
                     "酷我音乐",
@@ -171,14 +172,14 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         while (songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
-                    "https://api.bilibili.com/x/v3/fav/resource/list" +
+                    SensitiveStrings.bilibiliFavResourceList +
                         "?media_id=$id&pn=$pn&ps=$BILIBILI_PAGE_SIZE&platform=web",
                     "哔哩哔哩",
                     headers = mapOf(
                         "User-Agent" to
                             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                        "Referer" to "https://space.bilibili.com/",
+                        "Referer" to SensitiveStrings.spaceBilibili,
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -251,12 +252,12 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         val songs = ArrayList<Song>()
         var begin = 0
         while (true) {
-            val url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg" +
+            val url = SensitiveStrings.cYQqQzoneUccGetcdinfoByidsCp +
                 "?type=1&json=1&utf8=1&onlysong=0&new_format=1" +
                 "&${PlaylistImportLinkParser.QQ_DISSTID_PARAM}=$id" +
                 "&song_begin=$begin&song_num=$QQ_PAGE_SIZE&format=json"
             val root = try {
-                http.getJsonObject(url, "QQ音乐", headers = mapOf("Referer" to "https://y.qq.com/"))
+                http.getJsonObject(url, "QQ音乐", headers = mapOf("Referer" to SensitiveStrings.qqOrigin))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: SourceError) {
@@ -384,7 +385,7 @@ internal fun parseQqPlaylistPage(root: JsonObject): QqPlaylistPage? {
             artistId = singers.firstOrNull()?.str("mid")?.takeIf { it.isNotBlank() },
             // 专辑封面拼法实测可用；没有 albummid 就留空，不编造
             coverUrl = albumMid?.let {
-                "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg"
+                "${SensitiveStrings.yGtimgMusicPhotoNewT002R300x300M000}$it.jpg"
             },
             durationMs = ((item.long("interval") ?: 0L).coerceAtLeast(0L)) * 1000L,
             source = MusicPlatform.QQ,

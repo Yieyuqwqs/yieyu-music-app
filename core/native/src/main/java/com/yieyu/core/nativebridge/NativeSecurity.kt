@@ -23,6 +23,9 @@ object NativeSecurity {
         false
     }
 
+    /** 敏感常量密钥的 native 半边（域层 SensitiveStrings 反射取，类名 keep 钉死） */
+    fun keyShare(): ByteArray = NativeKeyShare.share()
+
     /** hex 密文还原；native 不可用/失败时回退纯 Kotlin 同算法 */
     fun decode(hex: String, seed: Int = ObfuscatedStrings.seed): String =
         nativeOrFallback({ nativeDecode(hex, seed) }) {

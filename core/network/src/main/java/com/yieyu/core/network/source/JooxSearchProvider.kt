@@ -2,6 +2,7 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.account.CookieHeaders
 import com.yieyu.core.network.account.PlatformAccountStore
 import java.util.Base64
@@ -31,7 +32,7 @@ class JooxSearchProvider @Inject constructor(
             com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
         ))
         val text = http.getText(
-            "https://api.joox.com/web-fcgi-bin/web_search" +
+            SensitiveStrings.jooxWebFcgiWebSearch +
                 "?country=$country&lang=${jooxLang(country)}" +
                 "&sin=$sin&ein=${sin + size - 1}" +
                 "&search_input=${PlatformHttp.encode(keyword.trim())}",
@@ -58,8 +59,8 @@ class JooxSearchProvider @Inject constructor(
 
     companion object {
         val JOOX_HEADERS: Map<String, String> = mapOf(
-            "Referer" to "https://www.joox.com/",
-            "Origin" to "https://www.joox.com",
+            "Referer" to SensitiveStrings.jooxOriginSlash,
+            "Origin" to SensitiveStrings.jooxOrigin,
         )
     }
 }
@@ -99,7 +100,7 @@ private fun loggedInSuffix(loggedIn: Boolean, yes: String, no: String): String =
 
 /** web_get_songinfo 地址。 */
 internal fun jooxSongInfoUrl(songId: String, country: String, wmid: String?): String {
-    val base = "https://api.joox.com/web-fcgi-bin/web_get_songinfo" +
+    val base = SensitiveStrings.jooxWebFcgiWebGetSonginfo +
         "?country=$country&lang=${jooxLang(country)}" +
         "&from_type=-1&channel_id=-1" +
         "&songid=${PlatformHttp.encode(songId)}" +

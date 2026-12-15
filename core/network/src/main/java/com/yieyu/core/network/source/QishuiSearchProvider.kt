@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -23,7 +24,7 @@ class QishuiSearchProvider @Inject constructor(
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
         page.coerceAtLeast(1).takeIf { it == 1 }?.let {
             val root = http.getJsonObject(
-                "$BASE/search/all?q=${PlatformHttp.encode(keyword.trim())}" +
+                "${SensitiveStrings.qishuiLunaPcSearchAll}?q=${PlatformHttp.encode(keyword.trim())}" +
                     "&cursor=0&search_method=input&$COMMON",
                 platform.label,
             ) ?: throw SourceError(502, "汽水音乐搜索返回的不是 JSON")
@@ -46,7 +47,7 @@ class QishuiSearchProvider @Inject constructor(
         for (playlistId in batch) {
             val detail = try {
                 http.getJsonObject(
-                    "$BASE/playlist/detail?playlist_id=${PlatformHttp.encode(playlistId)}" +
+                    "${SensitiveStrings.qishuiLunaPcPlaylistDetail}?playlist_id=${PlatformHttp.encode(playlistId)}" +
                         "&cursor=0&cnt=20&$COMMON",
                     platform.label,
                 )
@@ -70,7 +71,7 @@ class QishuiSearchProvider @Inject constructor(
 
     override suspend fun suggest(keyword: String): List<String> = try {
         val root = http.getJsonObject(
-            "$BASE/search/playlist?q=${PlatformHttp.encode(keyword.trim())}" +
+            "${SensitiveStrings.qishuiLunaPcSearchPlaylist}?q=${PlatformHttp.encode(keyword.trim())}" +
                 "&cursor=0&search_method=input&$COMMON",
             platform.label,
         )
@@ -83,7 +84,7 @@ class QishuiSearchProvider @Inject constructor(
 
     private suspend fun searchPlaylists(keyword: String): List<String> {
         val root = http.getJsonObject(
-            "$BASE/search/playlist?q=${PlatformHttp.encode(keyword.trim())}" +
+            "${SensitiveStrings.qishuiLunaPcSearchPlaylist}?q=${PlatformHttp.encode(keyword.trim())}" +
                 "&cursor=0&search_method=input&$COMMON",
             platform.label,
         ) ?: throw SourceError(502, "汽水音乐搜索返回的不是 JSON")
@@ -91,8 +92,8 @@ class QishuiSearchProvider @Inject constructor(
     }
 
     private companion object {
-        const val BASE = "https://api.qishui.com/luna/pc"
-        const val COMMON = "aid=386088&device_platform=web&channel=pc_web"
+        val BASE: String get() = SensitiveStrings.qishuiLunaPc
+        val COMMON: String get() = SensitiveStrings.qishuiCommonQuery
         const val PLAYLISTS_PER_PAGE = 3
     }
 }

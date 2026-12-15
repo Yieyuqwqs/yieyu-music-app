@@ -6,6 +6,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.util.ObfuscatedStrings
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -28,7 +29,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         // 用户显式保存的地址（含 http://127.0.0.1:1101 本地网关）原样生效，不回落云端。
         val stored = prefs.getString(KEY_BASE_URL, null)
         return stored?.takeIf { storedGatewayCustomized() }
-            ?.let(::normalize) ?: normalize(BuildConfig.MUSIC_API_BASE_URL)
+            ?.let(::normalize) ?: normalize(SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED))
     }
 
     override fun apiKey(): String =
@@ -65,7 +66,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun keyHeader(): String =
-        cleanHeaderName(prefs.getString(KEY_HEADER, null) ?: BuildConfig.MUSIC_API_KEY_HEADER)
+        cleanHeaderName(prefs.getString(KEY_HEADER, null) ?: SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_KEY_HEADER_OBFUSCATED))
 
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
@@ -80,7 +81,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     private fun storedGatewayCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
         storedBase = prefs.getString(KEY_BASE_URL, null),
         explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
-        defaultBase = BuildConfig.MUSIC_API_BASE_URL,
+        defaultBase = SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED),
         legacyFactoryBase = LEGACY_LOOPBACK_BASE,
         hasExplicitCompanionConfig = hasExplicitCompanionConfig(),
     )
@@ -101,7 +102,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         val storedHeader = prefs.getString(KEY_HEADER, null)?.trim()
         val headerDiffers = !storedHeader.isNullOrEmpty() &&
             !storedHeader.equals(
-                BuildConfig.MUSIC_API_KEY_HEADER.trim(), ignoreCase = true,
+                SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_KEY_HEADER_OBFUSCATED).trim(), ignoreCase = true,
             )
         val inQueryDiffers = prefs.contains(KEY_IN_QUERY) &&
             prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY) !=
@@ -118,7 +119,7 @@ class RemoteApiSettingsImpl @Inject constructor(
             // 不能把默认值当用户自定义落盘（远程改默认跟不上）
             val custom = normalized.takeIf {
                 baseUrl.isNotBlank() &&
-                    it != normalize(BuildConfig.MUSIC_API_BASE_URL)
+                    it != normalize(SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED))
             }
             custom?.let {
                 putString(KEY_BASE_URL, it)
@@ -191,7 +192,7 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     /** 空白/非法一律回落默认；返回的地址**不带**结尾斜杠（拼接由协议层统一负责） */
     private fun normalize(url: String): String {
-        val candidate = url.trim().ifBlank { BuildConfig.MUSIC_API_BASE_URL.trim() }
+        val candidate = url.trim().ifBlank { SensitiveStrings.decryptExternal(BuildConfig.MUSIC_API_BASE_URL_OBFUSCATED).trim() }
         val normalized = SourceProtocol.normalizeBase(candidate)
         return normalized.ifBlank { DEFAULT_BASE_URL }
     }
@@ -204,7 +205,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_GATEWAY_CARD_KEY = "gateway_card_key"
 
         /** 旧版明文卡密键（authst），仅作升级迁移读取，搬完即删 */
-        const val KEY_LEGACY_AUTHST = "authst"
+        val KEY_LEGACY_AUTHST: String get() = SensitiveStrings.authstField
 
         const val KEY_BASE_URL = "base_url"
 
@@ -219,10 +220,10 @@ class RemoteApiSettingsImpl @Inject constructor(
 
         /** 默认解析服务。以前默认是本机 LX-Source 网关（`http://127.0.0.1:1101`），
          * 但手机上没有那个网关，装完就是"连不上解析服务" —— 这才是"放不了歌"最省事的复现条件。 */
-        const val DEFAULT_BASE_URL = "https://c.wwwweb.top"
+        val DEFAULT_BASE_URL: String get() = SensitiveStrings.gatewayDefault
 
         /** 旧版出厂默认（本机 LX-Source 网关），仅作迁移识别 */
-        const val LEGACY_LOOPBACK_BASE = "http://127.0.0.1:1101"
+        val LEGACY_LOOPBACK_BASE: String get() = SensitiveStrings.legacyLoopbackGateway
 
         const val MAX_CREDENTIAL_LENGTH = 1024
         val HEADER_TOKEN_CHARS: Set<Char> =

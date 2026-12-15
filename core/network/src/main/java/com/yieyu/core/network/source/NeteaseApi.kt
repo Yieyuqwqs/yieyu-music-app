@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.util.SensitiveStrings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -62,7 +63,7 @@ class NeteaseApi @Inject constructor(
         // page/pageSize 不钳制时 offset 会 Int 溢出成负数，服务端回的东西就没法看了
         val offset = ((page.coerceIn(1, 10_000) - 1).toLong() * size).coerceAtMost(Int.MAX_VALUE.toLong())
         val body = get(
-            "/api/search/get?s=${encode(kw)}&type=1&limit=$size&offset=$offset",
+            "${SensitiveStrings.neteaseSearchGet}?s=${encode(kw)}&type=1&limit=$size&offset=$offset",
         ) ?: throw SourceError(502, "网易云搜索返回的不是 JSON")
         return parseSearch(body).withCovers()
     }
@@ -74,7 +75,7 @@ class NeteaseApi @Inject constructor(
             ?: return NeteasePage(emptyList(), 0)
         val size = pageSize.coerceIn(1, 100)
         val body = get(
-            "/api/search/get?s=${encode(kw)}&type=1006&limit=$size&offset=0",
+            "${SensitiveStrings.neteaseSearchGet}?s=${encode(kw)}&type=1006&limit=$size&offset=0",
         ) ?: return NeteasePage(emptyList(), 0)
         return parseSearch(body).withCovers()
     }
@@ -89,7 +90,7 @@ class NeteaseApi @Inject constructor(
         com.yieyu.core.domain.model.AlbumSummary,
         > {
         val (kw, size, offset) = searchWindow(keyword, page, pageSize)
-        val body = get("/api/search/get?s=${encode(kw)}&type=10&limit=$size&offset=$offset")
+        val body = get("${SensitiveStrings.neteaseSearchGet}?s=${encode(kw)}&type=10&limit=$size&offset=$offset")
             ?: throw SourceError(502, "网易云专辑搜索返回的不是 JSON")
         return parseAlbumSearch(body, page.coerceIn(1, 10_000), size)
     }
@@ -102,7 +103,7 @@ class NeteaseApi @Inject constructor(
         com.yieyu.core.domain.model.ArtistSummary,
         > {
         val (kw, size, offset) = searchWindow(keyword, page, pageSize)
-        val body = get("/api/search/get?s=${encode(kw)}&type=100&limit=$size&offset=$offset")
+        val body = get("${SensitiveStrings.neteaseSearchGet}?s=${encode(kw)}&type=100&limit=$size&offset=$offset")
             ?: throw SourceError(502, "网易云歌手搜索返回的不是 JSON")
         return parseArtistSearch(body, page.coerceIn(1, 10_000), size)
     }
@@ -115,7 +116,7 @@ class NeteaseApi @Inject constructor(
         com.yieyu.core.domain.model.OnlinePlaylist,
         > {
         val (kw, size, offset) = searchWindow(keyword, page, pageSize)
-        val body = get("/api/search/get?s=${encode(kw)}&type=1000&limit=$size&offset=$offset")
+        val body = get("${SensitiveStrings.neteaseSearchGet}?s=${encode(kw)}&type=1000&limit=$size&offset=$offset")
             ?: throw SourceError(502, "网易云歌单搜索返回的不是 JSON")
         return parsePlaylistSearch(body, page.coerceIn(1, 10_000), size)
     }
@@ -132,7 +133,7 @@ class NeteaseApi @Inject constructor(
     suspend fun suggest(keyword: String): List<String> {
         keyword.takeIf { it.isNotBlank() } ?: return emptyList()
         val body = try {
-            get("/api/search/suggest/web?s=${encode(keyword.trim())}")
+            get("${SensitiveStrings.neteaseSearchSuggest}?s=${encode(keyword.trim())}")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -144,7 +145,7 @@ class NeteaseApi @Inject constructor(
     /** 热搜词：公开接口匿名可得；失败返回空，界面如实不展示 */
     suspend fun hotKeywords(): List<String> {
         val body = try {
-            get("/api/search/hot?type=1111")
+            get("${SensitiveStrings.neteaseSearchHot}?type=1111")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -158,7 +159,7 @@ class NeteaseApi @Inject constructor(
     suspend fun lyric(songId: String): NeteaseLyric {
         val body = try {
             // v1 + yv=-1：这是拿到逐字歌词的条件（实测 2026-11-29）
-            get("/api/song/lyric/v1?id=${encode(songId)}&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1")
+            get("${SensitiveStrings.neteaseSongLyric}?id=${encode(songId)}&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -192,7 +193,7 @@ class NeteaseApi @Inject constructor(
         missing.chunked(DETAIL_BATCH).forEach { chunk ->
             val ids = chunk.joinToString(",") { encode(it.id) }
             val body = try {
-                get("/api/song/detail?ids=[$ids]")
+                get("${SensitiveStrings.neteaseSongDetail}?ids=[$ids]")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -210,13 +211,13 @@ class NeteaseApi @Inject constructor(
     // ---- 在线目录；这几个是 P1 新增的：发现页 / 歌单 / 专辑 / 歌手 / 榜单。
 
     suspend fun playlistDetail(id: String): NeteasePlaylistDetail? {
-        val body = get("/api/v6/playlist/detail?id=${encode(id)}") ?: return null
+        val body = get("${SensitiveStrings.neteasePlaylistDetail}?id=${encode(id)}") ?: return null
         return parsePlaylistDetail(body)
     }
 
     suspend fun personalizedPlaylists(limit: Int): List<NeteasePlaylistDetail> {
         val body = try {
-            get("/api/personalized/playlist?limit=${limit.coerceIn(1, 100)}")
+            get("${SensitiveStrings.neteasePersonalizedPlaylist}?limit=${limit.coerceIn(1, 100)}")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -227,7 +228,7 @@ class NeteaseApi @Inject constructor(
 
     suspend fun toplists(): List<NeteaseChart> {
         val body = try {
-            get("/api/toplist/detail")
+            get(SensitiveStrings.neteaseToplistDetail)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -244,7 +245,7 @@ class NeteaseApi @Inject constructor(
         val byId = HashMap<String, NeteaseSong>()
         wanted.chunked(DETAIL_BATCH).forEach { chunk ->
             val body = try {
-                get("/api/song/detail?ids=[${chunk.joinToString(",") { encode(it) }}]")
+                get("${SensitiveStrings.neteaseSongDetail}?ids=[${chunk.joinToString(",") { encode(it) }}]")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -258,12 +259,12 @@ class NeteaseApi @Inject constructor(
 
     suspend fun albumDetail(id: String): NeteaseAlbumDetail? {
         // v1 接口实测更稳（老接口偶发 -462 验证墙）；曲目在顶层 songs，解析已兼容
-        val body = get("/api/v1/album/${encode(id)}") ?: return null
+        val body = get("${SensitiveStrings.neteaseAlbum}${encode(id)}") ?: return null
         return parseAlbumDetail(body)
     }
 
     suspend fun artistDetail(id: String): NeteaseArtistDetail? {
-        val body = get("/api/v1/artist/${encode(id)}") ?: return null
+        val body = get("${SensitiveStrings.neteaseArtist}${encode(id)}") ?: return null
         return parseArtistDetail(body)
     }
 
@@ -271,7 +272,7 @@ class NeteaseApi @Inject constructor(
      * introduction?id=` 匿名可达；拉失败返回空，百科是增益信息，不能让歌手页整页挂掉。 */
     suspend fun artistIntroduction(id: String): List<NeteaseWikiSection> {
         val body = try {
-            get("/api/artist/introduction?id=${encode(id)}")
+            get("${SensitiveStrings.neteaseArtistIntroduction}?id=${encode(id)}")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -282,7 +283,7 @@ class NeteaseApi @Inject constructor(
 
     suspend fun artistAlbums(id: String, limit: Int = 30): List<NeteaseAlbumMeta> {
         val body = try {
-            get("/api/artist/albums/${encode(id)}?limit=${limit.coerceIn(1, 100)}&offset=0")
+            get("${SensitiveStrings.neteaseArtistAlbums}${encode(id)}?limit=${limit.coerceIn(1, 100)}&offset=0")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -297,7 +298,7 @@ class NeteaseApi @Inject constructor(
         val text = http.getText(
             NETEASE_BASE + pathAndQuery,
             "网易云",
-            headers = mapOf("Referer" to "https://music.163.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.neteaseOriginSlash),
         )
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
         // 网易云业务码：HTTP 200 里也可能带 code=-460（风控）/404 等，
@@ -328,7 +329,7 @@ class NeteaseApi @Inject constructor(
         /** 一次批量查详情最多带多少个 id（实测 50 稳定） */
         const val DETAIL_BATCH = 50
 
-        const val NETEASE_BASE = "https://music.163.com"
+        val NETEASE_BASE: String get() = SensitiveStrings.neteaseOrigin
     }
 }
 

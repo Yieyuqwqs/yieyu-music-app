@@ -7,6 +7,7 @@ import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.CredentialPurpose
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.account.CookieHeaders
 import com.yieyu.core.network.account.PlatformAccountStore
 import javax.inject.Inject
@@ -122,10 +123,10 @@ class DirectPlayResolver @Inject constructor(
         tiers: List<QqTier>,
     ): QqVkeyBatch {
         val text = http.postText(
-            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            SensitiveStrings.uYQqMusicu,
             MusicPlatform.QQ.label,
             body = qqVkeyRequestBody(mid, uin, musickey, tiers, qqGuid()),
-            headers = mapOf("Referer" to "https://y.qq.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         )
         val root = PlatformHttp.parseJsonObject(text, json)
             ?: throw SourceError(502, "QQ 取流返回的不是 JSON")
@@ -213,7 +214,7 @@ class DirectPlayResolver @Inject constructor(
                     ?: "0",
             ),
             MusicPlatform.KUGOU.label,
-            headers = mapOf("Referer" to "https://www.kugou.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.kugouOrigin),
         )
         root?.let { parseKugouSongInfo(it, song.durationMs) }
             ?: KugouSongInfoResult(null, null)
@@ -226,7 +227,7 @@ class DirectPlayResolver @Inject constructor(
     /** playInfo 原始响应；cookie 只在 https + kugou.com 白名单时注入 */
     private suspend fun kugouPlayInfoRoot(hash: String): JsonObject =
         http.getJsonObject(
-            "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo" +
+            "${SensitiveStrings.mKugouAppIGetSongInfo}?cmd=playInfo" +
                 "&hash=${PlatformHttp.encode(hash)}",
             MusicPlatform.KUGOU.label,
         ) ?: throw SourceError(502, "酷狗播放接口返回的不是 JSON")
@@ -265,7 +266,7 @@ class DirectPlayResolver @Inject constructor(
         // 属性：选分P/重复播放时走进程内缓存，串行步 2 → 1
         val pages = BilibiliPagelistCache.get(bvid) ?: run {
             val pageRoot = http.getJsonObject(
-                "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
+                "${SensitiveStrings.bilibiliPlayerPagelist}?bvid=${PlatformHttp.encode(bvid)}",
                 MusicPlatform.BILIBILI.label,
                 headers = BILIBILI_DESKTOP_HEADERS,
             ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
@@ -281,7 +282,7 @@ class DirectPlayResolver @Inject constructor(
         // qn/fnval 按用户音质档位：高档位带杜比音频位请求 Hi-Res/杜比节点
         val params = bilibiliPlayParams(quality)
         val playRoot = http.getJsonObject(
-            "https://api.bilibili.com/x/player/playurl?bvid=${PlatformHttp.encode(bvid)}" +
+            "${SensitiveStrings.bilibiliPlayerPlayurl}?bvid=${PlatformHttp.encode(bvid)}" +
                 "&cid=${target.cid}&fnval=${params.fnval}&fourk=${params.fourk}&qn=${params.qn}",
             MusicPlatform.BILIBILI.label,
             headers = BILIBILI_DESKTOP_HEADERS,
@@ -298,8 +299,8 @@ class DirectPlayResolver @Inject constructor(
         // 登录 cookie 由 PlatformHttp 按白名单注入：
         // https + qishui.com 后缀才发（api.qishui.com 命中），CDN/网关拿不到；登录后预期回全曲。
         val root = http.getJsonObject(
-            "https://api.qishui.com/luna/h5/track_v2?track_id=${PlatformHttp.encode(trackId)}" +
-                "&aid=386088&device_platform=web&channel=pc_web",
+            "${SensitiveStrings.qishuiLunaH5Track}?track_id=${PlatformHttp.encode(trackId)}" +
+                "&${SensitiveStrings.qishuiCommonQuery}",
             MusicPlatform.QISHUI.label,
         ) ?: throw SourceError(502, "汽水播放接口返回的不是 JSON")
         return when (val result = parseQishuiTrackPlayer(root, quality, json)) {
@@ -403,7 +404,7 @@ internal fun qqVkeyRequestBody(
         put("cv", 0)
         put("uin", uin)
         // musickey 只发往 u.y.qq.com（本请求），不进网关/日志
-        put("authst", musickey)
+        put(SensitiveStrings.authstField, musickey)
     })
     put("req_0", buildJsonObject {
         put("module", "vkey.GetVkeyServer")

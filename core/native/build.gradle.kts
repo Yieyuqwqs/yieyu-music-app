@@ -53,3 +53,47 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.media3.common)
 }
+
+// 密钥半边生成（混淆漂移 B）：debug 变体供 JVM 单测，release 只在 .so。
+val obfuscationSeed: String = System.getenv("OBFUSCATION_SEED") ?: ""
+val obfuscationCommit: String =
+    System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
+            .start().inputStream.bufferedReader().readText().trim()
+            .ifBlank { "local" }
+val nativeShareGenDir = layout.buildDirectory.dir("generated/obfuscation/native-share")
+
+val generateNativeKeyShare by tasks.registering(Exec::class) {
+    inputs.property("seed", obfuscationSeed)
+    inputs.property("commit", obfuscationCommit)
+    inputs.file(rootProject.file("scripts/obfuscation.py"))
+    outputs.dir(nativeShareGenDir)
+    environment("OBFUSCATION_SEED", obfuscationSeed)
+    environment("OBFUSCATION_COMMIT", obfuscationCommit)
+    commandLine(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
+        "native-share", nativeShareGenDir.get().asFile.absolutePath,
+    )
+}
+
+android {
+    sourceSets {
+        getByName("debug") {
+            java.srcDir(nativeShareGenDir.map { it.dir("debug") })
+        }
+        getByName("release") {
+            java.srcDir(nativeShareGenDir.map { it.dir("release") })
+        }
+    }
+    defaultConfig {
+        externalNativeBuild {
+            cmake {
+                arguments += "-DYIEYU_GENERATED_DIR=" +
+                    nativeShareGenDir.get().asFile.absolutePath
+            }
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") }
+    .configureEach { dependsOn(generateNativeKeyShare) }

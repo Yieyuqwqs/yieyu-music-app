@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""出包反编译审计门禁（2026-12-15 夜雨拍板）。
+
+直接解析 APK 内 dex 字符串表（jadx 搜到的就是这张表）+ R8 mapping：
+敏感串明文、类名漂移/repackage 是否生效、两包对比漂移率。
+不达标退出码非零，CI 不发包。逻辑骨架可读性由 jadx 抽样报告如实呈现，
+本脚本不夸大：它只证明命名与接口串不可复用。
+用法：check <apk> <mapping> / compare <apkA> <mapA> <apkB> <mapB>
+"""
+
+import json
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from obfuscation import load_inventory  # noqa: E402
+
+
+def dex_strings(data):
+    """解析 dex string_ids 表 → 全部字符串（MUTF-8 近似解码足够审计）。"""
+    if len(data) < 0x70 or not data.startswith(b"dex\n"):
+        return set()
+    size, offset = struct.unpack_from("<II", data, 0x38)
+    strings = set()
+    for i in range(size):
+        (at,) = struct.unpack_from("<I", data, offset + i * 4)
+        pos = at
+        while data[pos] & 0x80:
+            pos += 1
+        pos += 1
+        end = data.index(b"\x00", pos)
+        strings.add(data[pos:end].decode("utf-8", "replace"))
+    return strings
+
+
+def build_test_dex(strings):
+    """构造最小 dex（仅字符串表）供守卫测试真跑解析器。"""
+    header = bytearray(0x70)
+    header[:8] = b"dex\n035\x00"
+    ids_offset = 0x70
+    data_offset = ids_offset + len(strings) * 4
+    blob = bytearray()
+    offsets = []
+    for text in strings:
+        offsets.append(data_offset + len(blob))
+        raw = text.encode()
+        blob.append(len(raw))
+        blob += raw + b"\x00"
+    struct.pack_into("<II", header, 0x38, len(strings), ids_offset)
+    ids = b"".join(struct.pack("<I", o) for o in offsets)
+    return bytes(header) + ids + bytes(blob)
+
+
+def apk_strings(apk_path):
+    strings = set()
+    with zipfile.ZipFile(apk_path) as zf:
+        for name in zf.namelist():
+            if name.startswith("classes") and name.endswith(".dex"):
+                strings |= dex_strings(zf.read(name))
+    return strings
+
+
+def plaintext_hits(strings, values):
+    """敏感串明文命中：长串子串匹配，短字段名精确匹配防误报（monkey⊃ekey）。"""
+    hits = []
+    for value in values:
+        found = value in strings or (
+            len(value) >= 8 and any(value in s for s in strings)
+        )
+        if found:
+            hits.append(value)
+    return hits
+
+
+def class_descriptors(strings):
+    return {
+        s for s in strings
+        if len(s) > 2 and s.startswith("L") and s.endswith(";") and "/" in s
+    }
+
+
+def parse_mapping(path):
+    pairs = {}
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        if line and not line[0].isspace() and " -> " in line and line.endswith(":"):
+            orig, obf = line[:-1].split(" -> ")
+            pairs[orig] = obf
+    return pairs
+
+
+def compare_string_sets(a, b):
+    union = a | b
+    drift = 1 - len(a & b) / len(union) if union else 0.0
+    return {"a": len(a), "b": len(b), "common": len(a & b), "drift_rate": drift}
+
+
+def cipher_candidates(strings, entries):
+    """密文候选：长度与清单条目密文长度吻合的纯 hex 串。"""
+    lengths = {2 * (8 + len(e["value"].encode())) for e in entries}
+    hex_chars = set("0123456789abcdef")
+    return {
+        s for s in strings
+        if len(s) in lengths and set(s) <= hex_chars
+    }
+
+
+def check(apk, mapping):
+    entries = load_inventory()
+    strings = apk_strings(apk)
+    hits = plaintext_hits(strings, [e["value"] for e in entries])
+    pairs = parse_mapping(mapping)
+    renamed = {o: b for o, b in pairs.items() if o != b}
+    kept = {o for o, b in pairs.items() if o == b}
+    repackaged = [
+        b for b in renamed.values() if b.count(".") == 1
+    ]
+    descriptors = class_descriptors(strings)
+    original_names = sorted(
+        d for d in descriptors if d.startswith("Lcom/yieyu/")
+    )
+    report = {
+        "dex_strings": len(strings),
+        "sensitive_plaintext_hits": hits,
+        "mapping_classes": len(pairs),
+        "renamed_classes": len(renamed),
+        "kept_classes": len(kept),
+        "repackage_ratio": len(repackaged) / len(renamed) if renamed else 0.0,
+        "original_yieyu_descriptors_in_dex": len(original_names),
+        "original_yieyu_sample": original_names[:20],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    ok = (
+        not hits
+        and len(renamed) >= 1000
+        and report["repackage_ratio"] >= 0.8
+    )
+    print("AUDIT PASS" if ok else "AUDIT FAIL：敏感串明文或漂移未生效，不发包")
+    return 0 if ok else 1
+
+
+def compare(apk_a, map_a, apk_b, map_b):
+    entries = load_inventory()
+    strings_a, strings_b = apk_strings(apk_a), apk_strings(apk_b)
+    kept = {
+        "L" + name.replace(".", "/") + ";"
+        for name in parse_mapping(map_a)
+        if parse_mapping(map_a)[name] == name
+    }
+    classes_a = class_descriptors(strings_a) - kept
+    classes_b = class_descriptors(strings_b) - kept
+    class_report = compare_string_sets(classes_a, classes_b)
+    cipher_report = compare_string_sets(
+        cipher_candidates(strings_a, entries),
+        cipher_candidates(strings_b, entries),
+    )
+    report = {
+        "nonkept_class_descriptors": class_report,
+        "sensitive_ciphertext_candidates": cipher_report,
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    ok = class_report["drift_rate"] >= 0.9 and cipher_report["drift_rate"] >= 0.9
+    print("DRIFT PASS" if ok else "DRIFT FAIL：两包未全漂移，不发包")
+    return 0 if ok else 1
+
+
+def main(argv):
+    if argv[1] == "check":
+        return check(argv[2], argv[3])
+    return compare(argv[2], argv[3], argv[4], argv[5])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

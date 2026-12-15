@@ -43,4 +43,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
 
     testImplementation(libs.junit)
+    // JVM 单测取敏感常量密钥半边（debug 变体，不进 APK）
+    testImplementation(project(":core:native"))
 }

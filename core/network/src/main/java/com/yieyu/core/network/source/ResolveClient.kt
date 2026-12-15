@@ -5,6 +5,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.normalizeMusicId
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.config.RemoteConfigRepository
 import java.io.IOException
 import javax.inject.Inject
@@ -275,7 +276,7 @@ class ResolveClient internal constructor(
             put("quality", qualityWord)
             // 协议字段：IKUN 系靠它认网关卡密。值取用户自填卡密，空时回退 API_KEY（见 authst()）；
             // 两者都没配就是空串——实测默认服务空串/缺失都放行。
-            put("authst", authst())
+            put(SensitiveStrings.authstField, authst())
         }
         val base = baseUrlOrThrow()
         val body = postJson(SourceProtocol.ikunUrl(base), payload.toString())
@@ -297,7 +298,7 @@ class ResolveClient internal constructor(
         }
         // ekey 原样填入：字符串就原样收（含空串/空白），非字符串忽略；
         // 不 trim 不规范化，加密判定仍走 hasEkey 旧口径
-        val ekey = body.rawString("ekey")
+        val ekey = body.rawString(SensitiveStrings.ekeyField)
         val https = SourceProtocol.toHttps(url!!)
         return ResolvedPlay(
             url = https,
@@ -351,8 +352,8 @@ class ResolveClient internal constructor(
             val expi = (ext?.get("expi") as? JsonPrimitive)?.longOrNull
             // LX 网关同样原样透传 ekey（data 对象或 ext 里，字符串才收）；
             // 带 ekey 即按加密链兜底排序，不因通道不同提权
-            val ekey = (data as? JsonObject)?.rawString("ekey")
-                ?: ext?.rawString("ekey")
+            val ekey = (data as? JsonObject)?.rawString(SensitiveStrings.ekeyField)
+                ?: ext?.rawString(SensitiveStrings.ekeyField)
             val https = SourceProtocol.toHttps(url!!)
             ResolvedPlay(
                 url = https,
@@ -437,7 +438,7 @@ class ResolveClient internal constructor(
                     put("quality", "128k")
                     // 与正式请求同一形态（卡密优先、空回退 API_KEY），
                     // 避免探测被鉴权挡下误判服务类型
-                    put("authst", authst())
+                    put(SensitiveStrings.authstField, authst())
                 }.toString(),
             )
         }
@@ -486,7 +487,7 @@ class ResolveClient internal constructor(
                 append("网关拒绝了密钥（403")
                 server?.let { append("，服务端提示：$it") }
                 append("）。地址是通的，核对 设置 → 解析服务 里的 API_KEY；")
-                append("LX-Source 网关还要确认 KEY_HEADER 头名（一般 X-Request-Key）")
+                append("LX-Source 网关还要确认 KEY_HEADER 头名（一般 ${SensitiveStrings.gatewayKeyHeader}）")
                 append("与 KEY_IN_QUERY 形态和网关要求一致（两种只开一种）。")
             },
             error.cause,
@@ -513,7 +514,7 @@ class ResolveClient internal constructor(
         )
         return SourceProtocol.normalizeBase(configured)
             .takeIf { it.isNotBlank() }
-            ?: throw SourceError(400, "还没填解析服务地址：到「设置」填 BASE_URL（例 https://c.wwwweb.top）")
+            ?: throw SourceError(400, "还没填解析服务地址：到「设置」填 BASE_URL（例 ${SensitiveStrings.gatewayDefault}）")
     }
 
     private suspend fun postJson(url: String, body: String): JsonObject {

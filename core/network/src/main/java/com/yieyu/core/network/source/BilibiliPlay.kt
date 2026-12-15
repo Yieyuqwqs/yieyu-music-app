@@ -5,6 +5,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongPart
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.SongPartsRepository
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.network.account.PlatformAccountStore
 import javax.inject.Inject
@@ -23,7 +24,7 @@ internal val BILIBILI_DESKTOP_HEADERS = mapOf(
     "User-Agent" to
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Referer" to "https://www.bilibili.com/",
+    "Referer" to SensitiveStrings.bilibiliOrigin,
 )
 
 // 歌曲 id 形态：BVxxx（默认 P1）/ BVxxx#页码（选定的分P）
@@ -165,7 +166,7 @@ class BilibiliPartsRepository @Inject constructor(
         // 与播放链共用缓存：选完分P点播时 resolve 不再重拉 pagelist
         val pages = BilibiliPagelistCache.get(bvid) ?: run {
             val root = http.getJsonObject(
-                "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
+                "${SensitiveStrings.bilibiliPlayerPagelist}?bvid=${PlatformHttp.encode(bvid)}",
                 MusicPlatform.BILIBILI.label,
                 headers = BILIBILI_DESKTOP_HEADERS,
             ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")

@@ -2,6 +2,7 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -66,7 +67,7 @@ class QqSearchProvider @Inject constructor(
                 put("ct", 24)
                 put("cv", 0)
                 put("uin", uin)
-                put("authst", musickey)
+                put(SensitiveStrings.authstField, musickey)
             })
             put("req_0", kotlinx.serialization.json.buildJsonObject {
                 put("module", "music.search.SearchCgiService")
@@ -80,10 +81,10 @@ class QqSearchProvider @Inject constructor(
             })
         }.toString()
         val text = http.postText(
-            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            SensitiveStrings.uYQqMusicu,
             platform.label,
             body = body,
-            headers = mapOf("Referer" to "https://y.qq.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         )
         val root = PlatformHttp.parseJsonObject(text, Json { ignoreUnknownKeys = true })
             ?: return null
@@ -105,10 +106,10 @@ class QqSearchProvider @Inject constructor(
         val mid = song.id.trim().takeIf { it.isNotEmpty() } ?: return null
         val root = try {
             http.getJsonObject(
-                "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
+                SensitiveStrings.cYQqLyricFcgiQueryLyricNew +
                     "?songmid=${PlatformHttp.encode(mid)}&format=json&nobase64=1",
                 platform.label,
-                headers = mapOf("Referer" to "https://y.qq.com/"),
+                headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -119,10 +120,10 @@ class QqSearchProvider @Inject constructor(
     }
 
     private suspend fun smartbox(keyword: String): JsonObject? = http.getJsonObject(
-        "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg" +
+        SensitiveStrings.cYQqSplcloudFcgiSmartboxNew +
             "?key=${PlatformHttp.encode(keyword.trim())}&format=json",
         platform.label,
-        headers = mapOf("Referer" to "https://y.qq.com/"),
+        headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
     )
 }
 
@@ -192,7 +193,7 @@ internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
             albumId = albumMid,
             artistId = singers.firstOrNull()?.str("mid"),
             cover = albumMid?.let {
-                "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg"
+                "${SensitiveStrings.yGtimgMusicPhotoNewT002R300x300M000}$it.jpg"
             },
             durationMs = (item.long("interval") ?: 0L).coerceAtLeast(0L) * 1000L,
             // 评论 topid 要数字 songid；全量搜索给 id 就带上，省一次换算请求

@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.asBit
 
 import com.yieyu.core.domain.model.Song
@@ -29,7 +30,7 @@ class KuwoSearchProvider @Inject constructor(
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
         val size = pageSize.coerceIn(1, 100)
         val pn = (page.coerceAtLeast(1) - 1).coerceAtMost(10_000)
-        val url = "https://search.kuwo.cn/r.s?all=${PlatformHttp.encode(keyword.trim())}" +
+        val url = "${SensitiveStrings.searchKuwoR}?all=${PlatformHttp.encode(keyword.trim())}" +
             "&ft=music&itemset=web_2013&client=kt&pn=$pn&rn=$size&rformat=json&encoding=utf8"
         val text = http.getText(url, platform.label)
         return parseKuwoSearch(text)
@@ -49,9 +50,9 @@ class KuwoSearchProvider @Inject constructor(
         if (id.isEmpty()) return null
         val text = try {
             http.getText(
-                "https://www.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${PlatformHttp.encode(id)}&httpsStatus=1",
+                "${SensitiveStrings.kuwoNewh5SinglesSonginfoandlrc}?musicId=${PlatformHttp.encode(id)}&httpsStatus=1",
                 platform.label,
-                headers = mapOf("Referer" to "https://www.kuwo.cn/"),
+                headers = mapOf("Referer" to SensitiveStrings.kuwoOrigin),
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -94,10 +95,10 @@ internal fun parseKuwoSearch(text: String): PlatformSearchPage {
             cover = when {
                 !albumPic.isNullOrBlank() ->
                     // 首段尺寸升到 300 取大图（实测 300 可用、500 是 404）
-                    "https://img1.kuwo.cn/star/albumcover/" +
+                    SensitiveStrings.img1KuwoStarAlbumcover +
                         ("300/" + albumPic.drop(4))
                             .takeIf { albumPic.startsWith("120/") } ?: albumPic
-                !artistPic.isNullOrBlank() -> "https://img1.kuwo.cn/star/starheads/$artistPic"
+                !artistPic.isNullOrBlank() -> "${SensitiveStrings.img1KuwoStarStarheads}$artistPic"
                 else -> null
             },
             durationMs = (field("DURATION")?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L,

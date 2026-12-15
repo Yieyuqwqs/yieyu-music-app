@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.PlatformAccountRepository
 import com.yieyu.core.domain.repository.PlatformLoginException
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.network.source.PlatformHttp
 import com.yieyu.core.network.source.SourceProtocol
@@ -60,12 +61,12 @@ class PlatformLoginClient @Inject constructor(
     // ---------------------------------------------------------------- 跳转登录
 
     override fun webLoginUrl(platform: MusicPlatform): String? = when (platform) {
-        MusicPlatform.NETEASE -> "https://music.163.com/#/login"
-        MusicPlatform.QQ -> "https://y.qq.com/n/ryqq/profile/like"
-        MusicPlatform.KUGOU -> "https://www.kugou.com/"
-        MusicPlatform.KUWO -> "https://www.kuwo.cn/"
-        MusicPlatform.JOOX -> "https://www.joox.com/"
-        MusicPlatform.BILIBILI -> "https://passport.bilibili.com/login"
+        MusicPlatform.NETEASE -> SensitiveStrings.neteaseLoginHash
+        MusicPlatform.QQ -> SensitiveStrings.yQqNRyqqProfileLike
+        MusicPlatform.KUGOU -> SensitiveStrings.kugouOrigin
+        MusicPlatform.KUWO -> SensitiveStrings.kuwoOrigin
+        MusicPlatform.JOOX -> SensitiveStrings.jooxOriginSlash
+        MusicPlatform.BILIBILI -> SensitiveStrings.passportBilibiliLogin
         MusicPlatform.QISHUI, MusicPlatform.FANQIE -> null
     }
 
@@ -135,7 +136,7 @@ class PlatformLoginClient @Inject constructor(
 
     private suspend fun startBilibiliQr(): QrLoginSession {
         val root = getJson(
-            "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+            SensitiveStrings.passportBilibiliPassportLoginWebQrcodeGenerate,
             MusicPlatform.BILIBILI,
         )
         val data = root?.get("data") as? JsonObject
@@ -147,9 +148,9 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun pollBilibiliQr(session: QrLoginSession): QrPollResult {
         val resp = raw(
             "GET",
-            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll" +
+            SensitiveStrings.passportBilibiliPassportLoginWebQrcodePoll +
                 "?qrcode_key=${PlatformHttp.encode(session.token)}",
-            headers = mapOf("Referer" to "https://www.bilibili.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.bilibiliOrigin),
         )
         val data = parseJson(resp.text)?.get("data") as? JsonObject
             ?: return QrPollResult.Failed("哔哩哔哩扫码状态返回异常")
@@ -175,8 +176,8 @@ class PlatformLoginClient @Inject constructor(
         // type=3 是新接口；旧 weapi type=1 会触发 -462 人机验证
         val resp = raw(
             "POST",
-            "https://interface.music.163.com/api/login/qrcode/unikey?type=3",
-            headers = mapOf("Referer" to "https://music.163.com/"),
+            "${SensitiveStrings.interfaceMusic163LoginQrcodeUnikey}?type=3",
+            headers = mapOf("Referer" to SensitiveStrings.neteaseOriginSlash),
             body = "",
             contentType = "application/x-www-form-urlencoded",
         )
@@ -186,7 +187,7 @@ class PlatformLoginClient @Inject constructor(
         )
         return QrLoginSession(
             platform = MusicPlatform.NETEASE,
-            qrContent = "https://music.163.com/login?codekey=$unikey",
+            qrContent = "${SensitiveStrings.neteaseLoginPage}?codekey=$unikey",
             qrPng = null,
             token = unikey,
             extra = mapOf("cookie" to CookieHeaders.merge(null, resp.setCookies)),
@@ -196,10 +197,10 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun pollNeteaseQr(session: QrLoginSession): QrPollResult {
         val resp = raw(
             "GET",
-            "https://interface.music.163.com/api/login/qrcode/client/login" +
+            SensitiveStrings.interfaceMusic163LoginQrcodeClientLogin +
                 "?key=${PlatformHttp.encode(session.token)}&type=3",
             headers = buildMap {
-                put("Referer", "https://music.163.com/")
+                put("Referer", SensitiveStrings.neteaseOriginSlash)
                 session.extra["cookie"]?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
             },
         )
@@ -231,7 +232,7 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun startKugouQr(): QrLoginSession {
         val params = kugouSignedParams()
         val root = getJson(
-            "https://login-user.kugou.com/v2/qrcode?${queryOf(params)}",
+            "${SensitiveStrings.loginUserKugouQrcode}?${queryOf(params)}",
             MusicPlatform.KUGOU,
         )
         val data = root?.get("data") as? JsonObject
@@ -251,7 +252,7 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun pollKugouQr(session: QrLoginSession): QrPollResult {
         val params = kugouSignedParams(session.extra) + ("qrcode" to session.token)
         val root = getJson(
-            "https://login-user.kugou.com/v2/get_userinfo_qrcode?${queryOf(params)}",
+            "${SensitiveStrings.loginUserKugouGetUserinfoQrcode}?${queryOf(params)}",
             MusicPlatform.KUGOU,
         ) ?: return QrPollResult.Failed("酷狗扫码状态返回异常")
         val data = root["data"] as? JsonObject
@@ -299,7 +300,7 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun startQishuiQr(): QrLoginSession {
         val resp = raw(
             "GET",
-            "https://api.qishui.com/passport/web/get_qrcode/?${qishuiPassportQuery()}" +
+            "${SensitiveStrings.qishuiPassportWebGetQrcode}?${qishuiPassportQuery()}" +
                 "&next=${PlatformHttp.encode(QISHUI_PASSPORT_NEXT)}" +
                 "&need_logo=false&need_short_url=false",
         )
@@ -346,7 +347,7 @@ class PlatformLoginClient @Inject constructor(
         )
         val resp = raw(
             "POST",
-            "https://api.qishui.com/passport/web/check_qrconnect/?${qishuiPassportQuery()}",
+            "${SensitiveStrings.qishuiPassportWebCheckQrconnect}?${qishuiPassportQuery()}",
             headers = buildMap {
                 session.extra["cookie"]?.takeIf { it.isNotBlank() }
                     ?.let { put("Cookie", it) }
@@ -425,9 +426,9 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun startQqQr(): QrLoginSession {
         val resp = raw(
             "GET",
-            "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4" +
+            "${SensitiveStrings.sslPtlogin2QqPtqrshow}?appid=716027609&e=2&l=M&s=3&d=72&v=4" +
                 "&t=${System.currentTimeMillis() / 1000.0}&daid=383&pt_3rd_aid=100497308",
-            headers = mapOf("Referer" to "https://y.qq.com/"),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         )
         val qrsig = CookieHeaders.value(
             CookieHeaders.merge(null, resp.setCookies), "qrsig",
@@ -441,14 +442,14 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun pollQqQr(session: QrLoginSession): QrPollResult {
         val resp = raw(
             "GET",
-            "https://ssl.ptlogin2.qq.com/ptqrlogin" +
+            SensitiveStrings.sslPtlogin2QqPtqrlogin +
                 "?u1=${PlatformHttp.encode("https://graph.qq.com/oauth2.0/login_jump")}" +
                 "&ptqrtoken=${hash33(session.token)}&ptredirect=0&h=1&t=1&g=1&from_ui=1" +
                 "&ptlang=2052&action=0-0-${System.currentTimeMillis()}" +
                 "&js_ver=23111510&js_type=1&login_sig=&pt_uistyle=40" +
                 "&aid=716027609&daid=383&pt_3rd_aid=100497308",
             headers = mapOf(
-                "Referer" to "https://y.qq.com/",
+                "Referer" to SensitiveStrings.qqOrigin,
                 "Cookie" to "qrsig=${session.token}",
             ),
         )
@@ -467,15 +468,15 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun finishQqLogin(parsed: PtuiResult): QrPollResult {
         parsed.url.takeIf { it.isNotBlank() }
             ?: return QrPollResult.Failed("QQ 登录回调缺少跳转地址")
-        val sigResp = raw("GET", parsed.url, headers = mapOf("Referer" to "https://y.qq.com/"))
+        val sigResp = raw("GET", parsed.url, headers = mapOf("Referer" to SensitiveStrings.qqOrigin))
         var cookie = CookieHeaders.merge(null, sigResp.setCookies)
         val authResp = raw(
             "GET",
-            "https://graph.qq.com/oauth2.0/authorize?response_type=code" +
+            "${SensitiveStrings.graphQqOauth20Authorize}?response_type=code" +
                 "&client_id=100497308" +
                 "&redirect_uri=${PlatformHttp.encode("https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/")}" +
                 "&state=state&display=pc&scope=get_user_info,get_app_friends",
-            headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie),
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin, "Cookie" to cookie),
         )
         cookie = CookieHeaders.merge(cookie, authResp.setCookies)
         val location = authResp.header("Location")
@@ -484,8 +485,8 @@ class PlatformLoginClient @Inject constructor(
             ?: return QrPollResult.Failed("QQ OAuth 授权码解析失败，可改用跳转登录")
         val musicu = raw(
             "POST",
-            "https://u.y.qq.com/cgi-bin/musicu.fcg",
-            headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie),
+            SensitiveStrings.uYQqMusicu,
+            headers = mapOf("Referer" to SensitiveStrings.qqOrigin, "Cookie" to cookie),
             body = """{"comm":{"ct":24,"cv":0},"req_0":{"module":"QQConnectLogin.LoginServer",""" +
                 """"method":"QQLogin","param":{"code":"$code"}}}""",
             contentType = "application/json; charset=utf-8",
@@ -524,10 +525,10 @@ class PlatformLoginClient @Inject constructor(
             when (platform) {
                 MusicPlatform.NETEASE -> {
                     val root = getJson(
-                        "https://music.163.com/api/nuser/account/get",
+                        SensitiveStrings.music163NuserAccountGet,
                         platform,
                         headers = mapOf(
-                            "Referer" to "https://music.163.com/",
+                            "Referer" to SensitiveStrings.neteaseOriginSlash,
                             "Cookie" to withNeteaseFingerprint(cookie),
                         ),
                     )
@@ -548,10 +549,10 @@ class PlatformLoginClient @Inject constructor(
                 }
                 MusicPlatform.BILIBILI -> {
                     val root = getJson(
-                        "https://api.bilibili.com/x/web-interface/nav",
+                        SensitiveStrings.bilibiliWebInterfaceNav,
                         platform,
                         headers = mapOf(
-                            "Referer" to "https://www.bilibili.com/",
+                            "Referer" to SensitiveStrings.bilibiliOrigin,
                             "Cookie" to cookie,
                         ),
                     )
@@ -569,13 +570,13 @@ class PlatformLoginClient @Inject constructor(
                         ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
                     uin?.takeIf { it.isNotBlank() }?.let { uinValue ->
                         val root = getJson(
-                            "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
+                            SensitiveStrings.cYQqRscFcgiGetProfileHomepage +
                                 "?format=json&inCharset=utf8&outCharset=utf-8&notice=0" +
                                 "&platform=yqq.json&needNewCode=0&cid=205360838&ct=20" +
                                 "&userid=$uinValue&reqfrom=1&reqtype=0",
                             platform,
                             headers = mapOf(
-                                "Referer" to "https://y.qq.com/",
+                                "Referer" to SensitiveStrings.qqOrigin,
                                 "Cookie" to cookie,
                             ),
                         )
@@ -628,9 +629,9 @@ class PlatformLoginClient @Inject constructor(
         val uin = store.extra(MusicPlatform.QQ, "uin")
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
             ?: throw PlatformLoginException("没拿到 QQ 账号 id，登录可能已过期，请重新登录")
-        val headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie)
+        val headers = mapOf("Referer" to SensitiveStrings.qqOrigin, "Cookie" to cookie)
         val created = getJson(
-            "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss" +
+            SensitiveStrings.cYQqRscFcgiUserCreatedDiss +
                 "?hostuin=$uin&sin=0&size=100&format=json&inCharset=utf8&outCharset=utf-8" +
                 "&notice=0&platform=yqq.json&needNewCode=0&cid=205360838&ct=20&reqfrom=1",
             MusicPlatform.QQ,
@@ -640,7 +641,7 @@ class PlatformLoginClient @Inject constructor(
         // 收藏歌单在 profile 页；拉不到不拖垮自建列表
         runCatching {
             val profile = getJson(
-                "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
+                SensitiveStrings.cYQqRscFcgiGetProfileHomepage +
                     "?format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json" +
                     "&needNewCode=0&cid=205360838&ct=20&userid=$uin&reqfrom=1&reqtype=0",
                 MusicPlatform.QQ,
@@ -667,7 +668,7 @@ class PlatformLoginClient @Inject constructor(
         )
         val root = getJson(
             com.yieyu.core.network.source.KugouGateway.signedUrl(
-                "/v7/get_all_list", userid, token,
+                SensitiveStrings.kugouGetAllList, userid, token,
             ),
             MusicPlatform.KUGOU,
             headers = com.yieyu.core.network.source.KugouGateway.HEADERS,
@@ -684,10 +685,10 @@ class PlatformLoginClient @Inject constructor(
         val cookie = loggedInCookie(MusicPlatform.KUWO)
         val csrf = CookieHeaders.value(cookie, "kw_token")
         val root = getJson(
-            "https://www.kuwo.cn/api/www/playlist/myPlayList?pn=1&rn=100&httpsStatus=1",
+            "${SensitiveStrings.kuwoPlaylistMyPlayList}?pn=1&rn=100&httpsStatus=1",
             MusicPlatform.KUWO,
             headers = buildMap {
-                put("Referer", "https://www.kuwo.cn/")
+                put("Referer", SensitiveStrings.kuwoOrigin)
                 put("Cookie", cookie)
                 csrf?.takeIf { it.isNotBlank() }?.let { put("csrf", it) }
             },
@@ -703,13 +704,13 @@ class PlatformLoginClient @Inject constructor(
      * 含默认收藏夹）+ collected/list（收藏的别人的收藏夹，分页）。 */
     private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.BILIBILI)
-        val headers = mapOf("Referer" to "https://space.bilibili.com/", "Cookie" to cookie)
+        val headers = mapOf("Referer" to SensitiveStrings.spaceBilibili, "Cookie" to cookie)
         // mid 候选：存档优先，缺了走 nav 接口并回填存档
         val mid = store.extra(MusicPlatform.BILIBILI, "mid")
             ?.takeIf { it.isNotBlank() }
             ?: run {
                 val nav = getJson(
-                    "https://api.bilibili.com/x/web-interface/nav",
+                    SensitiveStrings.bilibiliWebInterfaceNav,
                     MusicPlatform.BILIBILI,
                     headers = headers,
                 )
@@ -727,7 +728,7 @@ class PlatformLoginClient @Inject constructor(
                 "没拿到哔哩账号 id，登录可能已过期，请重新登录",
             )
         val root = getJson(
-            "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=$mid",
+            "${SensitiveStrings.bilibiliFavFolderCreatedListAll}?up_mid=$mid",
             MusicPlatform.BILIBILI,
             headers = headers,
         )
@@ -742,7 +743,7 @@ class PlatformLoginClient @Inject constructor(
             var pn = 1
             while (pn <= 10) {
                 val collected = getJson(
-                    "https://api.bilibili.com/x/v3/fav/folder/collected/list" +
+                    SensitiveStrings.bilibiliFavFolderCollectedList +
                         "?pn=$pn&ps=20&up_mid=$mid&platform=web",
                     MusicPlatform.BILIBILI,
                     headers = headers,
@@ -776,10 +777,10 @@ class PlatformLoginClient @Inject constructor(
                 "没拿到网易云账号 id，登录可能已过期，请重新登录",
             )
         val root = getJson(
-            "https://music.163.com/api/user/playlist?uid=$uid&limit=100&offset=0",
+            "${SensitiveStrings.music163UserPlaylist}?uid=$uid&limit=100&offset=0",
             MusicPlatform.NETEASE,
             headers = mapOf(
-                "Referer" to "https://music.163.com/",
+                "Referer" to SensitiveStrings.neteaseOriginSlash,
                 "Cookie" to withNeteaseFingerprint(cookie),
             ),
         ) ?: throw PlatformLoginException("网易云歌单接口返回异常")
@@ -898,7 +899,7 @@ class PlatformLoginClient @Inject constructor(
         const val MAX_BODY_BYTES = 4 * 1024 * 1024
 
         /** 汽水 passport 的 next（缺失回 error_code=3，实测） */
-        const val QISHUI_PASSPORT_NEXT = "https://api.qishui.com"
+        val QISHUI_PASSPORT_NEXT: String get() = SensitiveStrings.qishuiOrigin
     }
 }
 

@@ -24,20 +24,12 @@ env:
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
-# 作业分工（2026-11-29 重排，目的：把"我的代码错没错"的反馈压到 2~3 分钟）
-#
-#   compile  快速闸门：preflight + assembleDebug（不含 R8）—— 一般改动 2 分钟内出结果
-#   test     纯 JVM 单测（~2.5 分钟，并行）
-#   native   模拟器跑 JNI 仪器测试（~3.5 分钟）：**只在动了 native/player/app 时跑**
-#   release  R8 出 release 包：**依赖 compile 通过**，只在 push/手动时跑
-#
-# 关键取舍：R8 与模拟器最容易 flaky 也最慢，不该挡"我这行代码写错了没"的判断。
+# 作业分工（2026-11-29 重排，目的：把"我的代码错没错"的反馈压到 2~3 分钟）；
+# compile  快速闸门。
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # 快速闸门：0 成本的文本不变量 + debug 编译。
-  # 用 --continue 让一次 run 把**所有模块**的错误都吐出来，而不是修一个报一个。
-  # ---------------------------------------------------------------------------
+  # 快速闸门：0 成本的文本不变量 + debug 编译。用 --continue 让一次 run 把所有模块的错误都吐出来，
+  # 而不是修一个报一个。
   compile:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -74,12 +66,8 @@ jobs:
         run: sh scripts/fetch-ir.sh
 
 
-      # 与 release 作业共用同一把 debug keystore（同缓存 key）：
-      # 此前 compile 没恢复缓存，每个 run 在全新 runner 上现生成一把，
-      # debug 包指纹次次不同、与 release 兜底包也不同，必然不能覆盖安装
-      # （2026-12-12 实证同批两包证书指纹不一致）。正式 keystore
-      # 就绪前靠这把缓存钥匙统一指纹；缓存被淘汰仍会换钥匙，
-      # 真正固定指纹只能靠 secrets 里的正式 keystore（见 RELEASE.md）。
+      # 与 release 作业共用同一把 debug keystore（同缓存 key）：此前 compile 没恢复缓存，
+      # 每个 run 在全新 runner 上现生成一把， debug 包指纹次次不同。
       - name: 恢复签名 keystore（与 release 共用，保证指纹一致可覆盖安装）
         uses: actions/cache@v4
         with:
@@ -87,9 +75,6 @@ jobs:
           key: yieyu-signing-keystore-v1
 
       # CI 顺序（夜雨拍板）：先审计 → 再测试 → 后出包。
-      # 审计 = Rust selfcheck（preflight 内）+ 结构/红线不变量，
-      # 不加缓存（审计缓存了容易崩）；测试 = Python 全问题逻辑测试；
-      # 两道闸门都绿才轮到下面 Gradle 出包，红了立刻停不白等。
       - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
         run: |
           set -e
@@ -121,17 +106,13 @@ jobs:
 
       - name: ③ 出包 debug（--continue：一次收集所有模块错误）
         env:
-          # versionCode 随 run 单调递增：此前恒为 2，覆盖安装时
-          # 系统/OEM 安装器可能按同版本拒绝；指纹一致 + 版本递增
-          # 才是完整的覆盖更新条件。正式发版 versionCode 不得
-          # 低于已分发过的最大值（见 RELEASE.md）。
+          # versionCode 随 run 单调递增：此前恒为 2，覆盖安装时系统/OEM 安装器可能按同版本拒绝；
+          # 指纹一致 + 版本递增才是完整的覆盖更新条件。
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleDebug --continue --stacktrace
 
       # 存跨 job build cache + .cxx（恢复在 setup action 里）：
-      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍；
-      # always() 是编译失败时已完成任务的条目也别浪费，continue-on-error
-      # 是缓存存不上绝不能连累出包本身。
+      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍。
       - name: 存跨 job Gradle build cache（供 release 复用）
         if: always()
         continue-on-error: true
@@ -158,9 +139,8 @@ jobs:
             "$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256 digest' || true
           done
 
-      # ABI 分包 + 直出 APK：artifact 名即带架构的 .apk 文件名，
-      # 资产列表里直接下单包、不用解 zip（夜雨拍板）
-      # （arm64 单包约 21MB，universal 兜底约 40MB，估算以实包为准）
+      # ABI 分包 + 直出 APK：artifact 名即带架构的 .apk 文件名，资产列表里直接下单包、
+      # 不用解 zip（夜雨拍板）（arm64 单包约 21MB，universal 兜底约 40MB，估算以实包为准）
       - name: 上传 debug APK（arm64-v8a）
         if: always()
         uses: actions/upload-artifact@v7
@@ -222,15 +202,7 @@ jobs:
             **/build/reports/**
             **/build/outputs/logs/**
 
-  # ---------------------------------------------------------------------------
-  # 形式化验证门禁（2026-12-13 夜雨拍板：只有正式版跑，测试版不跑）。
-  # 正式版 = tag v* 推送：可复用工作流调用 formal.yml，TLA+ / Kani
-  # 十一 harness / CBMC 三条不全绿，release 出不了正式包。
-  # 测试版 = main 推送 CI 包：formal skipped，release 照常出包
-  # （微调不等 Kani 求解）。手动 + 每夜独立跑保留在 formal.yml。
-  # 权限只给 contents:read（被调用方只能降权）；publish 的
-  # contents:write 是独立 job，不受影响。
-  # ---------------------------------------------------------------------------
+  # 形式化验证门禁（2026-12-13 夜雨拍板：只有正式版跑，测试版不跑）；十一 harness。
   formal:
     name: 形式化验证门禁
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -240,19 +212,12 @@ jobs:
     permissions:
       contents: read
 
-  # ---------------------------------------------------------------------------
   # R8 release：compile 过了就跑；正式版 tag 还要形式化门禁全绿。
-  # needs 被 skipped 时默认连带 skipped，故 always() + result 表达式
-  # 放行：compile 成功且 formal 成功或 skipped（测试版）才出包；
-  # tag 推送 formal 失败/取消时 formal.result 非 success/skipped，
-  # release 不出包。漏 keep 通常表现为运行时崩，所以每次推送都要
-  # 真编一次——但不必挡快速反馈。
-  # ---------------------------------------------------------------------------
   release:
     needs: [compile, formal]
     if: always() && needs.compile.result == 'success' && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -272,9 +237,8 @@ jobs:
         if: steps.steamaudio-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-steamaudio.sh
 
-      # 与 compile 作业同口径：release 包不能少 IR。曾漏这两步，
-      # 正式包里 13 个房间 IR 全缺、卷积预设全回退算法内核，
-      # 用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
+      # 与 compile 作业同口径：release 包不能少 IR。曾漏这两步，正式包里 13 个房间 IR 全缺、
+      # 卷积预设全回退算法内核，用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
       - name: 缓存混响 IR（6.5MB，命中就不下载）
         id: ir-cache
         uses: actions/cache@v4
@@ -292,9 +256,7 @@ jobs:
           path: ~/.android/debug.keystore
           key: yieyu-signing-keystore-v1
 
-      # 与 compile 同顺序：先审计 → 再测试 → 后出包。release 虽然
-      # needs compile 已被两道闸门挡过一遍，出正式包前再跑一遍
-      # （审计不加缓存、Python 秒级），防以后有人改 needs 绕过。
+      # 与 compile 同顺序：先审计 → 再测试 → 后出包。
       - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
         run: |
           set -e
@@ -314,15 +276,12 @@ jobs:
           cache-scope: release
 
       # 正式签名：keystore 只经 secrets 注入，永不进仓库（见 RELEASE.md）。
-      # 未配置 KEYSTORE_BASE64 时回退上面的 debug keystore 兜底，
-      # 构建日志会警告——那种包只能自测、不可分发。
       - name: 注入正式签名（未配置则 debug 兜底）
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
-          # 正式 keystore 配好后把仓库变量 REQUIRE_RELEASE_SIGNING 设为
-          # true 即 fail-closed：secret 缺失/被删时 CI 直接红，
-          # 绝不静默回退 debug 指纹出一个装不上的包（见 RELEASE.md）。
+          # 正式 keystore 配好后把仓库变量 REQUIRE_RELEASE_SIGNING 设为 true 即
+          # fail-closed：secret 缺失/被删时 CI 直接红。
           REQUIRE_RELEASE_SIGNING: ${{ vars.REQUIRE_RELEASE_SIGNING }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
@@ -357,14 +316,40 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
           GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
+          # 混淆漂移种子（secret+commit 派生）：每包字典/密文全不同
+          OBFUSCATION_SEED: ${{ secrets.OBFUSCATION_SEED }}
           # 与 compile 同口径：versionCode 随 run 单调递增
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
+
+      # 反编译审计门禁（夜雨拍板）：敏感串明文或类名漂移未生效就不发包。
+      - name: ④ 反编译审计（dex 字符串表 + mapping，硬门禁）
+        run: |
+          set -e
+          mkdir -p audit-first
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk audit-first/
+          cp app/build/outputs/mapping/release/mapping.txt audit-first/
+          python3 scripts/audit_apk.py check \
+            audit-first/app-arm64-v8a-release.apk audit-first/mapping.txt \
+            | tee audit-first/audit-report.txt
+
+      - name: ④b jadx 反编译抽样（可读程度如实报告，不夸大）
+        continue-on-error: true
+        run: |
+          curl -sL -o /tmp/jadx.zip \
+            https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          timeout 600 /tmp/jadx/bin/jadx --no-res -d audit-jadx \
+            audit-first/app-arm64-v8a-release.apk || true
+          echo "jadx 还原 java 文件数: $(find audit-jadx -name '*.java' | wc -l)"
+          echo "含网关 host 的文件数: $(grep -rl 'wwwweb' audit-jadx 2>/dev/null | wc -l)"
+          echo "含平台接口 host 的文件数: $(grep -rlE 'musicu\.fcg|api\.bilibili|search\.kuwo' audit-jadx 2>/dev/null | wc -l)"
+          echo "原始包名目录残留: $(find audit-jadx -type d -path '*com/yieyu*' | wc -l)"
+          ls audit-jadx/sources 2>/dev/null | head -20
+
       # 存跨 job build cache + .cxx（恢复在 setup action 里）：
-      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍；
-      # always() 是编译失败时已完成任务的条目也别浪费，continue-on-error
-      # 是缓存存不上绝不能连累出包本身。
+      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍。
       - name: 存跨 job Gradle build cache（供下一 run 复用）
         if: always()
         continue-on-error: true
@@ -382,9 +367,7 @@ jobs:
           key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
 
       # 强制指纹门：EXPECTED_CERT_SHA256 配了就必须与成品包证书一致，
-      # 不一致说明注入的 keystore 换了/配错，CI 红、绝不发指纹漂移的包；
-      # 没配则只打印实际指纹供抄录并警告（debug 兜底期）。
-      # 指纹是公开信息，打印无泄漏风险。
+      # 不一致说明注入的 keystore 换了/配错，CI 红、绝不发指纹漂移的包；没配则只打印实际指纹供抄录并警告（debug 兜底期）。
       - name: 校验 release 包签名指纹（强制与预期一致）
         env:
           EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
@@ -413,8 +396,6 @@ jobs:
 
       # 16KB 页对齐检查：自有 .so 已在 CMake 里按 16KB 对齐，
       # 预编译第三方 .so（QuickJS/Steam Audio）取决于上游。
-      # 只报告不阻断——对齐不达标要在真机/上游升级层面解决，
-      # 不能靠 CI 变红假装处理了；结果看这一步日志。
       - name: 检查 APK 16KB 页对齐（报告，不阻断）
         if: always()
         run: |
@@ -430,8 +411,6 @@ jobs:
           done
 
       # ABI 分包 + 直出 APK（口径同 debug）：资产列表直接是 .apk。
-      # mapping.txt 含混淆前后对照，只能留在私有 CI artifact，
-      # 绝不随 APK 公开分发——单独一份私有 artifact。
       - name: 上传 release APK（arm64-v8a）
         if: always()
         uses: actions/upload-artifact@v7
@@ -480,22 +459,36 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yieyu-release-mapping
+          name: yieyu-release-mapping-${{ github.run_number }}
           retention-days: 14
           if-no-files-found: warn
-          path: app/build/outputs/mapping/release/mapping.txt
+          path: |
+            audit-first/mapping.txt
+            audit-first/audit-report.txt
 
-  # ---------------------------------------------------------------------------
+
+      # 两包漂移验证（夜雨拍板）：同代码换种子再出一包，反编译对比全漂移才发。
+      - name: ⑤ 异种子第二包（drift 验证专用，不发布）
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
+          OBFUSCATION_SEED: drift-check-${{ github.sha }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: ⑤b 两包反编译漂移对比（硬门禁）
+        run: |
+          set -e
+          python3 scripts/audit_apk.py compare \
+            audit-first/app-arm64-v8a-release.apk audit-first/mapping.txt \
+            app/build/outputs/apk/release/app-arm64-v8a-release.apk \
+            app/build/outputs/mapping/release/mapping.txt
+
   # 直出 APK 附件（夜雨拍板：资产列表直接是 .apk、没有 .zip）：
-  # release 四包直挂滚动 prerelease「ci-latest」，同名 --clobber 覆盖，
-  # 永远只有最新一批、不堆旧包。安全口径三条：
-  # ① prerelease 不进 releases/latest，应用内更新检查不会把 CI 包
-  #    误判成正式升级（ci-latest 也解析不出语义版本，双保险）；
-  # ② 不升 versionName、不冒充正式版（1000-CI-Pass），标题与说明
-  #    明写 CI 包；正式版仍走 v* tag 人工发布；
-  # ③ contents 写权限只给这一个 job，且只在 push main 触发，
-  #    PR/tag 不发布。本 job 不 checkout、不跑仓库代码，只搬包。
-  # ---------------------------------------------------------------------------
+  # release 四包直挂滚动 prerelease「ci-latest」，同名 --clobber 覆盖，永远只有最新一批、不堆旧包。
   publish-ci-apk:
     needs: release
     if: always() && needs.release.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -520,9 +513,8 @@ jobs:
           set -e
           ls -lh ci-apk/
           NOTES="CI 最新包（非正式版）：commit ${GITHUB_SHA}，run #${{ github.run_number }}。versionName 不变，正式版遵循 1000-CI-Pass 另行发布。按架构选包：arm64-v8a 多数手机 / armeabi-v7a 老设备 / x86_64 模拟器 / universal 认不出架构时兜底。"
-          # 覆盖策略：先删旧 release+标签再重建，标签指向本次
-          # commit、资产永远只有最新四包，不堆旧包（--clobber
-          # 同名覆盖是另一条路，但标签会停在旧 commit 上）
+          # 覆盖策略：先删旧 release+标签再重建，标签指向本次 commit、资产永远只有最新四包，
+          # 不堆旧包（--clobber 同名覆盖是另一条路，但标签会停在旧 commit 上）
           gh release delete ci-latest --repo "$GITHUB_REPOSITORY" \
             --cleanup-tag --yes || true
           gh release create ci-latest --repo "$GITHUB_REPOSITORY" \
@@ -535,10 +527,8 @@ jobs:
             ci-apk/app-x86_64-release.apk \
             ci-apk/app-universal-release.apk
 
-  # ---------------------------------------------------------------------------
-  # C/C++（JNI）只有真机能验：so 能不能加载、FFT 出不出数、软限幅对不对。
-  # **按改动路径决定跑不跑**：纯 Kotlin/UI 改动不必等模拟器冷启动。
-  # ---------------------------------------------------------------------------
+  # C/C++（JNI）只有真机能验：so 能不能加载、FFT 出不出数、软限幅对不对。按改动路径决定跑不跑：
+  # 纯 Kotlin/UI 改动不必等模拟器冷启动。
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -592,9 +582,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # 模拟器启动是这套 CI 里最不稳的一环：宿主 KVM 抖动时 adb 连 5554 会被拒，
-      # 报错长相是 "could not connect to TCP port 5554: Connection refused"，
-      # 与代码无关（run #450 就是这么红的）。所以：第一次不给判死，抖了就再来一次。
+      # 模拟器启动是这套 CI 里最不稳的一环：宿主 KVM 抖动时 adb 连 5554 会被拒。
       - name: 跑 JNI 仪器测试（so 加载 / FFT / 限幅 / LRC / 逐字 / EQ / 并发）
         id: emu-first
         if: steps.need.outputs.needed == 'true'
@@ -637,9 +625,7 @@ jobs:
             core/player/build/reports/androidTests/**
             core/player/build/outputs/androidTest-results/**
 
-  # ---------------------------------------------------------------------------
   # 单测独立成一个 job：APK 能不能出，不该被单测红掉；单测红也不该连坐出包。
-  # ---------------------------------------------------------------------------
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -651,9 +637,8 @@ jobs:
       - name: 构建环境
         uses: ./.github/actions/setup
 
-      # Kover 与单测同一次调用：测试只跑一遍（插桩版），顺带产出各模块 +
-      # 根聚合的 XML/HTML 覆盖率报告。只报告、不设 verify 硬门槛——
-      # 先看首跑真实数字再定防倒退下限，避免拍脑袋门槛挂 CI。
+      # Kover 与单测同一次调用：测试只跑一遍（插桩版），顺带产出各模块 +根聚合的 XML/HTML 覆盖率报告。只报告、
+      # 不设 verify 硬门槛——先看首跑真实数字再定防倒退下限，避免拍脑袋门槛挂 CI。
       - name: 单元测试 + 覆盖率报告（Kover）
         run: ./gradlew test koverXmlReport koverHtmlReport koverLog --continue --stacktrace
 

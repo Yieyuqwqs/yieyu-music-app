@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(yieyu_native LANGUAGES C CXX)
 
+# 密钥半边生成头（混淆漂移 B，Gradle generateNativeKeyShare 产出）
+if(DEFINED YIEYU_GENERATED_DIR)
+    include_directories(${YIEYU_GENERATED_DIR})
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)

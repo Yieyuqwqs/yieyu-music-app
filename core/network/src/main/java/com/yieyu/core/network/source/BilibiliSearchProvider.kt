@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -21,7 +22,7 @@ class BilibiliSearchProvider @Inject constructor(
     override val platform: MusicPlatform = MusicPlatform.BILIBILI
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
-        val url = "https://api.bilibili.com/x/web-interface/search/type" +
+        val url = SensitiveStrings.bilibiliWebInterfaceSearchType +
             "?search_type=video&keyword=${PlatformHttp.encode(keyword.trim())}" +
             "&page=${page.coerceAtLeast(1)}"
         val root = http.getJsonObject(url, platform.label, headers = HEADERS)
@@ -40,7 +41,7 @@ class BilibiliSearchProvider @Inject constructor(
     override suspend fun suggest(keyword: String): List<String> {
         val root = try {
             http.getJsonObject(
-                "https://s.search.bilibili.com/main/suggest?term=${PlatformHttp.encode(keyword.trim())}",
+                "${SensitiveStrings.searchBilibiliMainSuggest}?term=${PlatformHttp.encode(keyword.trim())}",
                 platform.label,
                 headers = HEADERS,
             )
@@ -58,7 +59,7 @@ class BilibiliSearchProvider @Inject constructor(
             "User-Agent" to
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Referer" to "https://search.bilibili.com/",
+            "Referer" to SensitiveStrings.searchBilibili,
         )
     }
 }

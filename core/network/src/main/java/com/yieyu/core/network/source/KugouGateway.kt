@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.util.ObfuscatedStrings
+import com.yieyu.core.domain.util.SensitiveStrings
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -30,10 +31,10 @@ internal object KugouGateway {
         val query = (params + ("signature" to signature)).entries.joinToString("&") {
             "${it.key}=${PlatformHttp.encode(it.value)}"
         }
-        return "https://gateway.kugou.com$path?$query"
+        return "${SensitiveStrings.gatewayKugou}$path?$query"
     }
 
-    val HEADERS: Map<String, String> = mapOf("x-router" to "cloudlist.service.kugou.com")
+    val HEADERS: Map<String, String> = mapOf(SensitiveStrings.kugouRouterHeader to SensitiveStrings.kugouCloudlistHost)
 
     private fun md5Hex(text: String): String =
         MessageDigest.getInstance("MD5").digest(text.encodeToByteArray())

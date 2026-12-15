@@ -2,6 +2,7 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.util.ObfuscatedStrings
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import java.security.MessageDigest
 import java.util.UUID
@@ -56,7 +57,7 @@ internal object KugouWwwapi {
         val query = (params + ("signature" to signature)).entries.joinToString("&") {
             "${it.key}=${PlatformHttp.encode(it.value)}"
         }
-        return "https://wwwapi.kugou.com/play/songinfo?$query"
+        return "${SensitiveStrings.wwwapiKugouPlaySonginfo}?$query"
     }
 
     private fun md5Hex(text: String): String =

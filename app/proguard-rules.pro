@@ -130,3 +130,7 @@
 # ---原规则只整包 keep network.model/config。
 -keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }
 -keep,includedescriptorclasses class com.yieyu.**$$serializer { *; }
+
+# --- 敏感常量密钥半边：域层反射按类名取 native 半边，名字钉死 ---
+-keep class com.yieyu.core.nativebridge.NativeSecurity { *; }
+-keep class com.yieyu.core.nativebridge.NativeKeyShare { *; }

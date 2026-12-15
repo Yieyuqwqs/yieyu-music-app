@@ -3,6 +3,7 @@ package com.yieyu.core.network.source
 import com.yieyu.core.domain.lyric.WordLyricFormat
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.SensitiveStrings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -23,7 +24,7 @@ class KugouSearchProvider @Inject constructor(
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
         val size = pageSize.coerceIn(1, 100)
-        val url = "http://mobilecdn.kugou.com/api/v3/search/song?format=json" +
+        val url = "${SensitiveStrings.mobilecdnKugouSearchSong}?format=json" +
             "&keyword=${PlatformHttp.encode(keyword.trim())}" +
             "&page=${page.coerceAtLeast(1)}&pagesize=$size&showtype=1"
         val root = http.getJsonObject(url, platform.label)
@@ -34,7 +35,7 @@ class KugouSearchProvider @Inject constructor(
     override suspend fun suggest(keyword: String): List<String> {
         val root = try {
             http.getJsonObject(
-                "https://searchtip.kugou.com/getSearchTip?keyword=${PlatformHttp.encode(keyword.trim())}",
+                "${SensitiveStrings.searchtipKugouGetSearchTip}?keyword=${PlatformHttp.encode(keyword.trim())}",
                 platform.label,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -51,13 +52,13 @@ class KugouSearchProvider @Inject constructor(
         return try {
             val keyword = listOf(song.artist, song.title)
                 .filter { it.isNotBlank() }.joinToString(" - ")
-            val searchUrl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi" +
+            val searchUrl = "${SensitiveStrings.krcsKugouSearch}?ver=1&man=yes&client=mobi" +
                 "&keyword=${PlatformHttp.encode(keyword)}" +
                 "&duration=${song.durationMs.coerceAtLeast(0L)}&hash=${PlatformHttp.encode(hash)}"
             val searchRoot = http.getJsonObject(searchUrl, platform.label) ?: return null
             val candidate = parseKugouLyricCandidate(searchRoot) ?: return null
             // fmt=krc 拿逐字（实测 2026-12-14《山丘》91 行逐字）；解不出再退 fmt=lrc 行级
-            val base = "https://krcs.kugou.com/download?ver=1&client=pc" +
+            val base = "${SensitiveStrings.krcsKugouDownload}?ver=1&client=pc" +
                 "&id=${PlatformHttp.encode(candidate.first)}" +
                 "&accesskey=${PlatformHttp.encode(candidate.second)}&charset=utf8"
             val krcRoot = http.getJsonObject("$base&fmt=krc", platform.label)

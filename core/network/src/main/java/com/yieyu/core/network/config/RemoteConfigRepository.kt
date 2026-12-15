@@ -3,6 +3,7 @@ package com.yieyu.core.network.config
 import android.content.Context
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -62,7 +63,7 @@ class RemoteConfigRepository @Inject constructor(
     /** 上次成功拉取的时间（0 = 从没成功过） */
     val lastCheckedAt: Long get() = prefs.getLong(KEY_CHECKED_AT, 0L)
 
-    val url: String get() = BuildConfig.REMOTE_CONFIG_URL
+    val url: String get() = SensitiveStrings.decryptExternal(BuildConfig.REMOTE_CONFIG_URL_OBFUSCATED)
 
     /** 解析服务地址覆盖值；没有就返回 null，由调用方回落到设置页 */
     fun baseUrlOverride(): String? =

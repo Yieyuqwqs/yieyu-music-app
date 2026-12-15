@@ -1265,7 +1265,7 @@ class FrozenResolveLayerTest(unittest.TestCase):
 
     def test_authst_isolation_card_key_vs_musickey(self):
         resolve_src = src_of(RESOLVE_CLIENT_KT)
-        self.assertEqual(resolve_src.count('"authst"'), 2)  # 正式+探测，仅 IKUN 体
+        self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 2)  # 正式+探测，仅 IKUN 体（字段名密文）
         self.assertNotIn("musickey", resolve_src)
         direct = find_src("musickey", "core/network/src/main/java/**/*.kt")
         self.assertIsNotNone(direct)
@@ -1389,7 +1389,7 @@ class CiOrderTest(unittest.TestCase):
 
     def test_version_code_monotonic_name_fixed(self):
         workflow = src_of(WORKFLOW_YML)
-        self.assertEqual(workflow.count("VERSION_CODE: ${{ github.run_number }}"), 2)
+        self.assertEqual(workflow.count("VERSION_CODE: ${{ github.run_number }}"), 3)  # debug/release/漂移验证包
         build = src_of(APP_BUILD_KTS)
         self.assertIn("0.0.0.1", build)  # 1000-CI-Pass：不轻易升版本号
 
@@ -4459,7 +4459,7 @@ class KunyinBatch2GuardTest(unittest.TestCase):
         resolve_client = self._src(
             "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
         # 网关原样填入：rawString 只认字符串类型、不 trim 不规范化
-        self.assertIn('body.rawString("ekey")', resolve_client)
+        self.assertIn("body.rawString(SensitiveStrings.ekeyField)", resolve_client)
         self.assertIn("ekey = ekey", resolve_client)
         self.assertIn("encrypted = SourceProtocol.hasEkey(ekey)", resolve_client)
         shim = self._src(
@@ -5529,6 +5529,84 @@ class LyricMotionSwitchGuardTest(unittest.TestCase):
         self.assertEqual(remaining(11, 0, 2040), 0)
         # 下一行重新武装，不串上一行的 deadline
         self.assertEqual(remaining(12, 100, 3000), 100)
+
+
+
+class ObfuscationDriftGuardTest(unittest.TestCase):
+    """混淆漂移 A+B 守卫（2026-12-15 夜雨拍板）：字典/密文每包漂移、
+    敏感串清单覆盖、keep 清单、APK 反编译门禁。真数据跑生成器与审计器。"""
+
+    def _mod(self, name):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_dictionary_drifts_with_seed_and_reproduces(self):
+        obf = self._mod("obfuscation")
+        a = obf.dictionary_names("seed-a", "commit1", "class", 400)
+        b = obf.dictionary_names("seed-b", "commit1", "class", 400)
+        c = obf.dictionary_names("seed-a", "commit1", "class", 400)
+        d = obf.dictionary_names("seed-a", "commit2", "class", 400)
+        pkg = obf.dictionary_names("seed-a", "commit1", "package", 400)
+        self.assertEqual(a, c)
+        self.assertNotEqual(a, b)
+        self.assertNotEqual(a, d)
+        self.assertNotEqual(a, pkg)
+        self.assertEqual(len(set(a)), 400)
+        self.assertTrue(all(n[0].islower() for n in a))
+
+    def test_sensitive_ciphertext_drifts_and_roundtrips(self):
+        obf = self._mod("obfuscation")
+        plain = "https://c.wwwweb.top"
+        ca = obf.encrypt_value("seed-a", "commit1", plain)
+        cb = obf.encrypt_value("seed-b", "commit1", plain)
+        cc = obf.encrypt_value("seed-a", "commit2", plain)
+        self.assertNotEqual(ca, cb)
+        self.assertNotEqual(ca, cc)
+        self.assertNotIn("wwwweb", ca)
+        self.assertEqual(obf.decrypt_value("seed-a", "commit1", ca), plain)
+        dex_half, native_half = obf.key_shares("seed-a", "commit1")
+        self.assertEqual(len(dex_half), 16)
+        self.assertEqual(len(native_half), 16)
+        self.assertNotEqual(dex_half, native_half)
+
+    def test_inventory_covers_main_source_urls(self):
+        obf = self._mod("obfuscation")
+        offenders = obf.unclassified_urls(ROOT)
+        self.assertEqual(offenders, [])
+        entries = obf.load_inventory(ROOT)
+        self.assertGreaterEqual(len(entries), 90)
+        names = [e["name"] for e in entries]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_keep_rules_and_advanced_r8_wiring(self):
+        rules = src_of(ROOT / "app/proguard-rules.pro")
+        for keep in ("com.dokar.quickjs", "io.github.proify.lyricon",
+                     "com.yieyu.core.nativebridge", "kotlinx.serialization",
+                     "valueOf", "CREATOR", "androidx.lifecycle.ViewModel",
+                     "NativeSecurity"):
+            self.assertIn(keep, rules)
+        app_build = src_of(APP_BUILD_KTS)
+        self.assertIn("generateObfuscationRules", app_build)
+        self.assertIn("OBFUSCATION_SEED", app_build)
+        workflow = src_of(WORKFLOW_YML)
+        self.assertIn("audit_apk.py", workflow)
+        self.assertIn("OBFUSCATION_SEED", workflow)
+        self.assertIn("drift", workflow)
+
+    def test_dex_audit_detects_plaintext_and_drift(self):
+        audit = self._mod("audit_apk")
+        dex_a = audit.build_test_dex(["Lcom/yieyu/Foo;", "https://c.wwwweb.top", "aaaa1111"])
+        dex_b = audit.build_test_dex(["Lx9q/Foo;", "bbbb2222"])
+        strings_a = audit.dex_strings(dex_a)
+        self.assertIn("https://c.wwwweb.top", strings_a)
+        report = audit.compare_string_sets(strings_a, audit.dex_strings(dex_b))
+        self.assertGreater(report["drift_rate"], 0.5)
+        hits = audit.plaintext_hits(strings_a, ["https://c.wwwweb.top", "ekey"])
+        self.assertEqual(hits, ["https://c.wwwweb.top"])
+
 
 
 if __name__ == "__main__":

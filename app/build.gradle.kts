@@ -58,6 +58,29 @@ if (expectedCertSha256.isNotBlank() && !hasReleaseSigning) {
     )
 }
 
+// 混淆字典漂移（A）：种子=CI secret+commit，每包类名映射全不同，同种子可复现。
+val obfuscationSeed: String = System.getenv("OBFUSCATION_SEED") ?: ""
+val obfuscationCommit: String =
+    System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
+            .start().inputStream.bufferedReader().readText().trim()
+            .ifBlank { "local" }
+val obfuscationGenDir = layout.buildDirectory.dir("generated/obfuscation")
+val generateObfuscationRules by tasks.registering(Exec::class) {
+    inputs.property("seed", obfuscationSeed)
+    inputs.property("commit", obfuscationCommit)
+    inputs.file(rootProject.file("scripts/obfuscation.py"))
+    outputs.dir(obfuscationGenDir)
+    environment("OBFUSCATION_SEED", obfuscationSeed)
+    environment("OBFUSCATION_COMMIT", obfuscationCommit)
+    commandLine(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
+        "dict", obfuscationGenDir.get().asFile.absolutePath,
+    )
+}
+tasks.matching { it.name == "minifyReleaseWithR8" }
+    .configureEach { dependsOn(generateObfuscationRules) }
+
 android {
     namespace = "com.yieyu.music"
     compileSdk = 35
@@ -95,7 +118,11 @@ android {
             // R8：混淆 + 代码裁剪 + 资源压缩（规则见 proguard-rules.pro）
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                obfuscationGenDir.get().file("rules.pro").asFile,
+            )
         }
     }
 

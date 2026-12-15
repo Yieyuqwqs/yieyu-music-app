@@ -26,6 +26,6 @@ interface RemoteApiSettings {
 
     companion object {
         /** LX-Source 网关认的密钥请求头名（IKUN 系不需要）；设置页占位符与网络层回落共用 */
-        const val DEFAULT_KEY_HEADER = "X-Request-Key"
+        val DEFAULT_KEY_HEADER: String get() = com.yieyu.core.domain.util.SensitiveStrings.gatewayKeyHeader
     }
 }

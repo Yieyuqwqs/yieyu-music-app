@@ -38,6 +38,23 @@ val streamReferer: String = (findProperty("musicStreamReferer") as String?) ?: "
 val remoteConfigUrl: String = (findProperty("remoteConfigUrl") as String?) ?: ""
     .ifBlank { "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/config.json" }
 
+// BuildConfig 敏感值同密钥加密（混淆漂移 B）：dex 里只有密文，运行时懒解密。
+fun encryptForBuildConfig(plain: String): String {
+    val commit = System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
+            .start().inputStream.bufferedReader().readText().trim().ifBlank { "local" }
+    val process = ProcessBuilder(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath, "encrypt",
+    ).directory(rootProject.projectDir).apply {
+        environment()["OBFUSCATION_SEED"] = System.getenv("OBFUSCATION_SEED") ?: ""
+        environment()["OBFUSCATION_COMMIT"] = commit
+        environment()["OBF_VALUE"] = plain
+    }.start()
+    val out = process.inputStream.bufferedReader().readText().trim()
+    check(process.waitFor() == 0 && out.isNotEmpty()) { "敏感值加密失败" }
+    return out
+}
+
 android {
     namespace = "com.yieyu.core.network"
     compileSdk = 35
@@ -45,14 +62,14 @@ android {
     defaultConfig {
         minSdk = 24
 
-        buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrl\"")
+        buildConfigField("String", "MUSIC_API_BASE_URL_OBFUSCATED", "\"${encryptForBuildConfig(musicApiBaseUrl)}\"")
         buildConfigField("String", "MUSIC_API_KEY_OBFUSCATED", "\"${obfuscateForBuildConfig(musicApiKey)}\"")
         buildConfigField("String", "GATEWAY_CERT_PINS", "\"$gatewayCertPins\"")
-        buildConfigField("String", "MUSIC_API_KEY_HEADER", "\"$musicApiKeyHeader\"")
+        buildConfigField("String", "MUSIC_API_KEY_HEADER_OBFUSCATED", "\"${encryptForBuildConfig(musicApiKeyHeader)}\"")
         buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
         buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")
         buildConfigField("String", "STREAM_REFERER", "\"$streamReferer\"")
-        buildConfigField("String", "REMOTE_CONFIG_URL", "\"$remoteConfigUrl\"")
+        buildConfigField("String", "REMOTE_CONFIG_URL_OBFUSCATED", "\"${encryptForBuildConfig(remoteConfigUrl)}\"")
     }
 
     buildFeatures { buildConfig = true }
@@ -75,4 +92,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     testImplementation(libs.junit)
+    // JVM 单测取敏感常量密钥半边（debug 变体，不进 APK）
+    testImplementation(project(":core:native"))
 }

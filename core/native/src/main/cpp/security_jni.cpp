@@ -8,6 +8,8 @@
 #include <cstring>
 #include <string>
 
+#include "key_share.h"
+
 namespace {
 
 int hex_digit(char c) {
@@ -107,4 +109,16 @@ Java_com_yieyu_core_nativebridge_NativeSecurity_nativeInjectionMask(
     if (contains_ci(maps, "xposed") || contains_ci(maps, "lsposed")) mask |= 2;
     if (contains_ci(maps, "substrate") || contains_ci(maps, "cydia")) mask |= 4;
     return mask;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_yieyu_core_nativebridge_NativeKeyShare_nativeShare(
+        JNIEnv *env, jobject /*thiz*/) {
+    jbyte share[16];
+    for (int i = 0; i < 16; ++i) {
+        share[i] = static_cast<jbyte>(kYieyuKeyShareMasked[i] ^ (0xA5 + i));
+    }
+    jbyteArray out = env->NewByteArray(16);
+    if (out != nullptr) env->SetByteArrayRegion(out, 0, 16, share);
+    return out;
 }

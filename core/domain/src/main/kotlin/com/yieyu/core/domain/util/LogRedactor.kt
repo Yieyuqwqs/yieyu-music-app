@@ -76,7 +76,7 @@ object LogRedactor {
         listOf("authorization"),
         listOf("x-request-key"),
         listOf("api", "key"),
-        listOf("authst"),
+        listOf(SensitiveStrings.authstField),
         // 网关卡密的各种键名：IKUN 请求体的 authst、设置项 gatewayCardKey/cardKey、中文「卡密」
         listOf("gateway", "card", "key"),
         listOf("card", "key"),
@@ -225,7 +225,7 @@ object LogRedactor {
     // 第四遍：URL 查询串里的签名/令牌参数（音频直链的 sign/authkey 等）。
     // 参数名表顺序即原交替顺序（sign 先于 signature 试、失败再试长名，这里同序）。
     private val URL_PARAM_NAMES = listOf(
-        "token", "access_token", "sign", "signature", "auth", "authkey", "authst",
+        "token", "access_token", "sign", "signature", "auth", "authkey", SensitiveStrings.authstField,
         "gateway_card_key", "card_key", "cardkey", "key", "api_key",
         "cookie", "session", "expires", "ossaccesskeyid", "x-amz-signature",
         "dfid", "qrsig", "uin",

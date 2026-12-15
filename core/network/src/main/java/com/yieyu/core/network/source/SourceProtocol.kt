@@ -4,14 +4,15 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.util.CleartextPolicy
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import kotlinx.serialization.json.JsonObject
 
 /** 音源的公共协议常量。 */
 object SourceProtocol {
 
-    const val LX_PREFIX = "/api/v0"
-    const val IKUN_PATH = "/app/getUrl"
+    val LX_PREFIX: String get() = SensitiveStrings.lxGatewayPrefix
+    val IKUN_PATH: String get() = SensitiveStrings.ikunGetUrlPath
 
     /** 成功码：IKUN 用 200，LX-Source 混用 0 与 200；缺失一律不算成功 */
     fun isSuccess(code: Int?): Boolean = code == 0 || code == 200
@@ -187,7 +188,7 @@ object SourceProtocol {
             ?.let { base ->
                 base.dropLast(7).takeIf {
                     base.length >= 7 &&
-                        TextScan.startsWithIgnoreCase(base, base.length - 7, "/api/v0")
+                        TextScan.startsWithIgnoreCase(base, base.length - 7, SensitiveStrings.lxGatewayPrefix)
                 } ?: base
             }
             ?.trimEnd('/')
@@ -326,7 +327,7 @@ object SourceProtocol {
      * 且没有 LX 的 source 对象。LX 网关对未知路径也回带 code 的 JSON，只看 code 会误判。 */
     fun looksLikeIkunEnvelope(root: JsonObject): Boolean =
         root["source"] !is JsonObject &&
-            (root["message"] != null || root["url"] != null || root["ekey"] != null)
+            (root["message"] != null || root["url"] != null || root[SensitiveStrings.ekeyField] != null)
 
     /** LX-Source 信封特征：源清单的 source 对象，或解析响应的 data/ext 字段且没有
      * IKUN 的 message/url/ekey。 */

@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.normalizeMusicId
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -306,7 +307,7 @@ object LxProtocol {
             obj != null -> ScriptPlayResult(
                 url = obj.stringField("url")?.takeIf { it.isNotBlank() }
                     ?: throw CustomSourceException("自定义源没有返回播放地址"),
-                ekey = listOf("ekey", "qmc2_ekey")
+                ekey = listOf(SensitiveStrings.ekeyField, "qmc2_ekey")
                     .firstNotNullOfOrNull { obj.stringField(it) },
                 headers = SandboxHttpPolicy.sanitizeReturnedHeaders(
                     (obj["headers"] as? JsonObject)?.entries

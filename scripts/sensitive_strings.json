@@ -1,0 +1,385 @@
+{
+ "comment": "敏感常量清单（B 窄加密）：网关地址/平台接口 host+path/协议字段。新增明文 URL 必须入此清单或公开白名单，否则守卫红。UI 文案与公开链接不入。",
+ "entries": [
+  {
+   "name": "neteaseArtistAlbums",
+   "value": "/api/artist/albums/"
+  },
+  {
+   "name": "neteaseArtistIntroduction",
+   "value": "/api/artist/introduction"
+  },
+  {
+   "name": "neteasePersonalizedPlaylist",
+   "value": "/api/personalized/playlist"
+  },
+  {
+   "name": "neteaseSearchGet",
+   "value": "/api/search/get"
+  },
+  {
+   "name": "neteaseSearchHot",
+   "value": "/api/search/hot"
+  },
+  {
+   "name": "neteaseSearchSuggest",
+   "value": "/api/search/suggest/web"
+  },
+  {
+   "name": "neteaseSongDetail",
+   "value": "/api/song/detail"
+  },
+  {
+   "name": "neteaseSongLyric",
+   "value": "/api/song/lyric/v1"
+  },
+  {
+   "name": "neteaseToplistDetail",
+   "value": "/api/toplist/detail"
+  },
+  {
+   "name": "lxGatewayPrefix",
+   "value": "/api/v0"
+  },
+  {
+   "name": "neteaseAlbum",
+   "value": "/api/v1/album/"
+  },
+  {
+   "name": "neteaseArtist",
+   "value": "/api/v1/artist/"
+  },
+  {
+   "name": "neteasePlaylistDetail",
+   "value": "/api/v6/playlist/detail"
+  },
+  {
+   "name": "ikunGetUrlPath",
+   "value": "/app/getUrl"
+  },
+  {
+   "name": "lxUrlPath",
+   "value": "/url/"
+  },
+  {
+   "name": "kugouGetListAllFile",
+   "value": "/v4/get_list_all_file"
+  },
+  {
+   "name": "kugouGetAllList",
+   "value": "/v7/get_all_list"
+  },
+  {
+   "name": "gatewayKeyHeader",
+   "value": "X-Request-Key"
+  },
+  {
+   "name": "qishuiCommonQuery",
+   "value": "aid=386088&device_platform=web&channel=pc_web"
+  },
+  {
+   "name": "authstField",
+   "value": "authst"
+  },
+  {
+   "name": "kugouCloudlistHost",
+   "value": "cloudlist.service.kugou.com"
+  },
+  {
+   "name": "ekeyField",
+   "value": "ekey"
+  },
+  {
+   "name": "legacyLoopbackGateway",
+   "value": "http://127.0.0.1:1101"
+  },
+  {
+   "name": "mobilecdnKugouSearchSong",
+   "value": "http://mobilecdn.kugou.com/api/v3/search/song"
+  },
+  {
+   "name": "mobilecdnKugouSpecialSong",
+   "value": "http://mobilecdn.kugou.com/api/v3/special/song"
+  },
+  {
+   "name": "bilibiliPlayerPagelist",
+   "value": "https://api.bilibili.com/x/player/pagelist"
+  },
+  {
+   "name": "bilibiliPlayerPlayurl",
+   "value": "https://api.bilibili.com/x/player/playurl"
+  },
+  {
+   "name": "bilibiliReply",
+   "value": "https://api.bilibili.com/x/v2/reply"
+  },
+  {
+   "name": "bilibiliFavFolderCollectedList",
+   "value": "https://api.bilibili.com/x/v3/fav/folder/collected/list"
+  },
+  {
+   "name": "bilibiliFavFolderCreatedListAll",
+   "value": "https://api.bilibili.com/x/v3/fav/folder/created/list-all"
+  },
+  {
+   "name": "bilibiliFavResourceList",
+   "value": "https://api.bilibili.com/x/v3/fav/resource/list"
+  },
+  {
+   "name": "bilibiliWebInterfaceNav",
+   "value": "https://api.bilibili.com/x/web-interface/nav"
+  },
+  {
+   "name": "bilibiliWebInterfaceSearchType",
+   "value": "https://api.bilibili.com/x/web-interface/search/type"
+  },
+  {
+   "name": "jooxWebFcgiWebGetSonginfo",
+   "value": "https://api.joox.com/web-fcgi-bin/web_get_songinfo"
+  },
+  {
+   "name": "jooxWebFcgiWebSearch",
+   "value": "https://api.joox.com/web-fcgi-bin/web_search"
+  },
+  {
+   "name": "qishuiOrigin",
+   "value": "https://api.qishui.com"
+  },
+  {
+   "name": "qishuiLunaH5Track",
+   "value": "https://api.qishui.com/luna/h5/track_v2"
+  },
+  {
+   "name": "qishuiLunaPc",
+   "value": "https://api.qishui.com/luna/pc"
+  },
+  {
+   "name": "qishuiLunaPcPlaylistDetail",
+   "value": "https://api.qishui.com/luna/pc/playlist/detail"
+  },
+  {
+   "name": "qishuiLunaPcSearchAll",
+   "value": "https://api.qishui.com/luna/pc/search/all"
+  },
+  {
+   "name": "qishuiLunaPcSearchPlaylist",
+   "value": "https://api.qishui.com/luna/pc/search/playlist"
+  },
+  {
+   "name": "qishuiPassportWebCheckQrconnect",
+   "value": "https://api.qishui.com/passport/web/check_qrconnect/"
+  },
+  {
+   "name": "qishuiPassportWebGetQrcode",
+   "value": "https://api.qishui.com/passport/web/get_qrcode/"
+  },
+  {
+   "name": "gatewayDefault",
+   "value": "https://c.wwwweb.top"
+  },
+  {
+   "name": "cYQqBaseFcgiGlobalCommentH5",
+   "value": "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg"
+  },
+  {
+   "name": "cYQqLyricFcgiQueryLyricNew",
+   "value": "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+  },
+  {
+   "name": "cYQqQzoneUccGetcdinfoByidsCp",
+   "value": "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg"
+  },
+  {
+   "name": "cYQqRscFcgiGetProfileHomepage",
+   "value": "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"
+  },
+  {
+   "name": "cYQqRscFcgiUserCreatedDiss",
+   "value": "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss"
+  },
+  {
+   "name": "cYQqSplcloudFcgiSmartboxNew",
+   "value": "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg"
+  },
+  {
+   "name": "cYQqV8PlaySingleSong",
+   "value": "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg"
+  },
+  {
+   "name": "commentKuwo",
+   "value": "https://comment.kuwo.cn/com.s"
+  },
+  {
+   "name": "gatewayKugou",
+   "value": "https://gateway.kugou.com"
+  },
+  {
+   "name": "graphQqOauth20Authorize",
+   "value": "https://graph.qq.com/oauth2.0/authorize"
+  },
+  {
+   "name": "img1KuwoStarAlbumcover",
+   "value": "https://img1.kuwo.cn/star/albumcover/"
+  },
+  {
+   "name": "img1KuwoStarStarheads",
+   "value": "https://img1.kuwo.cn/star/starheads/"
+  },
+  {
+   "name": "interfaceMusic163LoginQrcodeClientLogin",
+   "value": "https://interface.music.163.com/api/login/qrcode/client/login"
+  },
+  {
+   "name": "interfaceMusic163LoginQrcodeUnikey",
+   "value": "https://interface.music.163.com/api/login/qrcode/unikey"
+  },
+  {
+   "name": "krcsKugouDownload",
+   "value": "https://krcs.kugou.com/download"
+  },
+  {
+   "name": "krcsKugouSearch",
+   "value": "https://krcs.kugou.com/search"
+  },
+  {
+   "name": "loginUserKugouGetUserinfoQrcode",
+   "value": "https://login-user.kugou.com/v2/get_userinfo_qrcode"
+  },
+  {
+   "name": "loginUserKugouQrcode",
+   "value": "https://login-user.kugou.com/v2/qrcode"
+  },
+  {
+   "name": "mKugouAppIGetSongInfo",
+   "value": "https://m.kugou.com/app/i/getSongInfo.php"
+  },
+  {
+   "name": "neteaseOrigin",
+   "value": "https://music.163.com"
+  },
+  {
+   "name": "neteaseOriginSlash",
+   "value": "https://music.163.com/"
+  },
+  {
+   "name": "neteaseLoginHash",
+   "value": "https://music.163.com/#/login"
+  },
+  {
+   "name": "music163NuserAccountGet",
+   "value": "https://music.163.com/api/nuser/account/get"
+  },
+  {
+   "name": "music163UserPlaylist",
+   "value": "https://music.163.com/api/user/playlist"
+  },
+  {
+   "name": "music163ResourceComments",
+   "value": "https://music.163.com/api/v1/resource/comments/"
+  },
+  {
+   "name": "neteaseLoginPage",
+   "value": "https://music.163.com/login"
+  },
+  {
+   "name": "nplserverKuwoPlSvc",
+   "value": "https://nplserver.kuwo.cn/pl.svc"
+  },
+  {
+   "name": "passportBilibiliLogin",
+   "value": "https://passport.bilibili.com/login"
+  },
+  {
+   "name": "passportBilibiliPassportLoginWebQrcodeGenerate",
+   "value": "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
+  },
+  {
+   "name": "passportBilibiliPassportLoginWebQrcodePoll",
+   "value": "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
+  },
+  {
+   "name": "searchBilibiliMainSuggest",
+   "value": "https://s.search.bilibili.com/main/suggest"
+  },
+  {
+   "name": "searchBilibili",
+   "value": "https://search.bilibili.com/"
+  },
+  {
+   "name": "searchKuwoR",
+   "value": "https://search.kuwo.cn/r.s"
+  },
+  {
+   "name": "searchtipKugouGetSearchTip",
+   "value": "https://searchtip.kugou.com/getSearchTip"
+  },
+  {
+   "name": "spaceBilibili",
+   "value": "https://space.bilibili.com/"
+  },
+  {
+   "name": "sslPtlogin2QqPtqrlogin",
+   "value": "https://ssl.ptlogin2.qq.com/ptqrlogin"
+  },
+  {
+   "name": "sslPtlogin2QqPtqrshow",
+   "value": "https://ssl.ptlogin2.qq.com/ptqrshow"
+  },
+  {
+   "name": "uYQqMusicu",
+   "value": "https://u.y.qq.com/cgi-bin/musicu.fcg"
+  },
+  {
+   "name": "bilibiliOrigin",
+   "value": "https://www.bilibili.com/"
+  },
+  {
+   "name": "bilibiliVideo",
+   "value": "https://www.bilibili.com/video/"
+  },
+  {
+   "name": "jooxOrigin",
+   "value": "https://www.joox.com"
+  },
+  {
+   "name": "jooxOriginSlash",
+   "value": "https://www.joox.com/"
+  },
+  {
+   "name": "kugouOrigin",
+   "value": "https://www.kugou.com/"
+  },
+  {
+   "name": "kuwoOrigin",
+   "value": "https://www.kuwo.cn/"
+  },
+  {
+   "name": "kuwoPlaylistMyPlayList",
+   "value": "https://www.kuwo.cn/api/www/playlist/myPlayList"
+  },
+  {
+   "name": "kuwoNewh5SinglesSonginfoandlrc",
+   "value": "https://www.kuwo.cn/newh5/singles/songinfoandlrc"
+  },
+  {
+   "name": "wwwapiKugouPlaySonginfo",
+   "value": "https://wwwapi.kugou.com/play/songinfo"
+  },
+  {
+   "name": "yGtimgMusicPhotoNewT002R300x300M000",
+   "value": "https://y.gtimg.cn/music/photo_new/T002R300x300M000"
+  },
+  {
+   "name": "qqOrigin",
+   "value": "https://y.qq.com/"
+  },
+  {
+   "name": "yQqNRyqqProfileLike",
+   "value": "https://y.qq.com/n/ryqq/profile/like"
+  },
+  {
+   "name": "kugouRouterHeader",
+   "value": "x-router"
+  }
+ ]
+}

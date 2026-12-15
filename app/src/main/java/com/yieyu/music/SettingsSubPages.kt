@@ -1018,7 +1018,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
                 SettingsTechField(
                     label = "BASE_URL（解析服务地址）",
                     value = state.baseUrl,
-                    placeholder = "c.wwwweb.top 或 http://127.0.0.1:1101（不用填结尾斜杠）",
+                    placeholder = "解析服务地址（不用填结尾斜杠）",
                     onChange = viewModel::onBaseUrl,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -1030,7 +1030,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.local.note",
-                text = "用自己电脑/手机上跑的本地网关：直接填 http://127.0.0.1:1101" +
+                text = "用自己电脑/手机上跑的本地网关：直接填 ${com.yieyu.core.domain.util.SensitiveStrings.legacyLoopbackGateway}" +
                     "（局域网网关填电脑的内网地址，如 http://192.168.1.10:1101），" +
                     "点下面「应用」保存后就走它，不会被远程配置覆盖，也不用开下面的开关。",
             ),
@@ -1147,7 +1147,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             SettingRow.Note(
                 id = "resolver.key.note",
                 text = "上面两项只对 LX-Source 网关有用，是密钥的两种送法、二选一：" +
-                    "默认把 API_KEY 放请求头里（头名一般填 X-Request-Key）；" +
+                    "默认把 API_KEY 放请求头里（头名一般填 ${com.yieyu.core.domain.util.SensitiveStrings.gatewayKeyHeader}）；" +
                     "网关要求把密钥放网址里时打开 KEY_IN_QUERY，改走 ?key=，两种不会同时发。" +
                     "探测和取链都按这个形态带密钥。IKUN 系不用管这两项，密钥走请求体。",
             ),
