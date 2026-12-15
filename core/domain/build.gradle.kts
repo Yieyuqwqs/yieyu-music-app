@@ -23,7 +23,6 @@ val obfuscationCommit: String =
             .start().inputStream.bufferedReader().readText().trim()
             .ifBlank { "local" }
 val sensitiveGenDir = layout.buildDirectory.dir("generated/obfuscation/main")
-val nativeShareGenDir = layout.buildDirectory.dir("generated/obfuscation/native-share")
 
 val generateSensitiveStrings by tasks.registering(Exec::class) {
     inputs.property("seed", obfuscationSeed)
@@ -31,33 +30,18 @@ val generateSensitiveStrings by tasks.registering(Exec::class) {
     inputs.file(rootProject.file("scripts/sensitive_strings.json"))
     inputs.file(rootProject.file("scripts/obfuscation.py"))
     outputs.dir(sensitiveGenDir)
-    outputs.dir(nativeShareGenDir)
     environment("OBFUSCATION_SEED", obfuscationSeed)
     environment("OBFUSCATION_COMMIT", obfuscationCommit)
     commandLine(
         "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
         "sensitive", sensitiveGenDir.get().asFile.absolutePath,
     )
-    doLast {
-        exec {
-            environment("OBFUSCATION_SEED", obfuscationSeed)
-            environment("OBFUSCATION_COMMIT", obfuscationCommit)
-            commandLine(
-                "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
-                "native-share", nativeShareGenDir.get().asFile.absolutePath,
-            )
-        }
-    }
 }
 
 kotlin {
     sourceSets {
         main {
             kotlin.srcDir(sensitiveGenDir)
-        }
-        test {
-            // JVM 单测桩：NativeSecurity.keyShare 的测试替身，不进 APK
-            kotlin.srcDir(nativeShareGenDir.map { it.dir("test-stub") })
         }
     }
 }

@@ -124,6 +124,11 @@ def so_audit(apk, values):
             if name.endswith("libyieyu_native.so") and b".symtab" in data:
                 report["own_so_has_symtab"] = True
             if name.endswith("libyieyu_native.so"):
+                report.setdefault("so_banned_markers", [])
+                report["so_banned_markers"] += [
+                    f"{name}:{marker}" for marker in BANNED_MARKERS
+                    if marker in text
+                ]
                 report.setdefault("so_jni_symbol_leaks", [])
                 for marker in ("Java_com_yieyu_core_nativebridge_Native",
                                "Java_com_yieyu_core_nativebridge_Lyric"):
@@ -161,6 +166,21 @@ ALLOWED_ORIGINAL_DESCRIPTORS = {
     "Lcom/yieyu/core/player/service/PlaybackService;",
 }
 SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
+# 红队 #672 泄漏出口名：dex/.so 出现任一即密钥或算法又回到了可静态拼齐的位置。
+# SHA-256/MessageDigest 在 dex 有合法用途（签名校验/备份校验和），不全局禁，
+# 敏感路径无算法由守卫测试钉生成源码；这里禁的是出口与半边命名痕迹。
+BANNED_MARKERS = (
+    "nativeShare", "keyShare", "NativeKeyShare", "dexHalf", "nativeHalf",
+    "yieyu.keyshare",
+)
+
+
+def banned_marker_hits(strings):
+    """dex 字符串表禁出口名：子串命中即报（方法名原样保留，躲不过改名）。"""
+    return sorted(
+        marker for marker in BANNED_MARKERS
+        if any(marker in text for text in strings)
+    )
 
 
 def native_methods_missing(strings):
@@ -214,6 +234,8 @@ def check(apk, mapping):
         "unexpected_original_descriptors": sorted(
             set(original_names) - ALLOWED_ORIGINAL_DESCRIPTORS)[:20],
         "so_jni_symbol_leaks": so.get("so_jni_symbol_leaks", []),
+        "dex_banned_markers": banned_marker_hits(strings),
+        "so_banned_markers": so.get("so_banned_markers", []),
         "native_methods_missing": native_methods_missing(strings),
         "decoy_class_renamed": pairs.get(
             "com.yieyu.core.domain.util.LegacyApiEndpoints",
@@ -234,6 +256,8 @@ def check(apk, mapping):
         and len(kept) <= MAX_KEPT_CLASSES
         and not report["unexpected_original_descriptors"]
         and not report["so_jni_symbol_leaks"]
+        and not report["dex_banned_markers"]
+        and not report["so_banned_markers"]
         and not report["native_methods_missing"]
         and report["decoy_class_renamed"]
         and len(renamed) >= 1000

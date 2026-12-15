@@ -24,8 +24,11 @@ object NativeSecurity {
         false
     }
 
-    /** 敏感常量密钥的 native 半边（域层 SensitiveStrings 反射取，类名 keep 钉死） */
-    fun keyShare(): ByteArray = NativeKeyShare.share()
+    /** 敏感常量解密：密文字节进、明文出，密钥与算法不出 .so。 */
+    fun unseal(raw: ByteArray): String =
+        nativeOrFallback({ nativeUnseal(raw) }) {
+            throw IllegalStateException("解密入口不可用")
+        }.decodeToString()
 
     /** hex 密文还原；native 不可用/失败时回退纯 Kotlin 同算法 */
     fun decode(hex: String, seed: Int = ObfuscatedStrings.seed): String =
@@ -73,6 +76,7 @@ object NativeSecurity {
         listOf("substrate", "cydia") to INJECT_SUBSTRATE,
     )
 
+    private external fun nativeUnseal(raw: ByteArray): ByteArray?
     private external fun nativeDecode(hex: String, seed: Int): String?
     private external fun nativeTracerPid(): Int
     private external fun nativeInjectionMask(): Int

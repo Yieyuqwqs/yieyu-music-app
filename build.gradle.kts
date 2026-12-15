@@ -48,21 +48,51 @@ kover {
     }
 }
 
-// JVM 单测无 .so：敏感常量密钥半边以系统属性注入测试进程（不进 APK）。
-val testKeyShareHex: String = run {
-    val commit = System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+// JVM 单测无 .so：解密桩（含全密钥与算法）只进各模块 test 源集，
+// 永不进 APK；SensitiveStrings 经系统属性反射取桩类，真机无此属性。
+val testUnsealerSeed: String = System.getenv("OBFUSCATION_SEED") ?: ""
+val testUnsealerCommit: String =
+    System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
         ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
-            .start().inputStream.bufferedReader().readText().trim().ifBlank { "local" }
-    val process = ProcessBuilder(
-        "python3", rootProject.file("scripts/obfuscation.py").absolutePath, "share-hex",
-    ).directory(rootProject.projectDir).apply {
-        environment()["OBFUSCATION_SEED"] = System.getenv("OBFUSCATION_SEED") ?: ""
-        environment()["OBFUSCATION_COMMIT"] = commit
-    }.start()
-    process.inputStream.bufferedReader().readText().trim()
+            .start().inputStream.bufferedReader().readText().trim()
+            .ifBlank { "local" }
+val testUnsealerGenDir = layout.buildDirectory.dir("generated/obfuscation/test-stub")
+val generateTestUnsealer by tasks.registering(Exec::class) {
+    inputs.property("seed", testUnsealerSeed)
+    inputs.property("commit", testUnsealerCommit)
+    inputs.file(rootProject.file("scripts/obfuscation.py"))
+    outputs.dir(testUnsealerGenDir)
+    environment("OBFUSCATION_SEED", testUnsealerSeed)
+    environment("OBFUSCATION_COMMIT", testUnsealerCommit)
+    commandLine(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
+        "test-stub", testUnsealerGenDir.get().asFile.absolutePath,
+    )
 }
 subprojects {
     tasks.withType<Test>().configureEach {
-        systemProperty("yieyu.keyshare.hex", testKeyShareHex)
+        systemProperty(
+            "yieyu.test.unsealer",
+            "com.yieyu.core.domain.util.TestUnsealer",
+        )
+    }
+    tasks.matching {
+        (it.name.startsWith("compile") || it.name.startsWith("ksp")) &&
+            it.name.contains("Test")
+    }.configureEach { dependsOn(generateTestUnsealer) }
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            sourceSets.named("test") { kotlin.srcDir(testUnsealerGenDir) }
+        }
+    }
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.api.dsl.LibraryExtension> {
+            sourceSets.getByName("test") { java.srcDir(testUnsealerGenDir) }
+        }
+    }
+    plugins.withId("com.android.application") {
+        extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
+            sourceSets.getByName("test") { java.srcDir(testUnsealerGenDir) }
+        }
     }
 }

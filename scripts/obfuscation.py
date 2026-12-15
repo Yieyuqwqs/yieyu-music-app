@@ -4,7 +4,10 @@
 种子 = OBFUSCATION_SEED（CI secret）+ commit（GITHUB_SHA/本地 HEAD）派生：
 每包字典顺序、密文、密钥全漂移；同种子同 commit 可复现，mapping 归档还原堆栈。
 模式：dict（R8 字典+进阶规则）/ sensitive（域层密文注册表）/
-native-share（native 密钥半边）/ encrypt（BuildConfig 值加密，值走环境变量）。
+native-key（全密钥 GF 分片头，只进 .so）/ test-stub（JVM 单测解密桩，
+不进 APK）/ encrypt（BuildConfig 值加密，值走环境变量）。
+红队实锤（#672）：dex 半边+解密算法+中央枚举表在 dex 里一锅端，
+故密钥与解密全下沉 native，dex 只剩密文字节与注入的解密函数。
 """
 
 import hashlib
@@ -46,10 +49,9 @@ def derive(seed, commit, purpose, length=32):
     return out[:length]
 
 
-def key_shares(seed, commit):
-    """密钥拆分：dex 半边进生成源码，native 半边进 .so，单扒一边解不出。"""
-    master = derive(seed, commit, "sensitive-key")
-    return master[:16], master[16:]
+def master_key(seed, commit):
+    """全密钥 32B：只以 GF 分片+掩码进 .so，dex 里无任何一半。"""
+    return derive(seed, commit, "sensitive-key")
 
 
 def _keystream(key, nonce, length):
@@ -62,7 +64,7 @@ def _keystream(key, nonce, length):
 
 
 def encrypt_value(seed, commit, plain):
-    key = b"".join(key_shares(seed, commit))
+    key = master_key(seed, commit)
     nonce = derive(seed, commit, "nonce:" + plain, 8)
     data = plain.encode()
     stream = _keystream(key, nonce, len(data))
@@ -71,7 +73,7 @@ def encrypt_value(seed, commit, plain):
 
 
 def decrypt_value(seed, commit, hex_text):
-    key = b"".join(key_shares(seed, commit))
+    key = master_key(seed, commit)
     raw = bytes.fromhex(hex_text)
     nonce, cipher = raw[:8], raw[8:]
     stream = _keystream(key, nonce, len(cipher))
@@ -312,106 +314,52 @@ def write_dict(out_dir, seed, commit):
 
 
 def write_sensitive(out_dir, seed, commit):
+    """dex 只留密文字节：无密钥、无解密算法、无中央枚举表。
+    每访问器直连自己的密文生成器，解密函数由 app 层注入（native）。"""
     out_dir.mkdir(parents=True, exist_ok=True)
-    dex_half, _ = key_shares(seed, commit)
     entries = load_inventory()
     order = shuffled_order(seed, commit, "generators", len(entries))
-    dispatch = [0] * len(entries)
-    for position, entry_index in enumerate(order):
-        dispatch[entry_index] = position
-    functions = []
-    for position, entry_index in enumerate(order):
+    accessors = []
+    for entry_index in order:
         entry = entries[entry_index]
         cipher = bytes.fromhex(encrypt_value(seed, commit, entry["value"]))
         exprs = ", ".join(
             f"({expr}).toByte()"
             for expr in polymorphic_exprs(seed, commit, entry["name"], cipher)
         )
-        functions.append(
-            f"    private fun g{position}(): String = "
-            f"decryptBytes(byteArrayOf({exprs}))"
+        accessors.append(
+            f"    val {entry['name']}: String by lazy {{\n"
+            f"        unseal(byteArrayOf({exprs}))\n"
+            f"    }}"
         )
-    accessors = "\n".join(
-        f"    val {e['name']}: String get() = value({i})"
-        for i, e in enumerate(entries)
-    )
-    dex_exprs = ", ".join(
-        f"({expr}).toByte()"
-        for expr in polymorphic_exprs(seed, commit, "dex-half", dex_half)
-    )
-    dispatch_text = ", ".join(str(d) for d in dispatch)
-    generators_text = ", ".join(f"::g{position}" for position in range(len(entries)))
     source = f'''package com.yieyu.core.domain.util
 
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-
-// 生成文件：敏感常量运行时多态生成器（清单 scripts/sensitive_strings.json，勿手改）。
-// 无静态密文常量：每条真值由随机算术表达式+动态派发在首次用到时生成并缓存，不挡秒播。
+// 生成文件：敏感常量密文注册表（清单 scripts/sensitive_strings.json，勿手改）。
+// dex 里只有密文字节：密钥与解密全在 native，首次用到才解并缓存，不挡秒播。
 object SensitiveStrings {{
 
-    private val dexHalf: ByteArray get() = byteArrayOf({dex_exprs})
-    private val dispatch = intArrayOf({dispatch_text})
-    private val generators: Array<() -> String> = arrayOf({generators_text})
-    private val cache = ConcurrentHashMap<Int, String>()
     // 老歌单导入兼容入口登记（延时反射调用，启动不执行）。
     private val legacySign = LegacyApiEndpoints::sign
 
+    // 解密入口由 app 层启动时注入（域层零 native 依赖）。
     @Volatile
-    private var nativeHalf: ByteArray? = null
+    var decryptProvider: ((ByteArray) -> String)? = null
 
-    // native 半边由 app 层启动时注入（域层零 native 依赖、无反射类名）。
-    @Volatile
-    var keyShareProvider: (() -> ByteArray)? = null
+{chr(10).join(accessors)}
 
-{accessors}
+    /** 外部生成器密文字节同路解密（网关地址/请求头名/远程配置）。 */
+    fun decryptGenerated(raw: ByteArray): String = unseal(raw)
 
-{chr(10).join(functions)}
+    private fun unseal(raw: ByteArray): String =
+        (decryptProvider ?: testProvider()).invoke(raw)
 
-    private fun value(index: Int): String =
-        cache.getOrPut(index) {{ generators[dispatch[index]]() }}
-
-    /** 外部生成器密文字节同密钥解密（网关地址/请求头名/远程配置）。 */
-    fun decryptGenerated(raw: ByteArray): String = decryptBytes(raw)
-
-    private fun decryptBytes(raw: ByteArray): String {{
-        val key = dexHalf + keyShare()
-        val nonce = raw.copyOfRange(0, 8)
-        val cipher = raw.copyOfRange(8, raw.size)
-        val plain = ByteArray(cipher.size)
-        var offset = 0
-        var counter = 0
-        while (offset < cipher.size) {{
-            val block = MessageDigest.getInstance("SHA-256").digest(
-                key + nonce + byteArrayOf(
-                    counter.toByte(), (counter shr 8).toByte(),
-                    (counter shr 16).toByte(), (counter shr 24).toByte(),
-                ),
-            )
-            val take = minOf(block.size, cipher.size - offset)
-            for (i in 0 until take) {{
-                plain[offset + i] = (cipher[offset + i].toInt() xor block[i].toInt()).toByte()
-            }}
-            offset += take
-            counter++
-        }}
-        return plain.decodeToString()
-    }}
-
-    // JVM 单测无 .so：Gradle 以系统属性注入半边（不进 APK，真机无此属性）。
-    private fun keyShare(): ByteArray = nativeHalf ?: synchronized(this) {{
-        nativeHalf ?: run {{
-            val share = keyShareProvider?.invoke() ?: run {{
-                val hex = System.getProperty("yieyu.keyshare.hex")
-                    ?: throw IllegalStateException("密钥半边不可用")
-                ByteArray(hex.length / 2) {{
-                    hex.substring(it * 2, it * 2 + 2).toInt(16).toByte()
-                }}
-            }}
-            nativeHalf = share
-            share
-        }}
-    }}
+    // JVM 单测无 .so：Gradle 系统属性指向测试桩类（桩不进 APK，真机无此属性）。
+    @Suppress("UNCHECKED_CAST")
+    private fun testProvider(): (ByteArray) -> String =
+        Class.forName(
+            System.getProperty("yieyu.test.unsealer")
+                ?: throw IllegalStateException("解密入口未注入"),
+        ).getDeclaredConstructor().newInstance() as (ByteArray) -> String
 }}
 '''
     (out_dir / "SensitiveStrings.kt").write_text(source)
@@ -523,76 +471,84 @@ object LegacyApiEndpoints {{
 '''
     (out_dir / "LegacyApiEndpoints.kt").write_text(source)
 
-def write_native_share(out_dir, seed, commit):
-    _, native_half = key_shares(seed, commit)
-    signed = ", ".join(str(b - 256 if b > 127 else b) for b in native_half)
-    debug_dir = out_dir / "debug"
-    release_dir = out_dir / "release"
-    stub_dir = out_dir / "test-stub"
-    for d in (debug_dir, release_dir, stub_dir):
-        d.mkdir(parents=True, exist_ok=True)
-    (debug_dir / "NativeKeyShare.kt").write_text(f'''package com.yieyu.core.nativebridge
-
-// 生成文件：debug/JVM 单测用密钥半边（release 走 native，勿手改）。
-internal object NativeKeyShare {{
-    fun share(): ByteArray = byteArrayOf({signed})
-}}
-''')
-    (release_dir / "NativeKeyShare.kt").write_text('''package com.yieyu.core.nativebridge
-
-// 生成文件：release 密钥半边只在 .so 里（勿手改）。
-internal object NativeKeyShare {
-    init { NativeBindTable.ensure() }
-
-    fun share(): ByteArray = nativeShare()
-
-    private external fun nativeShare(): ByteArray
-}
-''')
-    (stub_dir / "NativeSecurity.kt").write_text(f'''package com.yieyu.core.nativebridge
-
-// 生成文件：域层 JVM 单测桩（不进 APK，勿手改）。
-object NativeSecurity {{
-    fun keyShare(): ByteArray = byteArrayOf({signed})
-}}
-''')
-    shares = gf_shares(seed, commit, native_half)
-    assert gf_reconstruct(shares) == native_half
-    masks = derive(seed, commit, "gf-masks", 64)
+def write_native_key(out_dir, seed, commit):
+    """全密钥 32B 的 GF(2^8) 分片+掩码头：只进 .so，dex 无一半。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    master = master_key(seed, commit)
+    shares = gf_shares(seed, commit, master)
+    assert gf_reconstruct(shares) == master
+    masks = derive(seed, commit, "gf-masks", 128)
     rows = []
     for row, share in enumerate(shares):
         cells = ", ".join(
-            str(b ^ masks[row * 16 + i]) for i, b in enumerate(share))
+            str(b ^ masks[row * 32 + i]) for i, b in enumerate(share))
         rows.append("    {" + cells + "}")
     mask_rows = []
     for row in range(4):
-        cells = ", ".join(str(masks[row * 16 + i]) for i in range(16))
+        cells = ", ".join(str(masks[row * 32 + i]) for i in range(32))
         mask_rows.append("    {" + cells + "}")
     basis = ", ".join(str(b) for b in gf_basis())
-    (out_dir / "key_share.h").write_text(f'''// 生成文件：native 半边 GF(2^8) 多项式分片（掩码存储，勿手改）。
+    (out_dir / "sealed_key.h").write_text(f'''// 生成文件：全密钥 GF(2^8) 多项式分片（掩码存储，勿手改）。
 #pragma once
-static const unsigned char kYieyuGfShares[4][16] = {{
+static const unsigned char kYieyuGfShares[4][32] = {{
 {",".join(chr(10) + r for r in rows)}
 }};
-static const unsigned char kYieyuGfMasks[4][16] = {{
+static const unsigned char kYieyuGfMasks[4][32] = {{
 {",".join(chr(10) + r for r in mask_rows)}
 }};
 static const unsigned char kYieyuGfBasis[3] = {{{basis}}};
 ''')
 
 
+def write_test_stub(out_dir, seed, commit):
+    """JVM 单测解密桩：全密钥+算法只在测试源集，永不进 APK。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    signed = ", ".join(
+        str(b - 256 if b > 127 else b) for b in master_key(seed, commit))
+    (out_dir / "TestUnsealer.kt").write_text(f'''package com.yieyu.core.domain.util
+
+import java.security.MessageDigest
+
+// 生成文件：JVM 单测解密桩（不进 APK，勿手改）。
+class TestUnsealer : (ByteArray) -> String {{
+
+    override fun invoke(raw: ByteArray): String {{
+        val key = byteArrayOf({signed})
+        val nonce = raw.copyOfRange(0, 8)
+        val cipher = raw.copyOfRange(8, raw.size)
+        val plain = ByteArray(cipher.size)
+        var offset = 0
+        var counter = 0
+        while (offset < cipher.size) {{
+            val block = MessageDigest.getInstance("SHA-256").digest(
+                key + nonce + byteArrayOf(
+                    counter.toByte(), (counter shr 8).toByte(),
+                    (counter shr 16).toByte(), (counter shr 24).toByte(),
+                ),
+            )
+            val take = minOf(block.size, cipher.size - offset)
+            for (i in 0 until take) {{
+                plain[offset + i] =
+                    (cipher[offset + i].toInt() xor block[i].toInt()).toByte()
+            }}
+            offset += take
+            counter++
+        }}
+        return plain.decodeToString()
+    }}
+}}
+''')
+
+
 def main(argv):
     mode = argv[1]
     seed, commit = env_seed_commit()
-    if mode == "share-hex":
-        print(key_shares(seed, commit)[1].hex())
-        return 0
     if mode == "encrypt":
         print(encrypt_value(seed, commit, os.environ.get("OBF_VALUE", "")))
         return 0
     out_dir = Path(argv[2]).resolve()
     {"dict": write_dict, "sensitive": write_sensitive,
-     "native-share": write_native_share,
+     "native-key": write_native_key, "test-stub": write_test_stub,
      "external": write_external}[mode](out_dir, seed, commit)
     return 0
 

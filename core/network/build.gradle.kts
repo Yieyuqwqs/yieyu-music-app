@@ -61,7 +61,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     testImplementation(libs.junit)
-    // JVM 单测取敏感常量密钥半边（debug 变体，不进 APK）
+    // JVM 单测用 native 桥类（解密桩由根项目注入 test 源集）
     testImplementation(project(":core:native"))
 }
 

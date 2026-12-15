@@ -2,9 +2,9 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(yieyu_native LANGUAGES C CXX)
 
-# 密钥半边生成头（混淆漂移 B，Gradle generateNativeKeyShare 产出）
-if(NOT DEFINED YIEYU_GENERATED_DIR OR NOT EXISTS "${YIEYU_GENERATED_DIR}/key_share.h")
-    message(FATAL_ERROR "缺生成密钥头 key_share.h：先跑 Gradle generateNativeKeyShare")
+# 全密钥分片生成头（Gradle generateNativeKey 产出，只进 .so）
+if(NOT DEFINED YIEYU_GENERATED_DIR OR NOT EXISTS "${YIEYU_GENERATED_DIR}/sealed_key.h")
+    message(FATAL_ERROR "缺生成密钥头 sealed_key.h：先跑 Gradle generateNativeKey")
 endif()
 if(NOT DEFINED YIEYU_JNI_GEN_DIR OR NOT EXISTS "${YIEYU_JNI_GEN_DIR}/jni_register.cpp")
     message(FATAL_ERROR "缺生成 JNI 注册表：先跑 Gradle generateJniRegister")

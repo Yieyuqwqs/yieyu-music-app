@@ -54,7 +54,7 @@ def parse_externals(source):
 
 
 def bridge_classes():
-    """[(class_name, [(method, sig), ...]), ...]，含生成的 NativeKeyShare。"""
+    """[(class_name, [(method, sig), ...]), ...]，全从 bridge 源码解析。"""
     classes = []
     for path in sorted(BRIDGE_DIR.glob("*.kt")):
         if path.name == "NativeBind.kt":
@@ -72,7 +72,6 @@ def bridge_classes():
             if name:
                 break
         classes.append((name, [(m, jni_sig(p, r)) for m, p, r in externals]))
-    classes.append(("NativeKeyShare", [("nativeShare", "()[B")]))
     return sorted(classes)
 
 

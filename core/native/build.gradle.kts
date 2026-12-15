@@ -54,49 +54,41 @@ dependencies {
     implementation(libs.androidx.media3.common)
 }
 
-// 密钥半边生成（混淆漂移 B）：debug 变体供 JVM 单测，release 只在 .so。
+// 全密钥分片头生成：只进 .so，debug/release 同一解密入口。
 val obfuscationSeed: String = System.getenv("OBFUSCATION_SEED") ?: ""
 val obfuscationCommit: String =
     System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
         ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
             .start().inputStream.bufferedReader().readText().trim()
             .ifBlank { "local" }
-val nativeShareGenDir = layout.buildDirectory.dir("generated/obfuscation/native-share")
+val nativeKeyGenDir = layout.buildDirectory.dir("generated/obfuscation/native-key")
 
-val generateNativeKeyShare by tasks.registering(Exec::class) {
+val generateNativeKey by tasks.registering(Exec::class) {
     inputs.property("seed", obfuscationSeed)
     inputs.property("commit", obfuscationCommit)
     inputs.file(rootProject.file("scripts/obfuscation.py"))
-    outputs.dir(nativeShareGenDir)
+    outputs.dir(nativeKeyGenDir)
     environment("OBFUSCATION_SEED", obfuscationSeed)
     environment("OBFUSCATION_COMMIT", obfuscationCommit)
     commandLine(
         "python3", rootProject.file("scripts/obfuscation.py").absolutePath,
-        "native-share", nativeShareGenDir.get().asFile.absolutePath,
+        "native-key", nativeKeyGenDir.get().asFile.absolutePath,
     )
 }
 
 android {
-    sourceSets {
-        getByName("debug") {
-            java.srcDir(nativeShareGenDir.map { it.dir("debug") })
-        }
-        getByName("release") {
-            java.srcDir(nativeShareGenDir.map { it.dir("release") })
-        }
-    }
     defaultConfig {
         externalNativeBuild {
             cmake {
                 arguments += "-DYIEYU_GENERATED_DIR=" +
-                    nativeShareGenDir.get().asFile.absolutePath
+                    nativeKeyGenDir.get().asFile.absolutePath
             }
         }
     }
 }
 
 tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") || it.name.startsWith("ksp") }
-    .configureEach { dependsOn(generateNativeKeyShare) }
+    .configureEach { dependsOn(generateNativeKey) }
 
 // JNI 动态注册表生成（RegisterNatives）：类名不进 .so，bridge 类可自由改名。
 val jniGenDir = layout.buildDirectory.dir("generated/obfuscation/jni")

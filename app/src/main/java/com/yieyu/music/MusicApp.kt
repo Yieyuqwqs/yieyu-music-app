@@ -67,8 +67,8 @@ class MusicApp : Application() {
         // 崩溃捕获最先装：后面任何一步崩了都要有记录（旧实现装在最后，
         // 启动期崩溃恰好落在没捕获的窗口里）
         CrashHandler.install(this)
-        // 敏感常量 native 密钥半边注入（域层不反射类名，见 SensitiveStrings）
-        SensitiveStrings.keyShareProvider = { NativeSecurity.keyShare() }
+        // 敏感常量解密入口注入 native（密钥不出 .so，见 SensitiveStrings）
+        SensitiveStrings.decryptProvider = { NativeSecurity.unseal(it) }
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
         // 不拉远程配置、不拉起桌面歌词/小组件等主进程的东西
         isCrashProcess().takeIf { it }?.let { _ -> return }

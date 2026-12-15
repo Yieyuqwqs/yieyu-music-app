@@ -5572,10 +5572,9 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertNotEqual(ca, cc)
         self.assertNotIn("wwwweb", ca)
         self.assertEqual(obf.decrypt_value("seed-a", "commit1", ca), plain)
-        dex_half, native_half = obf.key_shares("seed-a", "commit1")
-        self.assertEqual(len(dex_half), 16)
-        self.assertEqual(len(native_half), 16)
-        self.assertNotEqual(dex_half, native_half)
+        master = obf.master_key("seed-a", "commit1")
+        self.assertEqual(len(master), 32)
+        self.assertNotEqual(master, obf.master_key("seed-b", "commit1"))
 
     def test_inventory_covers_main_source_urls(self):
         obf = self._mod("obfuscation")
@@ -5647,7 +5646,8 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertLess(elapsed_ms, 100)
         # 启动路径只许注入 provider（不解密），不许读敏感访问器
         music_app = src_of(ROOT / "app/src/main/java/com/yieyu/music/MusicApp.kt")
-        self.assertIn("SensitiveStrings.keyShareProvider =", music_app)
+        self.assertIn("SensitiveStrings.decryptProvider =", music_app)
+        self.assertIn("NativeSecurity.unseal(it)", music_app)
         self.assertEqual(music_app.count("SensitiveStrings."), 1)
         self.assertNotIn(
             "SensitiveStrings",
@@ -5665,8 +5665,14 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             obf.write_sensitive(out, "seed-b", "commit1")
             other = (out / "SensitiveStrings.kt").read_text()
         self.assertNotEqual(source, other)
-        self.assertIn("generators[dispatch[index]]()", source)
-        self.assertEqual(source.count("private fun g"), len(obf.load_inventory(ROOT)))
+        # 红队 #672 根因修：dex 无密钥半边、无解密算法、无中央枚举表，
+        # 每访问器直连自己的密文，解密只经注入的 provider。
+        for banned in ("MessageDigest", "SHA-256", "dexHalf", "nativeHalf",
+                       "dispatch", "generators", "keyShare", "nativeShare"):
+            self.assertNotIn(banned, source)
+        self.assertIn("decryptProvider", source)
+        self.assertEqual(source.count("by lazy"),
+                         len(obf.load_inventory(ROOT)))
         for entry in obf.load_inventory(ROOT):
             self.assertNotIn(chr(34) + entry["value"] + chr(34), source)
             cipher = obf.encrypt_value("seed-a", "commit1", entry["value"])
@@ -5754,7 +5760,8 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         audit = self._mod("audit_apk")
         missing = audit.native_methods_missing({"nativeBind"})
         self.assertIn("nativeDecode", missing)
-        self.assertIn("nativeShare", missing)
+        self.assertIn("nativeUnseal", missing)
+        self.assertNotIn("nativeShare", missing)
         gen = self._mod("gen_jni_register")
         all_names = {m for _, ms in gen.bridge_classes() for m, _ in ms}
         self.assertEqual(audit.native_methods_missing(all_names), [])
@@ -5778,20 +5785,22 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertTrue(all(((x * (x + 1)) & 1) == 0 for x in range(256)))
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            obf.write_native_share(out, "seed-a", "c1")
-            header = (out / "key_share.h").read_text()
-            obf.write_native_share(out, "seed-b", "c1")
-            other = (out / "key_share.h").read_text()
+            obf.write_native_key(out, "seed-a", "c1")
+            header = (out / "sealed_key.h").read_text()
+            obf.write_native_key(out, "seed-b", "c1")
+            other = (out / "sealed_key.h").read_text()
         self.assertIn("kYieyuGfShares", header)
         self.assertIn("kYieyuGfBasis", header)
         self.assertNotEqual(header, other)
-        # 真机拼错根因：引号 include 先搜源文件同目录，占位 key_share.h
-        # 抢在生成头前，native 半边全假、敏感串解密全乱。占位头禁存。
+        # 真机拼错根因：引号 include 先搜源文件同目录，占位生成头
+        # 抢在真生成头前，密钥全假、敏感串解密全乱。占位头禁存。
+        self.assertFalse(
+            (ROOT / "core/native/src/main/cpp/sealed_key.h").exists())
         self.assertFalse(
             (ROOT / "core/native/src/main/cpp/key_share.h").exists())
-        # 全链真值自验：MBA 表达式求值→密文→双半边解密→清单真值，
+        # 全链真值自验：MBA 表达式求值→密文→全密钥解密→清单真值，
         # 网易搜索地址逐字对上，拼错一位先红。
-        dex_half, native_half = obf.key_shares("seed-a", "c1")
+        master = obf.master_key("seed-a", "c1")
         for name in ("neteaseOrigin", "neteaseSearchGet", "neteaseOriginSlash"):
             entry = next(e for e in obf.load_inventory(ROOT) if e["name"] == name)
             cipher = bytes.fromhex(obf.encrypt_value("seed-a", "c1", entry["value"]))
@@ -5800,13 +5809,89 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             self.assertEqual(obf.decrypt_value("seed-a", "c1", cipher.hex()),
                              entry["value"])
         self.assertEqual(
-            obf.gf_reconstruct(obf.gf_shares("seed-a", "c1", native_half)),
-            native_half)
+            obf.gf_reconstruct(obf.gf_shares("seed-a", "c1", master)),
+            master)
         jni = src_of(ROOT / "core/native/src/main/cpp/security_jni.cpp")
-        self.assertIn("gf_mul", jni)
-        self.assertIn("kYieyuGfBasis", jni)
-        self.assertIn("x * (x + 1)", jni)
-        self.assertNotIn("kYieyuKeyShareMasked", jni)
+        self.assertIn("nativeUnseal", jni)
+        self.assertNotIn("nativeShare", jni)
+        sealed = src_of(ROOT / "core/native/src/main/cpp/sealed.h")
+        self.assertIn("gf_mul", sealed)
+        self.assertIn("kYieyuGfBasis", sealed)
+        self.assertIn("x * (x + 1)", sealed)
+        self.assertIn("sha256", sealed)
+
+    def test_native_unseal_full_inventory_truth(self):
+        # 解密下沉 native 的真值门：编译 sealed.h 真跑，95 条清单密文
+        # 经 GF 拼全密钥+SHA-256 密钥流逐字解回真值，构建/运行两侧一致。
+        import shutil
+        import subprocess
+        import tempfile
+        compiler = shutil.which("g++") or shutil.which("c++")
+        self.assertIsNotNone(compiler, "native 真值门需要 C++ 编译器")
+        obf = self._mod("obfuscation")
+        entries = obf.load_inventory(ROOT)
+        harness = (
+            "#include <cstdio>\n#include <string>\n#include <iostream>\n"
+            '#include "sealed.h"\n'
+            "int main() { std::string line;\n"
+            "  while (std::getline(std::cin, line)) {\n"
+            "    if (line.empty()) continue;\n"
+            "    unsigned char raw[512]; size_t n = line.size() / 2;\n"
+            "    for (size_t i = 0; i < n; ++i) { unsigned int v;\n"
+            '      std::sscanf(line.c_str() + i * 2, "%2x", &v);\n'
+            "      raw[i] = static_cast<unsigned char>(v); }\n"
+            "    unsigned char out[512];\n"
+            "    int m = yieyu_sealed::unseal(raw, n, out);\n"
+            '    if (m < 0) { std::printf("<err>\\n"); continue; }\n'
+            '    std::fwrite(out, 1, m, stdout); std::printf("\\n"); }\n'
+            "  return 0; }\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            obf.write_native_key(out, "seed-a", "c1")
+            (out / "harness.cpp").write_text(harness)
+            subprocess.run(
+                [compiler, "-std=c++17", "-O2", f"-I{out}",
+                 f"-I{ROOT / 'core/native/src/main/cpp'}",
+                 str(out / "harness.cpp"), "-o", str(out / "harness")],
+                check=True, capture_output=True, text=True)
+            ciphers = [obf.encrypt_value("seed-a", "c1", e["value"])
+                       for e in entries]
+            long_plain = "https://gateway.invalid/" + "x" * 80
+            ciphers.append(obf.encrypt_value("seed-a", "c1", long_plain))
+            run = subprocess.run(
+                [str(out / "harness")], input="\n".join(ciphers),
+                check=True, capture_output=True, text=True)
+        self.assertEqual(run.stdout.splitlines(),
+                         [e["value"] for e in entries] + [long_plain])
+
+    def test_audit_bans_leak_exit_markers(self):
+        # 审计扩清单：dex 字符串表/.so 出现泄漏出口名即红（#672 路径封死）。
+        audit = self._mod("audit_apk")
+        clean = audit.dex_strings(audit.build_test_dex(
+            ["Lcom/yieyu/Foo;", "nativeUnseal", "SHA-256"]))
+        self.assertEqual(audit.banned_marker_hits(clean), [])
+        leaked = audit.dex_strings(audit.build_test_dex(
+            ["nativeShare", "keyShareProvider", "dexHalf"]))
+        self.assertEqual(audit.banned_marker_hits(leaked),
+                         ["dexHalf", "keyShare", "nativeShare"])
+        self.assertIn("dex_banned_markers", src_of(ROOT / "scripts/audit_apk.py"))
+        self.assertIn("so_banned_markers", src_of(ROOT / "scripts/audit_apk.py"))
+        # 测试桩只进 test 源集：根构建注入、生成器桩含算法、APK 源集无桩。
+        root_build = src_of(ROOT / "build.gradle.kts")
+        self.assertIn("yieyu.test.unsealer", root_build)
+        self.assertIn("test-stub", root_build)
+        self.assertNotIn("yieyu.keyshare", root_build)
+        obf = self._mod("obfuscation")
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            obf.write_test_stub(Path(tmp), "seed-a", "c1")
+            stub = (Path(tmp) / "TestUnsealer.kt").read_text()
+        self.assertIn("class TestUnsealer", stub)
+        self.assertFalse(any(
+            "TestUnsealer" in path.read_text(encoding="utf-8", errors="ignore")
+            for path in ROOT.rglob("*.kt")
+            if "src/main" in path.as_posix() and "build" not in path.parts))
 
 
 
