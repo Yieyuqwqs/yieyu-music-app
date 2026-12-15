@@ -30,6 +30,11 @@
 -keepclassmembers class * {
     native <methods>;
 }
+# 注册表整类原子注册：任一 native 方法被 shrink 整类注册失败，
+# bridge 类与方法防 shrink（类名仍可漂移）。
+-keepclasseswithmembers,allowobfuscation class com.yieyu.core.nativebridge.** {
+    native <methods>;
+}
 
 # --- 枚举：valueOf 按名字反序列化，保常量与 values/valueOf，类名可漂移。
 -keepclassmembers enum * {

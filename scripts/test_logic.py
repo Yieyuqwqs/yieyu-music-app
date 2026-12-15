@@ -5733,6 +5733,9 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             self.assertNotIn("allowobfuscation class *", rules, rel)
             self.assertIn("-keepclassmembers class * {\n    native <methods>;",
                           rules, rel)
+            self.assertIn(
+                "-keepclasseswithmembers,allowobfuscation class "
+                "com.yieyu.core.nativebridge.** {", rules, rel)
         audit = self._mod("audit_apk")
         missing = audit.native_methods_missing({"nativeBind"})
         self.assertIn("nativeDecode", missing)
