@@ -4496,7 +4496,7 @@ fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
             "app/proguard-rules.pro",
             &[
                 "-keep class com.yieyu.core.nativebridge.NativeBind { *; }",
-                "-keepclassmembers class * {\n    native <methods>;",
+                "-keepclassmembers,allowobfuscation class * {\n    native <methods>;",
                 "-keepclassmembers enum *",
                 "-keep class io.github.proify.lyricon.provider.ProviderInfo { *; }",
                 "-keepclasseswithmembernames class com.dokar.quickjs.**",

@@ -54,7 +54,8 @@ data class PlayUrlResponseEntity(
     val encrypted: Boolean = false,
     val fallbackUrl: String? = null,
     val backupUrl: String? = null,
-    /** 网关原样回报的 ekey，只在内存管道透传（不落盘/不进日志） */
+    /** 网关原样回报的协议字段，只在内存管道透传（不落盘/不进日志/不进序列化描述符） */
+    @kotlinx.serialization.Transient
     val ekey: String? = null,
 )
 

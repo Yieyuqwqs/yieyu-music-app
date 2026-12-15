@@ -327,7 +327,7 @@ class ResolveClient internal constructor(
         val base = baseUrlOrThrow()
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
-            val body = getJson(SourceProtocol.lxUrl(base, "/url/$code/${encode(id)}/$word"))
+            val body = getJson(SourceProtocol.lxUrl(base, SensitiveStrings.lxUrlPath + "$code/${encode(id)}/$word"))
             if (SourceProtocol.looksLikeIkunEnvelope(body)) {
                 throw WrongResolveKind(SourceError(502, "解析服务形态已变化，重新识别中"))
             }

@@ -26,7 +26,7 @@
 # --- JNI 动态绑定：唯一符号入口 NativeBind 钉死，其余 bridge 类走
 # RegisterNatives（Class 对象传参），只保 native 方法名供注册表匹配。
 -keep class com.yieyu.core.nativebridge.NativeBind { *; }
--keepclassmembers class * {
+-keepclassmembers,allowobfuscation class * {
     native <methods>;
 }
 

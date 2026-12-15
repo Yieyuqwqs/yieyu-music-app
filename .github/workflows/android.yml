@@ -326,7 +326,7 @@ jobs:
       # 反编译审计门禁（夜雨拍板）：敏感串明文或类名漂移未生效就不发包。
       - name: ④ 反编译审计（dex 字符串表 + mapping，硬门禁）
         run: |
-          set -e
+          set -eo pipefail
           mkdir -p audit-first
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk audit-first/
           cp app/build/outputs/mapping/release/mapping.txt audit-first/

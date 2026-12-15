@@ -474,7 +474,7 @@ class PlatformLoginClient @Inject constructor(
             "GET",
             "${SensitiveStrings.graphQqOauth20Authorize}?response_type=code" +
                 "&client_id=100497308" +
-                "&redirect_uri=${PlatformHttp.encode("https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/")}" +
+                "&redirect_uri=${PlatformHttp.encode(SensitiveStrings.qqOrigin + "portal/wx_redirect.html?login_type=1&surl=" + SensitiveStrings.qqOrigin)}" +
                 "&state=state&display=pc&scope=get_user_info,get_app_friends",
             headers = mapOf("Referer" to SensitiveStrings.qqOrigin, "Cookie" to cookie),
         )
