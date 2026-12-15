@@ -281,9 +281,10 @@ class MainActivity : ComponentActivity() {
 
     /** 其他 App 分享文本进来：只取 EXTRA_TEXT，跳导入页预填（不自动拉取） */
     private fun handleShareIntent(intent: Intent?) {
-        (intent?.action != Intent.ACTION_SEND).takeIf { it }?.let { _ -> return }
-        (intent.type?.startsWith("text/") != true).takeIf { it }?.let { _ -> return }
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        val send = intent?.takeIf {
+            it.action == Intent.ACTION_SEND && it.type?.startsWith("text/") == true
+        } ?: return
+        send.getStringExtra(Intent.EXTRA_TEXT)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let { sharedImportTexts.value = it }
     }
@@ -291,8 +292,8 @@ class MainActivity : ComponentActivity() {
     /** 文件管理器点音频文件打开：只读这一个文件（Intent 授权），读元数据后直接播放并跳播放页；
      * 不扫描它所在的目录。 */
     private fun handleOpenAudioIntent(intent: Intent?) {
-        (intent?.action != Intent.ACTION_VIEW).takeIf { it }?.let { _ -> return }
-        val uri = intent.data ?: return
+        val view = intent?.takeIf { it.action == Intent.ACTION_VIEW } ?: return
+        val uri = view.data ?: return
         openPlayerRequests.value = true
         Thread {
             val song = LocalSongReader.read(

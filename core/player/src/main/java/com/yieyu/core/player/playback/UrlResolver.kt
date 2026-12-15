@@ -847,6 +847,7 @@ class UrlResolver @Inject constructor(
                 ?.takeIf { it.isNotBlank() && it != entry.url }
                 ?.let { backupByUrl[entry.url] = it }
                 ?: backupByUrl.remove(entry.url)
+            Unit
         } ?: run {
             cache.remove(key)
             old?.let {

@@ -166,7 +166,7 @@ object StemModelStore {
                         val buffer = ByteArray(64 * 1024)
                         var done = 0L
                         generateSequence {
-                            coroutineContext.ensureActive()
+                            coroutineContext[kotlinx.coroutines.Job]?.ensureActive()
                             input.read(buffer)
                         }.takeWhile { it >= 0 }.forEach { read ->
                             output.write(buffer, 0, read)

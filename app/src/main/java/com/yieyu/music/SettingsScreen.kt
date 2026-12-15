@@ -468,7 +468,8 @@ private fun SettingsList(
                         tint = tokens.onBackground,
                     )
                 },
-                trailingIcon = ({
+                trailingIcon = {
+                    query.isNotEmpty().takeIf { it }?.let {
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Filled.Close,
@@ -476,7 +477,8 @@ private fun SettingsList(
                             tint = tokens.onBackgroundVariant,
                         )
                     }
-                }).takeIf { query.isNotEmpty() },
+                    }
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 shape = YieYuShapes.pill,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -771,7 +773,8 @@ internal fun SettingsTechField(
             visualTransformation = PasswordVisualTransformation()
                 .takeIf { isPassword && !passwordVisible }
                 ?: VisualTransformation.None,
-            trailingIcon = ({
+            trailingIcon = {
+                isPassword.takeIf { it }?.let {
                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
                     Icon(
                         imageVector = Icons.Filled.VisibilityOff
@@ -781,7 +784,8 @@ internal fun SettingsTechField(
                         tint = tokens.onBackgroundVariant,
                     )
                 }
-            }).takeIf { isPassword },
+                }
+            },
             shape = YieYuShapes.card,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = tokens.glassTint.copy(alpha = 0.28f),

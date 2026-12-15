@@ -110,7 +110,7 @@ object SandboxHttpPolicy {
         uri.userInfo?.let {
             throw CustomSourceException("脚本请求地址不许带 userinfo")
         }
-        uri.authority.takeIf { it.isNullOrEmpty() }?.let {
+        uri.authority.isNullOrEmpty().takeIf { it }?.let {
             throw CustomSourceException("脚本请求的地址没有主机名")
         }
         val httpUrl = url.toHttpUrlOrNull()
