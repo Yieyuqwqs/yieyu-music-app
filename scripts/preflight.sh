@@ -235,6 +235,13 @@ fi
 
 sh scripts/check_impl.sh || FAILED=1
 
+# ---------- if/正则上限（只降不升，+1 就红；降了自动收紧） ----------
+if python3 scripts/check_if_regex_ceiling.py; then
+  ok "生产 if/正则未超上限"
+else
+  fail "生产 if/正则超上限（只降不升）"
+fi
+
 # ---------- 静态自检（Rust）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
 # 二进制按源码哈希缓存（scripts/selfcheck.sh）：首次编译慢，之后直接跑缓存。
 sh scripts/selfcheck.sh
