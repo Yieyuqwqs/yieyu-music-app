@@ -59,7 +59,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            (event == Lifecycle.Event.ON_RESUME).takeIf { it }?.let { _ ->
                 hasPermission = DesktopLyricPermission.canDrawOverlays(context)
             }
         }
@@ -69,7 +69,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
 
     // 期望开着但 Service 没在跑（进程被杀/权限刚授予）：有权限就自动恢复
     LaunchedEffect(settings.enabled, running, hasPermission) {
-        if (settings.enabled && !running && hasPermission) {
+        (settings.enabled && !running && hasPermission).takeIf { it }?.let { _ ->
             DesktopLyricController.start(context)
         }
     }
@@ -106,23 +106,21 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                 CapsuleSwitch(
                     checked = settings.enabled,
                     onCheckedChange = { on ->
-                        if (on) {
+                        on.takeIf { it }?.also { _ ->
                             DesktopLyricStore.update(context) {
                                 it.copy(enabled = true)
                             }
                             hasPermission =
                                 DesktopLyricPermission.canDrawOverlays(context)
-                            if (hasPermission) {
+                            hasPermission.takeIf { it }?.let { _ ->
                                 DesktopLyricController.start(context)
                             }
-                        } else {
-                            DesktopLyricController.stop(context)
-                        }
+                        } ?: DesktopLyricController.stop(context)
                     },
                 )
             }
 
-            if (settings.enabled && !hasPermission) {
+            (settings.enabled && !hasPermission).takeIf { it }?.let { _ ->
                 Text(
                     text = "还没授予悬浮窗权限：去系统设置里允许「显示在其他应用上层」，回来即自动显示",
                     style = MaterialTheme.typography.bodySmall,
@@ -283,18 +281,15 @@ private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit, enabl
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .alpha(if (enabled) 1f else 0.4f)
+                    .alpha(1f.takeIf { enabled } ?: 0.4f)
                     .clickable(enabled = enabled) { onPick(argb) }
                     .padding(6.dp)
                     .clip(CircleShape)
                     .background(Color(argb))
                     .border(
-                        width = if (selected) 3.dp else 1.dp,
-                        color = if (selected) {
-                            tokens.onBackground
-                        } else {
-                            tokens.glassBorder
-                        },
+                        width = 3.dp.takeIf { selected } ?: 1.dp,
+                        color = tokens.onBackground.takeIf { selected }
+                            ?: tokens.glassBorder,
                         shape = CircleShape,
                     ),
             )
@@ -312,7 +307,7 @@ private fun DesktopLyricSlider(
     onChange: (Float) -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
-    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+    Column(Modifier.alpha(1f.takeIf { enabled } ?: 0.45f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(

@@ -73,7 +73,7 @@ class DeviceSceneController @Inject constructor(
 
     /** App 启动时调一次：挂监听 + 按当前设备套用（不捕获） */
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         runCatching {
             audioManager()?.registerAudioDeviceCallback(callback, null)
@@ -83,7 +83,7 @@ class DeviceSceneController @Inject constructor(
 
     fun setAutoSwitch(enabled: Boolean) {
         updateConfig { it.copy(autoSwitch = enabled) }
-        if (enabled) {
+        enabled.takeIf { it }?.let { _ ->
             // 打开瞬间按当前设备套用（previous 视为无，不捕获残留设置）
             appliedScene = null
             appliedTargetId = null
@@ -94,7 +94,7 @@ class DeviceSceneController @Inject constructor(
     /** 给当前/指定蓝牙设备归类；归类后立即按新归类评估 */
     fun assignBluetooth(deviceName: String, kind: SceneKind) {
         val name = deviceName.trim()
-        if (name.isEmpty()) return
+        name.isEmpty().takeIf { it }?.let { _ -> return }
         updateConfig {
             it.copy(bluetoothAssignments = it.bluetoothAssignments + (name to kind))
         }
@@ -126,7 +126,7 @@ class DeviceSceneController @Inject constructor(
     fun saveCurrentAsDeviceProfile(): Boolean {
         val output = _currentOutput.value ?: detectOutput() ?: return false
         val key = output.deviceKey ?: return false
-        if (output.kind != OutputKind.BLUETOOTH) return false
+        (output.kind != OutputKind.BLUETOOTH).takeIf { it }?.let { _ -> return false }
         updateConfig {
             it.withDeviceProfile(
                 DeviceProfile(
@@ -146,7 +146,7 @@ class DeviceSceneController @Inject constructor(
     /** 删除某台设备的专属档案（之后回落到场景归类） */
     fun deleteDeviceProfile(deviceKey: String) {
         updateConfig { it.withoutDeviceProfile(deviceKey) }
-        if (appliedTargetId == "dev:${deviceKey.trim()}") {
+        (appliedTargetId == "dev:${deviceKey.trim()}").takeIf { it }?.let { _ ->
             // 档案没了：下一次评估按场景重新套用，不捕获进已删档案
             appliedTargetId = null
             appliedScene = null
@@ -163,7 +163,7 @@ class DeviceSceneController @Inject constructor(
                 existing.copy(profile = existing.profile.copy(gain = gain)),
             )
         }
-        if (appliedTargetId == "dev:$key" && _config.value.autoSwitch) {
+        (appliedTargetId == "dev:$key" && _config.value.autoSwitch).takeIf { it }?.let { _ ->
             _config.value.deviceProfiles[key]?.let {
                 player.setGain(it.profile.gain)
             }
@@ -195,7 +195,7 @@ class DeviceSceneController @Inject constructor(
         updateConfig {
             it.withProfile(kind, it.profileOf(kind).copy(gain = gain))
         }
-        if (appliedScene == kind && _config.value.autoSwitch) {
+        (appliedScene == kind && _config.value.autoSwitch).takeIf { it }?.let { _ ->
             player.setGain(_config.value.profileOf(kind).gain)
         }
     }
@@ -222,7 +222,7 @@ class DeviceSceneController @Inject constructor(
             }
         }
         val applyTarget = transition.apply
-        if (applyTarget != null) {
+        applyTarget?.let { applyTarget ->
             // 捕获可能刚更新了配置，套用以最新配置里的目标为准
             val fresh = output?.let {
                 DeviceSceneLogic.targetFor(
@@ -296,11 +296,8 @@ class DeviceSceneController @Inject constructor(
             name = productName ?: defaultNameOf(picked.type),
             kind = kind,
             scene = null,
-            deviceKey = if (kind == OutputKind.BLUETOOTH) {
-                DeviceProfile.keyOf(productName, address)
-            } else {
-                null
-            },
+            deviceKey = DeviceProfile.keyOf(productName, address)
+                .takeIf { kind == OutputKind.BLUETOOTH },
             keyIsAddress = address != null,
         )
     }
@@ -323,16 +320,13 @@ class DeviceSceneController @Inject constructor(
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
         -> OutputKind.BUILTIN_SPEAKER
-        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
-        ) {
-            // BLE 设备系统已分耳机/音箱，但仍走归类表：
-            // 同名设备归类一次后行为一致，不搞两套判定
-            OutputKind.BLUETOOTH
-        } else {
-            OutputKind.OTHER
-        }
+        // BLE 设备系统已分耳机/音箱，但仍走归类表：
+        // 同名设备归类一次后行为一致，不搞两套判定
+        else -> OutputKind.BLUETOOTH.takeIf {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        } ?: OutputKind.OTHER
     }
 
     private fun defaultNameOf(type: Int): String = when (kindOf(type)) {

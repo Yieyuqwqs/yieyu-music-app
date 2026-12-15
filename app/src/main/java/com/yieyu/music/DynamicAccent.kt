@@ -31,9 +31,9 @@ object CoverAccentCache {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null).orEmpty()
         val map = LinkedHashMap<String, Int>()
-        for (line in raw.lineSequence()) {
+        raw.lineSequence().forEach { line ->
             val eq = line.indexOf('=')
-            if (eq <= 0) continue
+            (eq <= 0).takeIf { it }?.let { _ -> return@forEach }
             line.substring(eq + 1).toIntOrNull()?.let {
                 map[line.substring(0, eq)] = it
             }
@@ -62,11 +62,12 @@ object CoverAccentCache {
                     .allowHardware(false)
                     .build()
                 val result = context.imageLoader.execute(request)
-                if (result !is SuccessResult) return@withContext null
-                val drawable = result.drawable
-                val bitmap = if (drawable is android.graphics.drawable.BitmapDrawable) {
-                    drawable.bitmap
-                } else {
+                val success = result as? SuccessResult
+                    ?: return@withContext null
+                val drawable = success.drawable
+                val bitmap = (drawable as?
+                    android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?: run {
                     val w = drawable.intrinsicWidth.coerceIn(1, 96)
                     val h = drawable.intrinsicHeight.coerceIn(1, 96)
                     Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -93,7 +94,7 @@ object CoverAccentCache {
             var x = 0
             while (x < bitmap.width) {
                 val pixel = bitmap.getPixel(x, y)
-                if (AndroidColor.alpha(pixel) >= 128) {
+                (AndroidColor.alpha(pixel) >= 128).takeIf { it }?.let { _ ->
                     val r = AndroidColor.red(pixel)
                     val g = AndroidColor.green(pixel)
                     val b = AndroidColor.blue(pixel)
@@ -115,7 +116,7 @@ object CoverAccentCache {
             y += step
         }
         val best = buckets.values.maxByOrNull { it[0] } ?: return null
-        if (best[0] <= 0L) return null
+        (best[0] <= 0L).takeIf { it }?.let { _ -> return null }
         val r = (best[1] / best[0]).toInt().coerceIn(0, 255)
         val g = (best[2] / best[0]).toInt().coerceIn(0, 255)
         val b = (best[3] / best[0]).toInt().coerceIn(0, 255)

@@ -84,7 +84,7 @@ class LocalMusicViewModel @Inject constructor(
         }
 
     fun scanDirectory(treeUri: Uri) {
-        if (_state.value.scanning) return
+        _state.value.scanning.takeIf { it }?.let { _ -> return }
         // 持久授权：重启后仍可读这个目录，不用每次重选
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         val taken = runCatching {
@@ -99,8 +99,8 @@ class LocalMusicViewModel @Inject constructor(
             it.copy(
                 dirLabel = label,
                 scanning = true,
-                message = if (taken) null else
-                    "系统没有授予长期读取权限，重启 App 后可能需要重选目录",
+                message = "系统没有授予长期读取权限，重启 App 后可能需要重选目录"
+                    .takeUnless { taken },
             )
         }
         viewModelScope.launch {
@@ -135,7 +135,7 @@ class LocalMusicViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
-                if (e is CancellationException) throw e
+                (e as? CancellationException)?.let { throw it }
                 _state.update {
                     it.copy(
                         scanning = false,
@@ -147,8 +147,7 @@ class LocalMusicViewModel @Inject constructor(
     }
 
     fun rescan() {
-        val uri = prefs.getString(KEY_DIR_URI, null)?.let(Uri::parse)
-        if (uri == null) {
+        val uri = prefs.getString(KEY_DIR_URI, null)?.let(Uri::parse) ?: run {
             _state.update { it.copy(message = "还没有选择扫描目录") }
             return
         }
@@ -157,7 +156,7 @@ class LocalMusicViewModel @Inject constructor(
 
     fun clearDirectory() {
         val uri = prefs.getString(KEY_DIR_URI, null)?.let(Uri::parse)
-        if (uri != null) {
+        uri?.let { uri ->
             runCatching {
                 context.contentResolver.releasePersistableUriPermission(
                     uri,
@@ -181,14 +180,18 @@ class LocalMusicViewModel @Inject constructor(
             val song = withContext(Dispatchers.IO) {
                 runCatching { readMetadata(uri, LocalSongReader.displayName(context, uri), -1L) }.getOrNull()
             }
-            if (song == null) {
+            val opened = song ?: run {
                 _state.update { it.copy(message = "这个文件读不出来（可能不是音频或已损坏）") }
                 return@launch
             }
-            val merged = (listOf(song) + _state.value.songs.filter { it.uri != song.uri })
+            val merged = (listOf(opened) +
+                _state.value.songs.filter { it.uri != opened.uri })
             saveSongs(merged)
-            _state.update { it.copy(songs = merged, message = "已加入本地列表：${song.title}") }
-            if (playNow) player.play(song.toSong(), merged.map { it.toSong() })
+            _state.update {
+                it.copy(songs = merged, message = "已加入本地列表：${opened.title}")
+            }
+            playNow.takeIf { it }
+                ?.let { player.play(opened.toSong(), merged.map { it.toSong() }) }
         }
     }
 
@@ -225,7 +228,7 @@ class LocalMusicViewModel @Inject constructor(
         depth: Int,
         out: MutableList<LocalSong>,
     ) {
-        if (depth > MAX_DEPTH || out.size >= MAX_SONGS) return
+        (depth > MAX_DEPTH || out.size >= MAX_SONGS).takeIf { it }?.let { _ -> return }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,
             parentDocId,
@@ -242,7 +245,8 @@ class LocalMusicViewModel @Inject constructor(
                     val docId = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
                     val mime = cursor.getString(2).orEmpty()
-                    val size = if (cursor.isNull(3)) -1L else cursor.getLong(3)
+                    val size = cursor.takeUnless { it.isNull(3) }
+                        ?.getLong(3) ?: -1L
                     when {
                         mime == DocumentsContract.Document.MIME_TYPE_DIR ->
                             walk(treeUri, docId, depth + 1, out)
@@ -357,9 +361,8 @@ object LocalSongReader {
     fun read(context: Context, uri: Uri, fallbackName: String, sizeBytes: Long): LocalSong? {
         // DSD（DSF/DFF）系统 MediaMetadataRetriever 读不了，走自研容器解析：
         // 时长/声道/采样率 + ID3/DIIN 标签尽力读取。损坏文件返回 null 不崩。
-        if (DsdFormat.isDsdExtension(fallbackName)) {
-            return readDsd(context, uri, fallbackName, sizeBytes)
-        }
+        fallbackName.takeIf { DsdFormat.isDsdExtension(it) }
+            ?.let { return readDsd(context, uri, fallbackName, sizeBytes) }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
@@ -416,11 +419,8 @@ object LocalSongReader {
                     artist = tags.artist.takeIf { it.isNotBlank() } ?: "未知歌手",
                     album = tags.album.takeIf { it.isNotBlank() },
                     durationMs = info.durationMs,
-                    sizeBytes = if (sizeBytes >= 0L) {
-                        sizeBytes
-                    } else {
-                        runCatching { channel.size() }.getOrDefault(-1L)
-                    },
+                    sizeBytes = sizeBytes.takeIf { it >= 0L }
+                        ?: runCatching { channel.size() }.getOrDefault(-1L),
                     coverPath = tags.coverBytes?.let { bytes ->
                         saveCoverBytes(context, uri, bytes)
                     },
@@ -438,7 +438,7 @@ object LocalSongReader {
                 arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                 null, null, null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+                cursor.takeIf { it.moveToFirst() }?.getString(0)
             }
         }.getOrNull()
         return queried ?: uri.lastPathSegment?.substringAfterLast('/') ?: "本地音频"
@@ -455,11 +455,11 @@ object LocalSongReader {
     }
 
     private fun saveCoverBytes(context: Context, uri: Uri, bytes: ByteArray): String? {
-        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return null
+        (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024).takeIf { it }?.let { _ -> return null }
         val dir = File(context.filesDir, "local_covers").apply { mkdirs() }
         val file = File(dir, "${uri.toString().hashCode().toString(16)}.img")
-        if (!file.isFile) {
-            runCatching { file.writeBytes(bytes) }.getOrNull() ?: return null
+        file.takeUnless { it.isFile }?.let { target ->
+            runCatching { target.writeBytes(bytes) }.getOrNull() ?: return null
         }
         return file.absolutePath
     }

@@ -53,7 +53,7 @@ class DiscoverViewModel @Inject constructor(
                     playlists = playlists,
                     charts = charts.take(24),
                     // 两边都空才算错误；有一边能显示就正常呈现
-                    error = if (playlists.isEmpty() && charts.isEmpty()) "加载失败，检查网络后重试" else null,
+                    error = "加载失败，检查网络后重试".takeIf { playlists.isEmpty() && charts.isEmpty() } ?: null,
                 )
             }
         }

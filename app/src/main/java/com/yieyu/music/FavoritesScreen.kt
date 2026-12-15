@@ -33,6 +33,7 @@ import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.ListeningStatsSnapshot
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongSelection
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.rememberRetainedLazyListState
 
 /** 收藏子页（歌单页「我喜欢的 → 查看全部」点进来）：排序（收藏时间/歌名/歌手/播放次数/时长，
@@ -81,7 +82,8 @@ internal fun FavoritesPage(
     // 系统返回与顶栏返回同层级：多选中先退出多选，否则回歌单页；
     // 没有它按返回会直接弹导航栈、跳过歌单页
     BackHandler {
-        if (selecting) exitSelecting() else onBack()
+        // 返回动作表：下标 = 多选中 asBit（0 回歌单页 / 1 先退出多选）
+        listOf(onBack, ::exitSelecting)[selecting.asBit()]()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -105,7 +107,7 @@ internal fun FavoritesPage(
                 )
             }
         }
-        if (sortMode == FavoriteSortMode.PLAY_COUNT) {
+        (sortMode == FavoriteSortMode.PLAY_COUNT).takeIf { it }?.let {
             Text(
                 text = "播放次数来自本机听歌统计（有效播放），没记录的歌算 0 次",
                 style = MaterialTheme.typography.bodySmall,
@@ -113,7 +115,7 @@ internal fun FavoritesPage(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
             )
         }
-        if (!selecting && sorted.isNotEmpty()) {
+        (!selecting && sorted.isNotEmpty()).takeIf { it }?.let {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,37 +161,35 @@ internal fun FavoritesPage(
                         buffering = nowPlaying.buffering(song),
                         modifier = Modifier.animateItem(),
                         onClick = {
-                            if (selecting) {
-                                selectedKeys =
-                                    SongSelection.toggle(aliveSelected, song)
-                            } else {
-                                viewModel.playFrom(sorted, song)
-                            }
+                            // 点按动作表：下标 = 多选中 asBit（0 播放 / 1 勾选）
+                            listOf(
+                                { viewModel.playFrom(sorted, song) },
+                                {
+                                    selectedKeys =
+                                        SongSelection.toggle(aliveSelected, song)
+                                },
+                            )[selecting.asBit()]()
                         },
-                        onClickMore = if (selecting) {
-                            null
-                        } else {
-                            { actionSong = song }
-                        },
+                        onClickMore = listOf<(() -> Unit)?>(
+                            { actionSong = song },
+                            null,
+                        )[selecting.asBit()],
                         onLongClick = {
-                            if (!selecting) {
+                            selecting.takeUnless { it }?.let {
                                 selecting = true
                                 selectedKeys = setOf(SongSelection.keyOf(song))
                             }
                         },
-                        selected = if (selecting) {
-                            SongSelection.keyOf(song) in aliveSelected
-                        } else {
-                            null
-                        },
-                        onOpenArtist = if (selecting) null else onOpenArtist,
-                        onOpenAlbum = if (selecting) null else onOpenAlbum,
+                        selected = (SongSelection.keyOf(song) in aliveSelected)
+                            .takeIf { selecting },
+                        onOpenArtist = onOpenArtist.takeUnless { selecting },
+                        onOpenAlbum = onOpenAlbum.takeUnless { selecting },
                     )
                 }
             }
         }
 
-        if (selecting) {
+        selecting.takeIf { it }?.let {
             SongSelectionBar(
                 selectedCount = aliveSelected.size,
                 totalCount = sorted.size,
@@ -255,7 +255,7 @@ internal fun FavoritesPage(
         onOpenAlbum = onOpenAlbum,
     )
 
-    if (showUnfavoriteConfirm) {
+    showUnfavoriteConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showUnfavoriteConfirm = false },
             title = { Text("取消收藏 ${selectedSongs.size} 首？") },
@@ -278,7 +278,7 @@ internal fun FavoritesPage(
         )
     }
 
-    if (showBatchPlaylist) {
+    showBatchPlaylist.takeIf { it }?.let {
         BatchAddToPlaylistDialog(
             songCount = selectedSongs.size,
             playlists = library.playlists,
@@ -290,16 +290,13 @@ internal fun FavoritesPage(
                 )
                 showBatchPlaylist = false
                 onMessage(
-                    if (added > 0) {
+                    listOf(
+                        "这些歌已经都在「${playlist.name}」里了",
                         "已把 $added 首加入「${playlist.name}」" +
-                            if (added < selectedSongs.size) {
-                                "（其余已在歌单里）"
-                            } else {
-                                ""
-                            }
-                    } else {
-                        "这些歌已经都在「${playlist.name}」里了"
-                    },
+                            "（其余已在歌单里）"
+                                .takeIf { added < selectedSongs.size }
+                                .orEmpty(),
+                    )[(added > 0).asBit()],
                 )
                 exitSelecting()
             },
@@ -310,11 +307,10 @@ internal fun FavoritesPage(
                 )
                 showBatchPlaylist = false
                 onMessage(
-                    if (added >= 0) {
-                        "已新建「${name.trim()}」并加入 $added 首"
-                    } else {
-                        "创建失败：名字不能为空或歌单数量已达上限"
-                    },
+                    listOf(
+                        "创建失败：名字不能为空或歌单数量已达上限",
+                        "已新建「${name.trim()}」并加入 $added 首",
+                    )[(added >= 0).asBit()],
                 )
                 exitSelecting()
             },

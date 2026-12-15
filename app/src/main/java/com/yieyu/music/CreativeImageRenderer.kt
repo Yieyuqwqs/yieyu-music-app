@@ -110,17 +110,14 @@ object CreativeImageRenderer {
         }
         val monthLabelPaint = textPaint(26f, AndroidColor.argb(180, 255, 255, 255))
         report.monthlyListenedMs.forEachIndexed { index, ms ->
-            val barHeight = if (ms > 0L) {
-                14f + (chartHeight - 14f) * ms / maxMonth
-            } else {
-                8f
-            }
+            val barHeight = ms.takeIf { it > 0L }
+                ?.let { 14f + (chartHeight - 14f) * it / maxMonth } ?: 8f
             val left = margin + index * barSlot + barSlot * 0.18f
             val right = margin + (index + 1) * barSlot - barSlot * 0.18f
             canvas.drawRoundRect(
                 RectF(left, y + chartHeight - barHeight, right, y + chartHeight),
                 10f, 10f,
-                if (ms > 0L) barPaint else barDimPaint,
+                barPaint.takeIf { ms > 0L } ?: barDimPaint,
             )
             val label = "${index + 1}月"
             val labelWidth = monthLabelPaint.measureText(label)
@@ -134,7 +131,7 @@ object CreativeImageRenderer {
         y += chartHeight + 62f
 
         // 榜单（口径脚注在图底，如实标注累计）
-        if (report.topSongs.isNotEmpty()) {
+        report.topSongs.isNotEmpty().takeIf { it }?.let { _ ->
             y = drawText(
                 canvas, "最常听的歌", margin, y,
                 textPaint(34f, AndroidColor.WHITE, bold = true),
@@ -158,7 +155,7 @@ object CreativeImageRenderer {
             }
             y += 10f
         }
-        if (report.topArtists.isNotEmpty()) {
+        report.topArtists.isNotEmpty().takeIf { it }?.let { _ ->
             val artists = report.topArtists.joinToString(" · ") { it.artist }
             y = drawEllipsized(
                 canvas, "最常听的歌手：$artists", margin, y,
@@ -201,11 +198,10 @@ object CreativeImageRenderer {
         val canvas = Canvas(bitmap)
         val accent = accentArgb or 0xFF000000.toInt()
 
-        val cover = loadCover(context, song.coverUrl, 720)
-        if (cover != null) {
+        loadCover(context, song.coverUrl, 720)?.let { cover ->
             drawCoverBlurred(canvas, cover, size.widthPx, size.heightPx)
             cover.recycle()
-        } else {
+        } ?: run {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, 0f, size.heightPx.toFloat(),
@@ -267,7 +263,9 @@ object CreativeImageRenderer {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
             textSize = sizePx
-            if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            bold.takeIf { it }?.let {
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
         }
 
     /** 在 [x],[topY]（顶部）画一行，返回底部 y */
@@ -381,14 +379,14 @@ object CreativeImageRenderer {
             RectF(left, top, left + drawWidth, top + drawHeight),
             paint,
         )
-        if (small != cover) small.recycle()
+        small.takeUnless { it === cover }?.recycle()
     }
 
     /** 从字节解码封面（标签编辑预览用），限制尺寸防大图爆内存 */
     fun decodeCoverPreview(bytes: ByteArray, maxSizePx: Int = 512): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        (bounds.outWidth <= 0 || bounds.outHeight <= 0).takeIf { it }?.let { _ -> return null }
         var sample = 1
         while (bounds.outWidth / sample > maxSizePx ||
             bounds.outHeight / sample > maxSizePx

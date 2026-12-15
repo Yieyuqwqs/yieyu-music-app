@@ -70,7 +70,7 @@ fun AlbumRoute(
             title = album?.name ?: "专辑",
             onBack = onBack,
             actions = {
-                if (album != null && album.songs.isNotEmpty()) {
+                album?.takeIf { it.songs.isNotEmpty() }?.let { _ ->
                     IconButton(onClick = { viewModel.downloadAll() }) {
                         Icon(Icons.Filled.Download, contentDescription = "下载全部")
                     }
@@ -81,11 +81,11 @@ fun AlbumRoute(
             },
         )
 
-        if (state.loading) {
+        state.loading.takeIf { it }?.let { _ ->
             CenterHint(text = "", loading = true)
             return@Column
         }
-        if (album == null) {
+        album ?: run {
             CenterHint(text = state.error ?: "专辑不存在", onRetry = viewModel::load)
             return@Column
         }
@@ -106,20 +106,15 @@ fun AlbumRoute(
                     text = album.artist.orEmpty().ifBlank { "未知歌手" },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = if (album.artist.isNullOrBlank()) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    color = MaterialTheme.colorScheme.onSurface
+                        .takeIf { album.artist.isNullOrBlank() }
+                        ?: MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (album.artist.isNullOrBlank()) {
-                        Modifier
-                    } else {
-                        Modifier.clickable {
+                    modifier = Modifier.takeIf { album.artist.isNullOrBlank() }
+                        ?: Modifier.clickable {
                             onOpenArtist(album.source.apiValue, album.artistId, album.artist)
-                        }
-                    },
+                        },
                 )
                 Text(
                     text = listOfNotNull(album.publishYear, "${album.songs.size} 首").joinToString(" · "),
@@ -129,7 +124,7 @@ fun AlbumRoute(
             }
         }
 
-        if (album.songs.isEmpty()) {
+        album.songs.isEmpty().takeIf { it }?.let { _ ->
             CenterHint(text = "这张专辑没有可播放的曲目")
             return@Column
         }

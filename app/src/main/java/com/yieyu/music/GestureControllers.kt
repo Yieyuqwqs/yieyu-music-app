@@ -120,7 +120,7 @@ internal class AccelerometerRegistration(
     fun register() {
         val manager = sensorManager ?: return
         val sensor = accelerometer ?: return
-        if (sensorThread != null) return
+        sensorThread?.let { _ -> return }
         onReset()
         val thread = HandlerThread(threadName).apply { start() }
         sensorThread = thread
@@ -168,29 +168,31 @@ class ShakeSkipController @Inject constructor(
     val state: StateFlow<ShakeState> = _state.asStateFlow()
 
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             gesturePrefs.state.collect { settings ->
                 detector.sensitivity = settings.shakeSensitivity
-                if (settings.shakeEnabled) registration.register() else registration.unregister()
+                settings.shakeEnabled.takeIf { it }
+                    ?.let { registration.register() }
+                    ?: registration.unregister()
             }
         }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+        (event.sensor.type != Sensor.TYPE_ACCELEROMETER).takeIf { it }?.let { _ -> return }
         val values = event.values
-        if (values.size < 3) return
+        (values.size < 3).takeIf { it }?.let { _ -> return }
         val fired = detector.onSample(
             nowMs = SystemClock.elapsedRealtime(),
             x = values[0],
             y = values[1],
             z = values[2],
         )
-        if (!fired) return
+        fired.takeUnless { it }?.let { _ -> return }
         // 队列没有下一首就不切、不震动：反馈必须对应真实动作
-        if (!player.state.value.hasNext) return
+        player.state.value.hasNext.takeUnless { it }?.let { _ -> return }
         player.next()
         context.vibrateOnce()
         _state.update { it.copy(triggeredCount = it.triggeredCount + 1) }
@@ -244,12 +246,13 @@ class EarPresenceController @Inject constructor(
     }
 
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope.launch {
             gesturePrefs.state.collect { settings ->
-                if (settings.earPresenceEnabled) enable() else disable()
+                settings.earPresenceEnabled.takeIf { it }
+                    ?.let { enable() } ?: disable()
             }
         }
         scope.launch {
@@ -271,7 +274,7 @@ class EarPresenceController @Inject constructor(
     }
 
     private fun enable() {
-        if (tickJob != null) return
+        tickJob?.let { _ -> return }
         logic.reset()
         runCatching {
             audioManager()?.registerAudioDeviceCallback(callback, null)
@@ -314,7 +317,7 @@ class EarPresenceController @Inject constructor(
     }
 
     private fun observeRoute() {
-        if (tickJob == null) return
+        tickJob ?: return
         val present = headsetPresentNow()
         lastRoutePresent = present
         applyAction(
@@ -341,7 +344,7 @@ class EarPresenceController @Inject constructor(
                 _state.update { it.copy(lastEvent = "耳机已断开，已暂停") }
             }
             EarPresenceLogic.Action.RESUME -> {
-                if (player.state.value.currentSong != null) player.resume()
+                player.state.value.currentSong?.let { player.resume() }
                 _state.update { it.copy(lastEvent = "耳机已连接，已续播") }
             }
         }
@@ -360,11 +363,9 @@ class EarPresenceController @Inject constructor(
         player.state.value.let { it.isPlaying || it.playWhenReady }
 
     private fun msSincePlaying(): Long =
-        if (lastPlayingAtMs == 0L) {
-            Long.MAX_VALUE / 2
-        } else {
-            SystemClock.elapsedRealtime() - lastPlayingAtMs
-        }
+        lastPlayingAtMs.takeIf { it != 0L }
+            ?.let { SystemClock.elapsedRealtime() - it }
+            ?: Long.MAX_VALUE / 2
 
     /** 输出设备表里有没有耳机类设备（蓝牙音箱按归类表排除） */
     private fun headsetPresentNow(): Boolean {
@@ -452,14 +453,19 @@ class AirGestureController @Inject constructor(
     /** 开相机（调用方已确认 CAMERA 权限）；重复调用无副作用 */
     @SuppressLint("MissingPermission")
     fun start() {
-        if (_state.value.running) return
-        val manager = context.getSystemService(Context.CAMERA_SERVICE)
-            as? CameraManager
-        val cameraId = frontCameraId()
-        if (manager == null || cameraId == null) {
+        _state.value.running.takeIf { it }?.let { _ -> return }
+        val unavailable = {
             _state.update {
                 it.copy(cameraAvailable = false, error = "这台设备没有可用的前置摄像头")
             }
+        }
+        val manager = context.getSystemService(Context.CAMERA_SERVICE)
+            as? CameraManager ?: run {
+            unavailable()
+            return
+        }
+        val cameraId = frontCameraId() ?: run {
+            unavailable()
             return
         }
         val characteristics = runCatching {
@@ -500,7 +506,7 @@ class AirGestureController @Inject constructor(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
-                        if (gen != generation) {
+                        (gen != generation).takeIf { it }?.let { _ ->
                             runCatching { device.close() }
                             return
                         }
@@ -510,14 +516,14 @@ class AirGestureController @Inject constructor(
 
                     override fun onDisconnected(device: CameraDevice) {
                         runCatching { device.close() }
-                        if (gen == generation) {
+                        (gen == generation).takeIf { it }?.let { _ ->
                             fail("摄像头已断开（可能被其他应用占用）")
                         }
                     }
 
                     override fun onError(device: CameraDevice, error: Int) {
                         runCatching { device.close() }
-                        if (gen == generation) {
+                        (gen == generation).takeIf { it }?.let { _ ->
                             fail("摄像头打开失败（错误码 $error）")
                         }
                     }
@@ -567,19 +573,19 @@ class AirGestureController @Inject constructor(
                         runCatching {
                             current.setRepeatingRequest(request, null, handler)
                         }.onFailure {
-                            if (gen == generation) fail("摄像头预览启动失败")
+                            (gen == generation).takeIf { it }?.let { _ -> fail("摄像头预览启动失败") }
                         }
                     }
 
                     override fun onConfigureFailed(s: CameraCaptureSession) {
                         runCatching { s.close() }
-                        if (gen == generation) fail("摄像头会话配置失败")
+                        (gen == generation).takeIf { it }?.let { _ -> fail("摄像头会话配置失败") }
                     }
                 },
                 handler,
             )
         }.onFailure {
-            if (gen == generation) fail("摄像头会话创建失败")
+            (gen == generation).takeIf { it }?.let { _ -> fail("摄像头会话创建失败") }
         }
     }
 
@@ -606,7 +612,7 @@ class AirGestureController @Inject constructor(
     private fun onImage(image: android.media.Image) {
         val nowMs = SystemClock.elapsedRealtime()
         // 约 10fps 处理：多余帧直接丢（acquireLatest 已丢旧帧）
-        if (nowMs - lastFrameAtMs < FRAME_INTERVAL_MS) return
+        (nowMs - lastFrameAtMs < FRAME_INTERVAL_MS).takeIf { it }?.let { _ -> return }
         lastFrameAtMs = nowMs
         val plane = image.planes.firstOrNull() ?: return
         val buffer = plane.buffer
@@ -630,37 +636,26 @@ class AirGestureController @Inject constructor(
                 val sx = (su * (srcWidth - 1)).toInt().coerceIn(0, srcWidth - 1)
                 val sy = (sv * (srcHeight - 1)).toInt().coerceIn(0, srcHeight - 1)
                 val index = sy * rowStride + sx * pixelStride
-                gray[gy * GRID_WIDTH + gx] = if (index in 0 until buffer.capacity()) {
-                    buffer.get(index).toInt() and 0xFF
-                } else {
-                    0
-                }
+                gray[gy * GRID_WIDTH + gx] = index
+                    .takeIf { it in 0 until buffer.capacity() }
+                    ?.let { buffer.get(it).toInt() and 0xFF } ?: 0
             }
         }
         val direction = detector.onFrame(nowMs, gray, GRID_WIDTH, GRID_HEIGHT)
-        if (nowMs - lastMotionPublishMs >= MOTION_PUBLISH_MS) {
+        (nowMs - lastMotionPublishMs >= MOTION_PUBLISH_MS).takeIf { it }?.let { _ ->
             lastMotionPublishMs = nowMs
             _state.update { it.copy(motionFraction = detector.lastMotionFraction) }
         }
-        if (direction == null) return
+        direction ?: return
         val playback = player.state.value
         val acted = when (direction) {
             WaveDirection.LEFT_TO_RIGHT ->
-                if (playback.hasNext) {
-                    player.next()
-                    true
-                } else {
-                    false
-                }
+                playback.hasNext.takeIf { it }?.let { player.next(); true } ?: false
             WaveDirection.RIGHT_TO_LEFT ->
-                if (playback.hasPrevious) {
-                    player.previous()
-                    true
-                } else {
-                    false
-                }
+                playback.hasPrevious.takeIf { it }?.let { player.previous(); true }
+                    ?: false
         }
-        if (!acted) return
+        acted.takeUnless { it }?.let { _ -> return }
         context.vibrateOnce()
         _state.update {
             it.copy(
@@ -733,9 +728,8 @@ class TempoRampController @Inject constructor(
                         break
                     }
                     val speed = normalized.speedAt(elapsed)
-                    if (abs(speed - lastAppliedSpeed) >= MIN_SPEED_STEP ||
-                        normalized.isDone(elapsed)
-                    ) {
+                    (abs(speed - lastAppliedSpeed) >= MIN_SPEED_STEP ||
+                        normalized.isDone(elapsed)).takeIf { it }?.let { _ ->
                         player.setSpeedTransient(speed)
                         lastAppliedSpeed = speed
                     }
@@ -761,7 +755,7 @@ class TempoRampController @Inject constructor(
 
     /** 取消训练并恢复训练前倍速 */
     fun cancel() {
-        if (job == null) return
+        job ?: return
         cancelJob()
         player.setSpeed(originalSpeed)
         _state.value = TempoRampState(
@@ -772,10 +766,10 @@ class TempoRampController @Inject constructor(
 
     private fun finish(message: String) {
         cancelJob()
-        _state.update {
-            it.copy(
+        _state.update { state ->
+            state.copy(
                 running = false,
-                progress = if (it.plan != null) it.progress else 0f,
+                progress = state.plan?.let { state.progress } ?: 0f,
                 remainingMs = 0L,
                 message = message,
             )
@@ -791,7 +785,7 @@ class TempoRampController @Inject constructor(
      * 下一 tick 重新下发）。 */
     private fun userTookOver(): Boolean {
         val key = songKey()
-        if (key != lastSongKey) {
+        (key != lastSongKey).takeIf { it }?.let { _ ->
             lastSongKey = key
             return false
         }

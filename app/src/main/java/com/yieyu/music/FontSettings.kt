@@ -120,11 +120,9 @@ fun FontSettingsSection(
                                 text = "一程山路连着海 · YieYu Music 123",
                                 fontFamily = font.toComposeFontFamily(context),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = if (active || selected) {
-                                    tokens.accent
-                                } else {
-                                    tokens.onBackground
-                                },
+                                color = tokens.accent
+                                    .takeIf { active || selected }
+                                    ?: tokens.onBackground,
                             )
                         }
                         Text(
@@ -136,13 +134,13 @@ fun FontSettingsSection(
                                 else -> "点选下载"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) tokens.accent else tokens.onBackgroundVariant,
+                            color = tokens.accent.takeIf { selected } ?: tokens.onBackgroundVariant,
                         )
                         // 全局或歌词字体任一在用都不给删：只看全局会把
                         // 歌词正在用的字体删掉、歌词静默回退系统字体
                         val inUse = selected ||
                             settings.lyricFontFamily.appFont == font
-                        if (font.downloadable && available && !inUse) {
+                        (font.downloadable && available && !inUse).takeIf { it }?.let { _ ->
                             TextButton(
                                 onClick = {
                                     FontStore.delete(context, font)
@@ -151,7 +149,7 @@ fun FontSettingsSection(
                             ) { Text("删除") }
                         }
                     }
-                    if (downloading != null) {
+                    downloading?.let { downloading ->
                         LinearProgressIndicator(
                             progress = { downloading },
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),

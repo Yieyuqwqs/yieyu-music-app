@@ -96,7 +96,7 @@ class DuplicateSongsViewModel @Inject constructor(
     )
 
     fun scan(localSongs: List<LocalSong>) {
-        if (_state.value.scanning) return
+        _state.value.scanning.takeIf { it }?.let { _ -> return }
         _state.update {
             it.copy(scanning = true, progressDone = 0, progressTotal = 0, message = null)
         }
@@ -139,7 +139,7 @@ class DuplicateSongsViewModel @Inject constructor(
     }
 
     private fun failedSuffix(failed: Int): String =
-        if (failed > 0) "（$failed 首解码失败/太短，没能检测）" else ""
+        "（$failed 首解码失败/太短，没能检测）".takeIf { failed > 0 }.orEmpty()
 
     private class ScanResult(
         val groups: List<List<DuplicateItem>>,
@@ -165,10 +165,9 @@ class DuplicateSongsViewModel @Inject constructor(
         downloads.tasks.value
             .filter { it.state == DownloadState.DONE }
             .forEach { task ->
-                val info = fileInfo[task.id]
-                val uri = info?.documentUri
-                if (info?.exists == true && uri != null) {
-                    items += DuplicateItem(
+                fileInfo[task.id]?.takeIf { it.exists }?.let { info ->
+                    info.documentUri?.let { uri ->
+                        items += DuplicateItem(
                         key = "download:" + task.id,
                         title = task.song.title,
                         artist = task.song.artist,
@@ -176,33 +175,33 @@ class DuplicateSongsViewModel @Inject constructor(
                             (task.actualQuality ?: task.quality).label,
                         durationMs = task.song.durationMs,
                         sizeBytes = info.sizeBytes ?: -1L,
-                        uri = uri,
-                        downloadTaskId = task.id,
-                    )
+                            uri = uri,
+                            downloadTaskId = task.id,
+                        )
+                    }
                 }
             }
         _state.update { it.copy(progressTotal = items.size) }
         val fingerprints = fingerprintCache.load()
-        var failed = 0
-        val entries = mutableListOf<AudioFingerprint.Entry>()
         val byKey = items.associateBy { it.key }
-        items.forEachIndexed { index, item ->
+        val decoded = items.mapIndexed { index, item ->
             val cacheKey = item.uri + "|" + item.sizeBytes + "|" + item.durationMs
             var fingerprint = fingerprints[cacheKey]
-            if (fingerprint == null) {
+            fingerprint ?: run {
                 fingerprint = decodeFingerprint(Uri.parse(item.uri))
-                if (fingerprint != null) {
+                fingerprint?.let { fingerprint ->
                     fingerprints[cacheKey] = fingerprint
                 }
             }
-            if (fingerprint == null || fingerprint.isEmpty()) {
-                failed++
-            } else {
-                entries += AudioFingerprint.Entry(item.key, item.durationMs, fingerprint)
-            }
             _state.update { it.copy(progressDone = index + 1) }
+            item to fingerprint
         }
         fingerprintCache.save(fingerprints)
+        val entries = decoded.mapNotNull { (item, fingerprint) ->
+            fingerprint?.takeIf { it.isNotEmpty() }
+                ?.let { AudioFingerprint.Entry(item.key, item.durationMs, it) }
+        }
+        val failed = decoded.size - entries.size
         val groups = AudioFingerprint.groupDuplicates(entries)
             .map { group -> group.mapNotNull { byKey[it.id] } }
             .filter { it.size >= 2 }
@@ -225,7 +224,7 @@ class DuplicateSongsViewModel @Inject constructor(
         val state = _state.value
         val groups = state.groups ?: return
         val unkept = groups.flatten().filter { it.key !in state.keepKeys }
-        if (unkept.isEmpty()) return
+        unkept.isEmpty().takeIf { it }?.let { _ -> return }
         val downloadIds = unkept.mapNotNull { it.downloadTaskId }
         val localItems = unkept.filter { it.downloadTaskId == null }
         viewModelScope.launch {
@@ -251,16 +250,18 @@ class DuplicateSongsViewModel @Inject constructor(
                     keepKeys = current.keepKeys - removedKeys,
                     message = buildString {
                         append("已处理 ${removedKeys.size} 份重复：")
-                        if (downloadIds.isNotEmpty()) {
-                            append("删除下载文件 $deletedDownloads 份")
-                            if (deletedDownloads < downloadIds.size) {
-                                append("（${downloadIds.size - deletedDownloads} 份没删掉，可能文件已被移动）")
-                            }
-                        }
-                        if (localItems.isNotEmpty()) {
-                            if (downloadIds.isNotEmpty()) append("，")
-                            append("本地歌曲移出列表 ${localItems.size} 份（文件保留）")
-                        }
+                        append(
+                            listOfNotNull(
+                                downloadIds.takeIf { it.isNotEmpty() }?.let {
+                                    "删除下载文件 $deletedDownloads 份" +
+                                        (it.size - deletedDownloads).takeIf { n -> n > 0 }
+                                            ?.let { n -> "（$n 份没删掉，可能文件已被移动）" }
+                                            .orEmpty()
+                                },
+                                localItems.takeIf { it.isNotEmpty() }
+                                    ?.let { "本地歌曲移出列表 ${it.size} 份（文件保留）" },
+                            ).joinToString("，"),
+                        )
                     },
                 )
             }
@@ -276,26 +277,20 @@ class DuplicateSongsViewModel @Inject constructor(
         var codec: MediaCodec? = null
         try {
             extractor.setDataSource(context, uri, null)
-            var trackIndex = -1
-            var trackFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    trackIndex = i
-                    trackFormat = format
-                    break
-                }
-            }
-            val format = trackFormat ?: return null
+            val (trackIndex, format) = (0 until extractor.trackCount)
+                .asSequence()
+                .map { it to extractor.getTrackFormat(it) }
+                .firstOrNull { (_, format) ->
+                    format.getString(MediaFormat.KEY_MIME).orEmpty()
+                        .startsWith("audio/")
+                } ?: return null
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
             extractor.selectTrack(trackIndex)
             val durationUs = runCatching { format.getLong(MediaFormat.KEY_DURATION) }
                 .getOrDefault(0L)
             val windowUs = AudioFingerprint.WINDOW_SECONDS * 1_000_000L
-            if (durationUs > windowUs) {
-                val startUs = minOf(durationUs / 4, 45_000_000L)
-                    .coerceAtMost(durationUs - windowUs)
+            durationUs.takeIf { it > windowUs }?.let {
+                val startUs = minOf(it / 4, 45_000_000L).coerceAtMost(it - windowUs)
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
             val decoder = MediaCodec.createDecoderByType(mime)
@@ -313,22 +308,18 @@ class DuplicateSongsViewModel @Inject constructor(
             var outputDone = false
             var iterations = 0
             while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS) {
-                if (!inputDone) {
+                inputDone.takeUnless { it }?.let { _ ->
                     val inputIndex = decoder.dequeueInputBuffer(10_000)
-                    if (inputIndex >= 0) {
+                    (inputIndex >= 0).takeIf { it }?.let { _ ->
                         val buffer = decoder.getInputBuffer(inputIndex)
-                        val size = if (buffer != null) {
-                            extractor.readSampleData(buffer, 0)
-                        } else {
-                            -1
-                        }
-                        if (size < 0) {
+                        val size = buffer?.let { extractor.readSampleData(it, 0) } ?: -1
+                        (size < 0).takeIf { it }?.let { _ ->
                             decoder.queueInputBuffer(
                                 inputIndex, 0, 0, 0,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                             )
                             inputDone = true
-                        } else {
+                        } ?: run {
                             decoder.queueInputBuffer(
                                 inputIndex, 0, size, extractor.sampleTime, 0,
                             )
@@ -351,14 +342,12 @@ class DuplicateSongsViewModel @Inject constructor(
                         }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
                     }
                     outputIndex >= 0 -> {
-                        val buffer = decoder.getOutputBuffer(outputIndex)
-                        if (buffer != null && info.size > 0) {
-                            readMono(buffer, info, channels, pcmEncoding, collected)
-                        }
+                        decoder.getOutputBuffer(outputIndex)
+                            ?.takeIf { info.size > 0 }
+                            ?.let { readMono(it, info, channels, pcmEncoding, collected) }
                         decoder.releaseOutputBuffer(outputIndex, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            outputDone = true
-                        }
+                        outputDone = info.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     }
                 }
                 if (sampleRate > 0 &&
@@ -367,12 +356,12 @@ class DuplicateSongsViewModel @Inject constructor(
                     break
                 }
             }
-            if (sampleRate <= 0 || collected.isEmpty()) return null
+            (sampleRate <= 0 || collected.isEmpty()).takeIf { it }?.let { _ -> return null }
             val pcm = FloatArray(collected.size) { collected[it] }
             return AudioFingerprint.compute(pcm, sampleRate)
                 .takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
+            (e as? CancellationException)?.let { throw it }
             return null
         } finally {
             runCatching { codec?.stop() }
@@ -448,18 +437,15 @@ internal fun DuplicateSongsSection(
             onClick = { viewModel.scan(localSongs) },
             enabled = !state.scanning,
         ) {
-            Text(if (state.scanning) "检测中…" else "检测重复歌曲")
+            Text("检测中…".takeIf { state.scanning } ?: "检测重复歌曲")
         }
-        if (state.scanning) {
+        state.scanning.takeIf { it }?.let { _ ->
             Spacer(Modifier.width(8.dp))
             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (state.progressTotal > 0) {
-                    "${state.progressDone} / ${state.progressTotal}"
-                } else {
-                    "准备中…"
-                },
+                text = "${state.progressDone} / ${state.progressTotal}"
+                    .takeIf { state.progressTotal > 0 } ?: "准备中…",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -501,16 +487,16 @@ internal fun DuplicateSongsSection(
                             append(item.artist)
                             append(" · ")
                             append(item.sourceLabel)
-                            if (item.sizeBytes > 0) {
+                            (item.sizeBytes > 0).takeIf { it }?.let { _ ->
                                 append(" · %.1f MB".format(item.sizeBytes / 1_000_000.0))
                             }
-                            if (item.durationMs > 0) {
+                            (item.durationMs > 0).takeIf { it }?.let { _ ->
                                 val sec = item.durationMs / 1000
                                 append(" · %d:%02d".format(sec / 60, sec % 60))
                             }
                             append(
-                                if (item.key in state.keepKeys) " · 保留这份"
-                                else " · 将删除",
+                                " · 保留这份".takeIf { item.key in state.keepKeys }
+                                    ?: " · 将删除",
                             )
                         },
                     )
@@ -518,7 +504,7 @@ internal fun DuplicateSongsSection(
             }
         }
     }
-    if (!groups.isNullOrEmpty() && unkeptCount > 0) {
+    (!groups.isNullOrEmpty() && unkeptCount > 0).takeIf { it }?.let { _ ->
         Button(
             onClick = { confirmDelete = true },
             modifier = Modifier.padding(top = 12.dp),
@@ -526,7 +512,7 @@ internal fun DuplicateSongsSection(
             Text("删除未保留的 $unkeptCount 份")
         }
     }
-    if (confirmDelete) {
+    confirmDelete.takeIf { it }?.let { _ ->
         val unkept = groups?.flatten()?.filter { it.key !in state.keepKeys }.orEmpty()
         val downloadCount = unkept.count { it.downloadTaskId != null }
         val localCount = unkept.size - downloadCount
@@ -536,10 +522,10 @@ internal fun DuplicateSongsSection(
             text = {
                 Text(
                     buildString {
-                        if (downloadCount > 0) {
+                        (downloadCount > 0).takeIf { it }?.let { _ ->
                             append("下载歌曲 $downloadCount 份：删除文件与下载任务，不可恢复。\n")
                         }
-                        if (localCount > 0) {
+                        (localCount > 0).takeIf { it }?.let { _ ->
                             append("本地歌曲 $localCount 份：只从本地列表移除，文件本身保留。\n")
                         }
                         append("每组保留的那份不动。指纹只比对取样窗口，" +

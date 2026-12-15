@@ -72,6 +72,7 @@ import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.util.LyricWallpaperPlan
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -111,9 +112,8 @@ internal fun CreativeToolsPage(
     val exportLauncher = rememberLauncherForActivityResult(
         remember(exportMime) { ActivityResultContracts.CreateDocument(exportMime) },
     ) { uri ->
-        if (uri != null) {
-            viewModel.exportPendingTo(uri)
-        } else {
+        uri?.let { viewModel.exportPendingTo(it) }
+        (uri == null).takeIf { it }?.let {
             onMessage("已取消保存，成品还在下方，可重新保存或放弃")
         }
     }
@@ -121,9 +121,10 @@ internal fun CreativeToolsPage(
     BackHandler(enabled = tool != null) { toolName = null }
 
     Column(Modifier.fillMaxSize()) {
-        if (tool == null) {
+        (tool == null).takeIf { it }?.let {
             CreativeToolsHome(onOpen = { toolName = it.name })
-        } else {
+        }
+        tool?.let { tool ->
             Row(
                 modifier = Modifier.fillMaxWidth()
                     .padding(start = 4.dp, end = 16.dp, top = 4.dp),
@@ -305,10 +306,8 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
 
     // 分享图与预览同一张：数据或年份变了才重渲染，不逐帧画
     val bitmap by produceState<Bitmap?>(null, report, accentArgb) {
-        value = if (report.hasData) {
+        value = report.hasData.takeIf { it }?.let {
             viewModel.renderReportBitmap(report, accentArgb)
-        } else {
-            null
         }
     }
 
@@ -318,7 +317,7 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (years.size > 1) {
+        (years.size > 1).takeIf { it }?.let {
             item {
                 CapsuleSegmented(
                     options = years.map { "${it}年" },
@@ -327,7 +326,7 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
                 )
             }
         }
-        if (!report.hasData) {
+        report.hasData.takeUnless { it }?.let {
             item {
                 CreativeCard {
                     Text(
@@ -344,7 +343,8 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
                     )
                 }
             }
-        } else {
+        }
+        report.hasData.takeIf { it }?.let {
             item {
                 CreativeCard {
                     Text(
@@ -356,13 +356,12 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        buildString {
-                            append("最长连续收听 ${report.longestStreakDays} 天")
-                            if (report.busiestMonthIndex >= 0) {
-                                append(" · 听得最多的是 ${report.busiestMonthIndex + 1} 月")
-                            }
-                            append(" · 今年听过 ${report.distinctSongsHeard} 首不同的歌")
-                        },
+                        listOfNotNull(
+                            "最长连续收听 ${report.longestStreakDays} 天",
+                            report.busiestMonthIndex.takeIf { it >= 0 }
+                                ?.let { " · 听得最多的是 ${it + 1} 月" },
+                            " · 今年听过 ${report.distinctSongsHeard} 首不同的歌",
+                        ).joinToString(""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -387,14 +386,15 @@ private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (preview != null) {
+                    preview?.let { shown ->
                         Image(
-                            bitmap = preview.asImageBitmap(),
+                            bitmap = shown.asImageBitmap(),
                             contentDescription = "${year}年度听歌报告预览",
                             contentScale = ContentScale.FillBounds,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
+                    }
+                    (preview == null).takeIf { it }?.let {
                         CircularProgressIndicator()
                     }
                 }
@@ -456,7 +456,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
     var selectedSong by remember { mutableStateOf<Song?>(null) }
     // 候选列表变化（切歌/榜单更新）时不抢用户已选的歌，只在没选时默认第一首
     LaunchedEffect(candidates) {
-        if (selectedSong == null) selectedSong = candidates.firstOrNull()
+        selectedSong = selectedSong ?: candidates.firstOrNull()
     }
     var lyric by remember(selectedSong) { mutableStateOf<Lyric?>(null) }
     var lyricError by remember(selectedSong) { mutableStateOf<String?>(null) }
@@ -472,9 +472,10 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
         viewModel.fetchLyric(song)
             .onSuccess { fetched ->
                 lyric = fetched
-                if (fetched.lines.none { it.text.isNotBlank() }) {
-                    lyricError = "这首歌没有可用歌词（平台没给或纯音乐），换一首试试"
-                }
+                fetched.lines.none { it.text.isNotBlank() }
+                    .takeIf { it }?.let {
+                        lyricError = "这首歌没有可用歌词（平台没给或纯音乐），换一首试试"
+                    }
             }
             .onFailure {
                 lyric = null
@@ -490,11 +491,8 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
     val bitmap by produceState<Bitmap?>(
         null, selectedSong, selectedLines, accentArgb,
     ) {
-        val song = selectedSong
-        value = if (song != null && selectedLines.isNotEmpty()) {
-            viewModel.renderWallpaperBitmap(song, selectedLines, accentArgb)
-        } else {
-            null
+        value = selectedSong?.takeIf { selectedLines.isNotEmpty() }?.let {
+            viewModel.renderWallpaperBitmap(it, selectedLines, accentArgb)
         }
     }
 
@@ -505,7 +503,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { CreativeSectionTitle("选一首歌") }
-        if (candidates.isEmpty()) {
+        candidates.isEmpty().takeIf { it }?.let {
             item {
                 CreativeCard {
                     Text(
@@ -522,17 +520,17 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                     )
                 }
             }
-        } else {
+        }
+        candidates.isNotEmpty().takeIf { it }?.let {
             items(candidates, key = { "${it.source.name}:${it.id}" }) { song ->
                 val selected = song == selectedSong
                 Surface(
                     onClick = { selectedSong = song },
                     shape = RoundedCornerShape(16.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-                    } else {
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                    },
+                    color = listOf(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                    )[selected.asBit()],
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -561,7 +559,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (song == playback.currentSong) {
+                        (song == playback.currentSong).takeIf { it }?.let {
                             Text(
                                 "正在播",
                                 style = MaterialTheme.typography.labelSmall,
@@ -573,7 +571,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
             }
         }
 
-        if (selectedSong != null) {
+        selectedSong?.let { selectedSong ->
             item { CreativeSectionTitle("选歌词行（点一行作为起点）") }
             when {
                 loadingLyric -> item {
@@ -612,21 +610,19 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                                 Surface(
                                     onClick = { lineCount = count },
                                     shape = RoundedCornerShape(50),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
+                                    color = listOf(
                                         MaterialTheme.colorScheme.surface
-                                            .copy(alpha = 0.84f)
-                                    },
+                                            .copy(alpha = 0.84f),
+                                        MaterialTheme.colorScheme.primary,
+                                    )[selected.asBit()],
                                 ) {
                                     Text(
                                         "$count",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
+                                        color = listOf(
+                                            MaterialTheme.colorScheme.onSurface,
+                                            MaterialTheme.colorScheme.onPrimary,
+                                        )[selected.asBit()],
                                         modifier = Modifier.padding(
                                             horizontal = 11.dp, vertical = 7.dp,
                                         ),
@@ -646,29 +642,29 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                         Text(
                             text = line.text,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (index == startIndex) {
-                                FontWeight.SemiBold
-                            } else {
-                                FontWeight.Normal
-                            },
-                            color = if (index == startIndex) {
-                                MaterialTheme.colorScheme.primary
-                            } else if (inSelection) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            fontWeight = listOf(
+                                FontWeight.Normal,
+                                FontWeight.SemiBold,
+                            )[(index == startIndex).asBit()],
+                            // 行颜色表：0 普通 / 1 选中区间内 / 2 起点行
+                            color = listOf(
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                MaterialTheme.colorScheme.onSurface,
+                                MaterialTheme.colorScheme.primary,
+                            )[
+                                (index == startIndex).asBit() * 2 +
+                                    (index != startIndex && inSelection).asBit()
+                            ],
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (index == startIndex) {
+                                    listOf(
+                                        Color.Transparent,
                                         MaterialTheme.colorScheme.primary
-                                            .copy(alpha = 0.14f)
-                                    } else {
-                                        Color.Transparent
-                                    },
+                                            .copy(alpha = 0.14f),
+                                    )[(index == startIndex).asBit()],
                                 )
                                 .clickable { startIndex = index }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -678,7 +674,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
             }
         }
 
-        if (selectedLines.isNotEmpty()) {
+        selectedLines.isNotEmpty().takeIf { it }?.let {
             item { CreativeSectionTitle("预览") }
             item {
                 val preview = bitmap
@@ -690,14 +686,15 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (preview != null) {
+                    preview?.let { shown ->
                         Image(
-                            bitmap = preview.asImageBitmap(),
+                            bitmap = shown.asImageBitmap(),
                             contentDescription = "歌词壁纸预览",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
+                    }
+                    (preview == null).takeIf { it }?.let {
                         CircularProgressIndicator()
                     }
                 }
@@ -803,7 +800,7 @@ internal fun CreativeSourcePicker(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         // 尽量拿持久读授权（标签写回还要写授权，拿不到时写回会如实失败）
         runCatching {
             context.contentResolver.takePersistableUriPermission(
@@ -831,21 +828,27 @@ internal fun CreativeSourcePicker(
             OutlinedButton(
                 onClick = {
                     showDownloads = !showDownloads
-                    if (showDownloads && downloads.isEmpty()) {
-                        scope.launch { downloads = viewModel.downloadedSources() }
-                    }
+                    (showDownloads && downloads.isEmpty())
+                        .takeIf { it }?.let {
+                            scope.launch {
+                                downloads = viewModel.downloadedSources()
+                            }
+                        }
                 },
                 modifier = Modifier.weight(1f),
-            ) { Text(if (showDownloads) "收起已下载" else "从已下载选") }
+            ) {
+                Text(listOf("从已下载选", "收起已下载")[showDownloads.asBit()])
+            }
         }
-        if (showDownloads) {
-            if (downloads.isEmpty()) {
+        showDownloads.takeIf { it }?.let {
+            downloads.isEmpty().takeIf { it }?.let {
                 Text(
                     "没有已下载完成且文件还在的歌曲（先到下载页下几首，或选本地文件）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
+            }
+            downloads.isNotEmpty().takeIf { it }?.let {
                 downloads.take(30).forEach { source ->
                     val isSelected = selected?.uri == source.uri
                     Surface(
@@ -853,11 +856,10 @@ internal fun CreativeSourcePicker(
                             scope.launch { onSelected(viewModel.probeSource(source)) }
                         },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                        )[isSelected.asBit()],
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -871,7 +873,7 @@ internal fun CreativeSourcePicker(
                         )
                     }
                 }
-                if (downloads.size > 30) {
+                (downloads.size > 30).takeIf { it }?.let {
                     Text(
                         "只显示前 30 首已下载，其余请用文件选择器选",
                         style = MaterialTheme.typography.labelSmall,
@@ -892,18 +894,19 @@ internal fun CreativeSourcePicker(
                 Spacer(Modifier.height(4.dp))
                 val info = source.info
                 Text(
-                    if (info == null) {
-                        "读不出这个文件的音频信息（可能不是音频或已损坏），" +
-                            "继续处理大概率会失败"
-                    } else {
-                        buildString {
-                            append("时长 ${formatClock(info.durationMs)}")
-                            if (info.sampleRate > 0) append(" · ${info.sampleRate}Hz")
-                            if (info.channels > 0) append(" · ${info.channels} 声道")
-                            append(" · ${info.mime}")
-                            if (source.fromDownloads) append(" · 已下载")
-                        }
-                    },
+                    info?.let { shown ->
+                        // 源信息段落表：读不到的字段不入表
+                        listOfNotNull(
+                            "时长 ${formatClock(shown.durationMs)}",
+                            shown.sampleRate.takeIf { it > 0 }
+                                ?.let { " · ${it}Hz" },
+                            shown.channels.takeIf { it > 0 }
+                                ?.let { " · $it 声道" },
+                            " · ${shown.mime}",
+                            " · 已下载".takeIf { source.fromDownloads },
+                        ).joinToString("")
+                    } ?: "读不出这个文件的音频信息（可能不是音频或已损坏），" +
+                        "继续处理大概率会失败",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -917,10 +920,8 @@ internal fun formatClock(ms: Long): String {
     val totalSeconds = ms / 1000L
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
-    return if (minutes >= 60) {
-        "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}:" +
-            seconds.toString().padStart(2, '0')
-    } else {
-        "$minutes:${seconds.toString().padStart(2, '0')}"
-    }
+    return ("${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}:" +
+        seconds.toString().padStart(2, '0'))
+        .takeIf { minutes >= 60 }
+        ?: "$minutes:${seconds.toString().padStart(2, '0')}"
 }

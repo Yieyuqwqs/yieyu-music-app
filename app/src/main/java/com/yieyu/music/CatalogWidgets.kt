@@ -42,6 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongPart
+import com.yieyu.core.domain.util.CrossSourceCandidate
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.player.PlaybackState
 import com.yieyu.core.ui.ArtistAlbumText
 import com.yieyu.core.ui.CoverImage
@@ -111,7 +114,7 @@ internal fun SongActionsHost(
         androidx.hilt.navigation.compose.hiltViewModel()
     val crossSourceViewModel: CrossSourceViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
-    if (song == null) return
+    song ?: return
     val isBilibili = song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
     SongActionsSheet(
         song = song,
@@ -126,26 +129,23 @@ internal fun SongActionsHost(
         onOpenAlbum = onOpenAlbum?.let { action -> { action(song) } },
         onRemove = onRemove?.let { action -> { action(song) } },
         removeLabel = removeLabel,
-        onLoadParts = if (isBilibili) {
-            { partsViewModel.parts(song) }
-        } else {
-            null
-        },
-        onPlayPart = if (isBilibili) {
-            partsViewModel::playPart
-        } else {
-            null
-        },
-        onLoadCrossSource = if (CrossSourceViewModel.canCrossSource(song)) {
-            { crossSourceViewModel.candidates(song) }
-        } else {
-            null
-        },
-        onPlayCrossSource = if (CrossSourceViewModel.canCrossSource(song)) {
-            { candidate -> crossSourceViewModel.playCandidate(song, candidate) }
-        } else {
-            null
-        },
+        // 分P/换源回调表：下标 = 该来源可用 asBit（0 不显示 / 1 接上）
+        onLoadParts = listOf<(suspend () -> List<SongPart>)?>(
+            null,
+            { partsViewModel.parts(song) },
+        )[isBilibili.asBit()],
+        onPlayPart = listOf<((SongPart, List<SongPart>) -> Unit)?>(
+            null,
+            partsViewModel::playPart,
+        )[isBilibili.asBit()],
+        onLoadCrossSource = listOf<(suspend () -> List<CrossSourceCandidate>)?>(
+            null,
+            { crossSourceViewModel.candidates(song) },
+        )[CrossSourceViewModel.canCrossSource(song).asBit()],
+        onPlayCrossSource = listOf<((CrossSourceCandidate) -> Unit)?>(
+            null,
+            { candidate -> crossSourceViewModel.playCandidate(song, candidate) },
+        )[CrossSourceViewModel.canCrossSource(song).asBit()],
     )
 }
 
@@ -201,7 +201,9 @@ internal fun SongLine(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.82f),
+        color = MaterialTheme.colorScheme.surface.copy(
+            alpha = listOf(0.82f, 0.92f)[highlighted.asBit()],
+        ),
         modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(16.dp),
             onClick = onClick,
             onLongClick = (onLongClick ?: onClickMore)?.let { action ->
@@ -216,7 +218,7 @@ internal fun SongLine(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selected != null) {
+            selected?.let { selected ->
                 androidx.compose.material3.Checkbox(
                     checked = selected,
                     onCheckedChange = { onClick() },
@@ -229,7 +231,7 @@ internal fun SongLine(
                     modifier = Modifier.size(44.dp),
                     shape = RoundedCornerShape(10.dp),
                 )
-                if (buffering) {
+                buffering.takeIf { it }?.let {
                     CircularProgressIndicator(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -243,11 +245,17 @@ internal fun SongLine(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.primary,
+                    )[highlighted.asBit()],
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     // 只让正在播的那行跑马灯：全列表一起滚既吵又费电
-                    modifier = if (highlighted) Modifier.basicMarquee() else Modifier,
+                    modifier = listOf<Modifier>(
+                        Modifier,
+                        Modifier.basicMarquee(),
+                    )[highlighted.asBit()],
                 )
                 ArtistAlbumText(
                     song = song,
@@ -255,7 +263,7 @@ internal fun SongLine(
                     onOpenAlbum = onOpenAlbum,
                 )
             }
-            if (onToggleFavorite != null) {
+            onToggleFavorite?.let { onToggleFavorite ->
                 IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -264,22 +272,23 @@ internal fun SongLine(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = if (isFavorite) {
-                            Icons.Filled.Favorite
-                        } else {
-                            Icons.Filled.FavoriteBorder
-                        },
-                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                        tint = if (isFavorite) {
-                            Color(0xFFFF6B8A)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        // 收藏图标/文案/颜色表：下标 = 已收藏 asBit
+                        imageVector = listOf(
+                            Icons.Filled.FavoriteBorder,
+                            Icons.Filled.Favorite,
+                        )[isFavorite.asBit()],
+                        contentDescription = listOf("收藏", "取消收藏")[
+                            isFavorite.asBit()
+                        ],
+                        tint = listOf(
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            Color(0xFFFF6B8A),
+                        )[isFavorite.asBit()],
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
-            if (onClickMore != null) {
+            onClickMore?.let { onClickMore ->
                 IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -308,15 +317,16 @@ internal fun CenterHint(text: String, loading: Boolean = false, onRetry: (() -> 
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            if (loading) {
+            loading.takeIf { it }?.let {
                 CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-            } else {
+            }
+            loading.takeUnless { it }?.let {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (onRetry != null) {
+                onRetry?.let { onRetry ->
                     Spacer(Modifier.size(6.dp))
                     Surface(
                         onClick = onRetry,
@@ -364,9 +374,9 @@ internal fun CoverTile(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp),
             )
-            if (!subtitle.isNullOrBlank()) {
+            subtitle?.takeIf { it.isNotBlank() }?.let { shown ->
                 Text(
-                    text = subtitle,
+                    text = shown,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -388,7 +398,7 @@ internal fun SnackbarMessageEffect(
     onConsume: (Long) -> Unit,
 ) {
     LaunchedEffect(seq) {
-        if (message != null) {
+        message?.let { message ->
             hostState.showSnackbar(message)
             onConsume(seq)
         }
@@ -407,7 +417,8 @@ internal fun CoroutineScope.showUndoSnackbar(
             actionLabel = "撤销",
             duration = SnackbarDuration.Short,
         )
-        if (result == SnackbarResult.ActionPerformed) onUndo()
+        (result == SnackbarResult.ActionPerformed).takeIf { it }
+            ?.let { onUndo() }
     }
 }
 
@@ -442,7 +453,7 @@ internal fun CoroutineScope.toggleFavoriteWithUndo(
     toggle: (Song) -> Unit,
 ) {
     toggle(song)
-    if (wasFavorite) {
+    wasFavorite.takeIf { it }?.let {
         showUndoSnackbar(hostState, "已取消收藏「${song.title}」") { toggle(song) }
     }
 }

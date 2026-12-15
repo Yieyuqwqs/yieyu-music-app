@@ -6,9 +6,9 @@ internal object DownloadQueueMessage {
 
     /** 单曲入队：报音质档位 */
     fun single(added: Int, qualityLabel: String): String =
-        if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（$qualityLabel）"
+        "这首已经在下载队列里了".takeIf { added == 0 } ?: "已加入下载队列（$qualityLabel）"
 
     /** 批量入队：报实际新增首数 */
     fun batch(added: Int): String =
-        if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首"
+        "这些歌已经在下载队列里了".takeIf { added == 0 } ?: "已加入下载队列 $added 首"
 }

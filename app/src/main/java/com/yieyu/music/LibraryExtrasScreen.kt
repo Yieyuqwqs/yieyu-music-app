@@ -72,6 +72,7 @@ import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleRadio
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.CapsuleSegmented
@@ -333,7 +334,7 @@ private fun StatsPage(
             }
         }
 
-        if (stats.songs.isEmpty()) {
+        stats.songs.isEmpty().takeIf { it }?.let {
             item {
                 Text(
                     "还没有统计数据，听满一首歌（或 30 秒）后这里就有记录了。",
@@ -344,7 +345,7 @@ private fun StatsPage(
             }
         }
 
-        if (topArtists.isNotEmpty()) {
+        topArtists.isNotEmpty().takeIf { it }?.let {
             item { SectionLabel("最常听的歌手") }
             itemsIndexed(topArtists, key = { index, artist -> "${artist.artist}#$index" }) { index, artist ->
                 Row(
@@ -380,7 +381,7 @@ private fun StatsPage(
             }
         }
 
-        if (topSongs.isNotEmpty()) {
+        topSongs.isNotEmpty().takeIf { it }?.let {
             item { SectionLabel("最常听的歌") }
             val songs = topSongs.map { it.song }
             itemsIndexed(
@@ -406,7 +407,7 @@ private fun StatsPage(
             }
         }
 
-        if (stats.songs.isNotEmpty()) {
+        stats.songs.isNotEmpty().takeIf { it }?.let {
             item {
                 OutlinedButton(
                     onClick = { showClearDialog = true },
@@ -420,7 +421,7 @@ private fun StatsPage(
         }
     }
 
-    if (showClearDialog) {
+    showClearDialog.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("清空听歌统计？") },
@@ -450,7 +451,8 @@ private fun WeekBars(week: List<DayPlayStat>) {
         week.forEach { day ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    if (day.listenedMs > 0) formatMinutes(day.listenedMs) else "0",
+                    day.listenedMs.takeIf { it > 0 }
+                        ?.let { formatMinutes(it) } ?: "0",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -460,11 +462,11 @@ private fun WeekBars(week: List<DayPlayStat>) {
                         .width(22.dp)
                         .height((8f + 72f * day.listenedMs / maxMs).dp)
                         .background(
-                            color = if (day.listenedMs > 0) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
-                            },
+                            color = listOf(
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                                    .copy(alpha = 0.25f),
+                                MaterialTheme.colorScheme.primary,
+                            )[(day.listenedMs > 0).asBit()],
                             shape = RoundedCornerShape(6.dp),
                         ),
                 )
@@ -507,25 +509,26 @@ private fun SmartPage(
     val platformCounts = remember(library) { viewModel.platformCounts() }
 
     val current = openList
-    if (current != null) {
+    current?.let { current ->
         BackHandler { openList = null }
         Column(Modifier.fillMaxSize()) {
             SimpleTopBar(title = current.title, onBack = { openList = null }) {
-                if (current.songs.isNotEmpty()) {
+                current.songs.isNotEmpty().takeIf { it }?.let {
                     TextButton(onClick = { viewModel.playAll(current.songs) }) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
                         Text("播放全部")
                     }
                 }
             }
-            if (current.songs.isEmpty()) {
+            current.songs.isEmpty().takeIf { it }?.let {
                 Text(
                     "这里还没有歌。先收藏几首或建个歌单，再回来看看。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 )
-            } else {
+            }
+            current.songs.isNotEmpty().takeIf { it }?.let {
                 LazyColumn(
                     state = rememberRetainedLazyListState(
                         "library:smart:${current.title}",
@@ -562,11 +565,10 @@ private fun SmartPage(
         item {
             SmartCard(
                 title = "最近常听",
-                subtitle = if (stats.songs.any { it.playCount > 0 }) {
-                    "按近 30 天有效播放次数排 · ${recentMost.size} 首"
-                } else {
-                    "还没有统计，先按最近播放排 · ${recentMost.size} 首"
-                },
+                subtitle = listOf(
+                    "还没有统计，先按最近播放排 · ${recentMost.size} 首",
+                    "按近 30 天有效播放次数排 · ${recentMost.size} 首",
+                )[stats.songs.any { it.playCount > 0 }.asBit()],
                 songs = recentMost,
                 onOpen = { openList = SmartList("最近常听", recentMost) },
                 onPlayAll = { viewModel.playAll(recentMost) },
@@ -587,7 +589,7 @@ private fun SmartPage(
             )
         }
         item { SectionLabel("按平台筛选（收藏 + 歌单）") }
-        if (platformCounts.isEmpty()) {
+        platformCounts.isEmpty().takeIf { it }?.let {
             item {
                 Text(
                     "收藏和歌单里还没有歌，没有可筛选的平台。",
@@ -666,7 +668,7 @@ private fun ImportPage(
     // 系统分享带进来的文本预填（新分享覆盖旧输入，只填不自动拉取，
     // 拉不拉由用户点按钮确认）
     androidx.compose.runtime.LaunchedEffect(sharedImportText) {
-        if (!sharedImportText.isNullOrBlank()) text = sharedImportText
+        sharedImportText?.takeIf { it.isNotBlank() }?.let { text = it }
     }
     var barePlatformName by rememberSaveable { mutableStateOf(MusicPlatform.NETEASE.name) }
     val importContext = LocalContext.current
@@ -677,19 +679,20 @@ private fun ImportPage(
     val qrImagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         decodingQr = true
         importScope.launch {
             val decoded = withContext(Dispatchers.IO) {
                 runCatching { decodeQrImage(importContext, uri) }.getOrNull()
             }
             decodingQr = false
-            if (decoded.isNullOrBlank()) {
+            decoded.isNullOrBlank().takeIf { it }?.let {
                 onMessage("这张图里没识别出二维码，换一张清晰的试试")
-            } else {
-                text = decoded
+            }
+            decoded?.takeIf { it.isNotBlank() }?.let { shown ->
+                text = shown
                 viewModel.fetchImport(
-                    decoded,
+                    shown,
                     MusicPlatform.entries.firstOrNull { it.name == barePlatformName }
                         ?: MusicPlatform.NETEASE,
                 )
@@ -751,7 +754,9 @@ private fun ImportPage(
                 enabled = !decodingQr,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (decodingQr) "识别中…" else "选二维码图片导入")
+                Text(
+                    listOf("选二维码图片导入", "识别中…")[decodingQr.asBit()],
+                )
             }
             Spacer(Modifier.height(12.dp))
             // 小板块四：LX Music 歌单/备份文件
@@ -774,13 +779,12 @@ private fun ImportPage(
             )
             CapsuleSegmented(
                 options = listOf("网易云", "QQ音乐"),
-                selectedIndex = if (barePlatform == MusicPlatform.QQ) 1 else 0,
+                selectedIndex = (barePlatform == MusicPlatform.QQ).asBit(),
                 onSelect = {
-                    barePlatformName = if (it == 1) {
-                        MusicPlatform.QQ.name
-                    } else {
-                        MusicPlatform.NETEASE.name
-                    }
+                    barePlatformName = listOf(
+                        MusicPlatform.NETEASE.name,
+                        MusicPlatform.QQ.name,
+                    )[(it == 1).asBit()]
                 },
             )
             Spacer(Modifier.height(12.dp))
@@ -789,11 +793,12 @@ private fun ImportPage(
                 enabled = text.isNotBlank() && state != PlaylistImportUiState.Loading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (state == PlaylistImportUiState.Loading) {
+                (state == PlaylistImportUiState.Loading).takeIf { it }?.let {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("拉取中…")
-                } else {
+                }
+                (state != PlaylistImportUiState.Loading).takeIf { it }?.let {
                     Text("拉取预览")
                 }
             }
@@ -835,20 +840,22 @@ private fun ImportPage(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    buildString {
-                                        append(imported.platform.label)
-                                        imported.creator?.let { append(" · $it") }
-                                        append(" · ${imported.songs.size} 首")
-                                        if (imported.declaredTrackCount > imported.songs.size) {
-                                            append(" / 平台报 ${imported.declaredTrackCount} 首")
-                                        }
-                                    },
+                                    listOfNotNull(
+                                        imported.platform.label,
+                                        imported.creator?.let { " · $it" },
+                                        " · ${imported.songs.size} 首",
+                                        " / 平台报 ${imported.declaredTrackCount} 首"
+                                            .takeIf {
+                                                imported.declaredTrackCount >
+                                                    imported.songs.size
+                                            },
+                                    ).joinToString(""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        if (imported.missingCount > 0) {
+                        (imported.missingCount > 0).takeIf { it }?.let {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "有 ${imported.missingCount} 首没拿到（可能已下架或超过导入上限），" +
@@ -874,7 +881,7 @@ private fun ImportPage(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (imported.songs.size > 5) {
+                        (imported.songs.size > 5).takeIf { it }?.let {
                             Text(
                                 "… 等 ${imported.songs.size} 首",
                                 style = MaterialTheme.typography.bodySmall,
@@ -882,7 +889,7 @@ private fun ImportPage(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        if (imported.isSingleSong) {
+                        imported.isSingleSong.takeIf { it }?.let {
                             // 分享单曲：直接播（自动换源）/ 收藏 / 建歌单，三选一
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
@@ -908,7 +915,8 @@ private fun ImportPage(
                                     Text("取消")
                                 }
                             }
-                        } else {
+                        }
+                        imported.isSingleSong.takeUnless { it }?.let {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
                                     onClick = {
@@ -946,7 +954,7 @@ private fun BackupPage(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(HttpDefaults.MIME_APPLICATION_JSON),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -959,7 +967,10 @@ private fun BackupPage(
             }
             busy = false
             onMessage(
-                if (result.isSuccess) "备份已导出" else "导出失败：${result.exceptionOrNull()?.message}",
+                listOf(
+                    "导出失败：${result.exceptionOrNull()?.message}",
+                    "备份已导出",
+                )[result.isSuccess.asBit()],
             )
         }
     }
@@ -967,7 +978,7 @@ private fun BackupPage(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -1024,7 +1035,7 @@ private fun BackupPage(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("从备份文件导入") }
-            if (busy) {
+            busy.takeIf { it }?.let {
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp))
@@ -1038,7 +1049,7 @@ private fun BackupPage(
     }
 
     val currentPreview = preview
-    if (currentPreview != null) {
+    currentPreview?.let { currentPreview ->
         AlertDialog(
             onDismissRequest = {
                 preview = null
@@ -1048,82 +1059,67 @@ private fun BackupPage(
             text = {
                 Column {
                     Text(
-                        buildString {
-                            appendLine(
-                                "导出于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
-                                    .format(Date(currentPreview.exportedAtMs)),
-                            )
-                            appendLine("收藏 ${currentPreview.favoriteCount} 首")
-                            appendLine(
-                                "歌单 ${currentPreview.playlistCount} 个" +
-                                    "（共 ${currentPreview.playlistSongCount} 首）",
-                            )
-                            appendLine("最近播放 ${currentPreview.recentCount} 条")
-                            appendLine("均衡预设 ${currentPreview.eqPresetCount} 组")
-                            appendLine("搜索历史 ${currentPreview.searchHistoryCount} 条")
-                            appendLine(
-                                "主题参数 ${if (currentPreview.hasTheme) "有" else "无"} · " +
-                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
-                                    "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
-                            )
+                        // 预览段落表：每行一段，没有的段落不入表；
+                        // 行尾换行与原 appendLine 口径一致，末行视频壁纸不带换行
+                        listOfNotNull(
+                            "导出于 " + SimpleDateFormat(
+                                "yyyy-MM-dd HH:mm", Locale.CHINA,
+                            ).format(Date(currentPreview.exportedAtMs)),
+                            "收藏 ${currentPreview.favoriteCount} 首",
+                            "歌单 ${currentPreview.playlistCount} 个" +
+                                "（共 ${currentPreview.playlistSongCount} 首）",
+                            "最近播放 ${currentPreview.recentCount} 条",
+                            "均衡预设 ${currentPreview.eqPresetCount} 组",
+                            "搜索历史 ${currentPreview.searchHistoryCount} 条",
+                            "主题参数 " +
+                                listOf("无", "有")[currentPreview.hasTheme.asBit()] +
+                                " · 播放设置 " + listOf("无", "有")[
+                                    currentPreview.hasPlaybackSettings.asBit()
+                                ] +
+                                " · 界面/桌面歌词设置 " + listOf("无", "有")[
+                                    currentPreview.hasExtraSettings.asBit()
+                                ],
                             currentPreview.desktopLyricStyleLabel?.let { label ->
-                                appendLine("桌面歌词版式 $label（含对齐/第二行设置）")
-                            }
-                            if (currentPreview.focusRecordCount > 0) {
-                                appendLine(
-                                    "番茄专注记录 ${currentPreview.focusRecordCount} 条" +
-                                        "（含专注设置）",
-                                )
-                            }
-                            if (currentPreview.hasDataUsageHistory) {
-                                appendLine("流量历史聚合 有（覆盖恢复时整体替换）")
-                            }
-                            if (currentPreview.hasSensorSettings) {
-                                appendLine("敲击切歌/空间声场设置 有")
-                            }
-                            if (currentPreview.hasAdvancedAudioSettings) {
-                                appendLine(
-                                    "高级音效（头追踪/个人HRTF/动态范围扩展/" +
-                                        "房间EQ/IR来源） 有",
-                                )
-                            } else if (currentPreview.hasPlaybackSettings) {
-                                appendLine(
-                                    "高级音效 备份里没有（旧备份），" +
-                                        "覆盖恢复保留本机这组设置",
-                                )
-                            }
-                            if (currentPreview.roomProfileCount > 0) {
-                                appendLine(
-                                    "房间声学档案 ${currentPreview.roomProfileCount} 个",
-                                )
-                            }
-                            if (currentPreview.importedIrCount > 0) {
-                                appendLine(
-                                    "导入 IR 文件 ${currentPreview.importedIrCount} 个" +
-                                        "（已内嵌，恢复按原样写回）",
-                                )
-                            }
-                            if (currentPreview.importedIrSkippedCount > 0) {
-                                appendLine(
-                                    "另有 ${currentPreview.importedIrSkippedCount} 个" +
-                                        "导入 IR 超过备份上限，未随备份走",
-                                )
-                            }
-                            if (currentPreview.hasSmartAlarmSettings) {
-                                appendLine(
-                                    "智能缓存/音乐闹钟/歌词校准/录音格式设置 有",
-                                )
-                            }
-                            if (currentPreview.downloadedFontCount > 0) {
-                                appendLine(
-                                    "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
-                                        "（文件不随备份走，恢复后需重新下载）",
-                                )
-                            }
-                            if (currentPreview.hasVideoWallpaper) {
-                                append("备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）")
-                            }
-                        },
+                                "桌面歌词版式 $label（含对齐/第二行设置）"
+                            },
+                            ("番茄专注记录 ${currentPreview.focusRecordCount} 条" +
+                                "（含专注设置）").takeIf {
+                                    currentPreview.focusRecordCount > 0
+                                },
+                            "流量历史聚合 有（覆盖恢复时整体替换）".takeIf {
+                                currentPreview.hasDataUsageHistory
+                            },
+                            "敲击切歌/空间声场设置 有".takeIf {
+                                currentPreview.hasSensorSettings
+                            },
+                            "高级音效（头追踪/个人HRTF/动态范围扩展/" +
+                                "房间EQ/IR来源） 有".takeIf {
+                                    currentPreview.hasAdvancedAudioSettings
+                                } ?: "高级音效 备份里没有（旧备份），覆盖恢复保留本机这组设置"
+                                .takeIf {
+                                    currentPreview.hasPlaybackSettings
+                                },
+                            "房间声学档案 ${currentPreview.roomProfileCount} 个"
+                                .takeIf { currentPreview.roomProfileCount > 0 },
+                            ("导入 IR 文件 ${currentPreview.importedIrCount} 个" +
+                                "（已内嵌，恢复按原样写回）").takeIf {
+                                    currentPreview.importedIrCount > 0
+                                },
+                            ("另有 ${currentPreview.importedIrSkippedCount} 个" +
+                                "导入 IR 超过备份上限，未随备份走").takeIf {
+                                    currentPreview.importedIrSkippedCount > 0
+                                },
+                            "智能缓存/音乐闹钟/歌词校准/录音格式设置 有".takeIf {
+                                currentPreview.hasSmartAlarmSettings
+                            },
+                            ("已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
+                                "（文件不随备份走，恢复后需重新下载）").takeIf {
+                                    currentPreview.downloadedFontCount > 0
+                                },
+                        ).joinToString("\n", postfix = "\n") +
+                            "备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）"
+                                .takeIf { currentPreview.hasVideoWallpaper }
+                                .orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -1149,11 +1145,10 @@ private fun BackupPage(
                     viewModel.applyBackup(chosen)
                         .onSuccess {
                             onMessage(
-                                if (chosen == BackupImportStrategy.MERGE) {
-                                    "已合并导入备份"
-                                } else {
-                                    "已覆盖恢复备份"
-                                },
+                                listOf(
+                                    "已覆盖恢复备份",
+                                    "已合并导入备份",
+                                )[(chosen == BackupImportStrategy.MERGE).asBit()],
                             )
                         }
                         .onFailure { onMessage(it.message ?: "导入失败") }
@@ -1222,5 +1217,5 @@ private fun formatListened(ms: Long): String {
 
 private fun formatMinutes(ms: Long): String {
     val minutes = ms / 60_000L
-    return if (minutes < 1 && ms > 0) "<1" else minutes.toString()
+    return "<1".takeIf { minutes < 1 && ms > 0 } ?: minutes.toString()
 }

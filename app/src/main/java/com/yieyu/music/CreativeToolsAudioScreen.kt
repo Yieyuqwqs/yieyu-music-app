@@ -51,6 +51,7 @@ import com.yieyu.core.domain.util.AudioTags
 import com.yieyu.core.domain.util.ClipPlanner
 import com.yieyu.core.domain.util.TranscodePlanner
 import com.yieyu.core.domain.util.TranscodeTarget
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.rememberRetainedLazyListState
@@ -77,11 +78,8 @@ internal fun RingtonePage(
     var startSec by remember(source?.uri) { mutableFloatStateOf(0f) }
     var endSec by remember(source?.uri, durationMs) {
         mutableFloatStateOf(
-            if (durationMs > 0L) {
-                minOf(30f, durationMs / 1000f)
-            } else {
-                30f
-            },
+            durationMs.takeIf { it > 0L }
+                ?.let { minOf(30f, it / 1000f) } ?: 30f,
         )
     }
     var fadeInSec by rememberSaveable { mutableFloatStateOf(0.5f) }
@@ -108,11 +106,11 @@ internal fun RingtonePage(
         item {
             CreativeSourcePicker(viewModel, source) { source = it }
         }
-        if (source != null) {
+        source?.let {
             item { CreativeSectionTitle("截取片段（3–60 秒）") }
             item {
                 CreativeCard {
-                    if (durationMs <= 0L) {
+                    (durationMs <= 0L).takeIf { it }?.let {
                         Text(
                             "源时长未知：片段终点按你选的位置截，" +
                                 "超出文件尾的部分会自动结束。",
@@ -121,11 +119,8 @@ internal fun RingtonePage(
                         )
                         Spacer(Modifier.height(8.dp))
                     }
-                    val maxSec = if (durationMs > 0L) {
-                        durationMs / 1000f
-                    } else {
-                        600f
-                    }
+                    val maxSec = durationMs.takeIf { it > 0L }
+                        ?.let { it / 1000f } ?: 600f
                     CreativeSliderRow(
                         label = "起点",
                         valueText = formatClock((startSec * 1000).toLong()),
@@ -141,19 +136,16 @@ internal fun RingtonePage(
                         onChange = { endSec = it },
                     )
                     Text(
-                        if (plan != null) {
-                            "片段 ${formatClock(plan.durationMs)}" +
-                                "（${formatClock(plan.startMs)} → ${formatClock(plan.endMs)}）"
-                        } else {
-                            "片段不成立：终点要晚于起点，且长度至少 " +
-                                "${ClipPlanner.MIN_CLIP_MS / 1000} 秒"
-                        },
+                        plan?.let {
+                            "片段 ${formatClock(it.durationMs)}" +
+                                "（${formatClock(it.startMs)} → ${formatClock(it.endMs)}）"
+                        } ?: "片段不成立：终点要晚于起点，且长度至少 " +
+                            "${ClipPlanner.MIN_CLIP_MS / 1000} 秒",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (plan != null) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.error,
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                        )[(plan != null).asBit()],
                     )
                 }
             }
@@ -230,7 +222,7 @@ internal fun RingtonePage(
             }
         }
         // 已入库待授权：给出去授权 + 重试的明确路径
-        if (state.installedRingtoneUri != null) {
+        state.installedRingtoneUri?.let {
             item {
                 CreativeCard {
                     Text(
@@ -310,7 +302,7 @@ internal fun TagEditPage(
     val coverPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             val bytes = withContext(Dispatchers.IO) {
                 runCatching {
@@ -367,10 +359,10 @@ internal fun TagEditPage(
                 }
             }
         }
-        if (loading) {
+        loading.takeIf { it }?.let {
             item { Text("正在读取标签…", style = MaterialTheme.typography.bodyMedium) }
         }
-        if (inspection != null) {
+        inspection?.let { inspection ->
             item {
                 CreativeCard {
                     Text(
@@ -378,14 +370,15 @@ internal fun TagEditPage(
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                     )
-                    if (!inspection.writable) {
+                    inspection.writable.takeUnless { it }?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             inspection.unsupportedReason ?: "这个格式不支持写入标签",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
-                    } else {
+                    }
+                    inspection.writable.takeIf { it }?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "只改标签头，音频数据原样保留；歌词等未知标签帧也会保留。" +
@@ -397,7 +390,7 @@ internal fun TagEditPage(
                 }
             }
         }
-        if (inspection?.writable == true) {
+        (inspection?.writable == true).takeIf { it }?.let {
             item { CreativeSectionTitle("标签") }
             item {
                 CreativeCard {
@@ -427,15 +420,16 @@ internal fun TagEditPage(
                 CreativeCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val preview = coverPreview
-                        if (preview != null) {
+                        preview?.let { shown ->
                             Image(
-                                bitmap = preview.asImageBitmap(),
+                                bitmap = shown.asImageBitmap(),
                                 contentDescription = "封面预览",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(88.dp)
                                     .clip(RoundedCornerShape(12.dp)),
                             )
-                        } else {
+                        }
+                        (preview == null).takeIf { it }?.let {
                             Text(
                                 "无封面",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -451,16 +445,17 @@ internal fun TagEditPage(
                                     coverPicker.launch(arrayOf("image/jpeg", "image/png"))
                                 },
                             ) { Text("换封面（JPG/PNG）") }
-                            if (coverPreview != null ||
-                                coverAction is AudioTagCodec.CoverAction.Replace
-                            ) {
+                            (coverPreview != null ||
+                                coverAction is AudioTagCodec.CoverAction.Replace)
+                                .takeIf { it }?.let {
                                 TextButton(
                                     onClick = {
                                         coverAction = AudioTagCodec.CoverAction.Remove
                                     },
                                 ) { Text("移除封面") }
                             }
-                            if (coverAction !is AudioTagCodec.CoverAction.Keep) {
+                            (coverAction !is AudioTagCodec.CoverAction.Keep)
+                                .takeIf { it }?.let {
                                 TextButton(
                                     onClick = {
                                         coverAction = AudioTagCodec.CoverAction.Keep
@@ -491,12 +486,11 @@ internal fun TagEditPage(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("导出编辑副本（原文件不动）") }
                     Text(
-                        if (source?.fromDownloads == true) {
-                            "已下载文件在下载目录里，写回走下载目录的写授权。"
-                        } else {
+                        listOf(
                             "本地文件写回需要系统授予写权限；没授权时写回会如实失败，" +
-                                "并保留编辑副本让你保存替换。"
-                        },
+                                "并保留编辑副本让你保存替换。",
+                            "已下载文件在下载目录里，写回走下载目录的写授权。",
+                        )[(source?.fromDownloads == true).asBit()],
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -505,7 +499,7 @@ internal fun TagEditPage(
         }
     }
 
-    if (showWriteBackConfirm) {
+    showWriteBackConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showWriteBackConfirm = false },
             title = { Text("写回原文件？") },
@@ -567,17 +561,16 @@ internal fun TranscodePage(
     ]
     val busy = state.busyLabel != null
     val info = source?.info
-    val spec = if (info != null) {
-        TranscodePlanner.outputSpec(target, info.sampleRate, info.channels)
-    } else {
-        null
+    val spec = info?.let {
+        TranscodePlanner.outputSpec(target, it.sampleRate, it.channels)
     }
-    val estimate = if (info != null && spec != null) {
-        TranscodePlanner.estimateBytes(
-            target, info.durationMs, bitrate, spec.sampleRate, spec.channels,
-        )
-    } else {
-        null
+    val estimate = info?.let { sourceInfo ->
+        spec?.let { output ->
+            TranscodePlanner.estimateBytes(
+                target, sourceInfo.durationMs, bitrate,
+                output.sampleRate, output.channels,
+            )
+        }
     }
 
     LazyColumn(
@@ -604,24 +597,22 @@ internal fun TranscodePage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (spec != null) {
+                    spec?.let { spec ->
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            buildString {
-                                append("输出 ${spec.sampleRate}Hz · ${spec.channels} 声道")
-                                if (spec.resample) append("（源采样率将重采样）")
-                                if (spec.droppedChannels) {
-                                    append("（多声道只保留左右声道）")
-                                }
-                                estimate?.let {
-                                    append(" · 预计约 ${formatBytesUi(it)}")
-                                }
-                            },
+                            // 输出说明段落表：不成立的段落不入表
+                            listOfNotNull(
+                                "输出 ${spec.sampleRate}Hz · ${spec.channels} 声道",
+                                "（源采样率将重采样）".takeIf { spec.resample },
+                                "（多声道只保留左右声道）"
+                                    .takeIf { spec.droppedChannels },
+                                estimate?.let { " · 预计约 ${formatBytesUi(it)}" },
+                            ).joinToString(""),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
-                if (target == TranscodeTarget.M4A_AAC) {
+                (target == TranscodeTarget.M4A_AAC).takeIf { it }?.let {
                     Text(
                         "AAC 码率",
                         style = MaterialTheme.typography.labelMedium,

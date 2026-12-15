@@ -84,7 +84,7 @@ class AlbumViewModel @Inject constructor(
                 it.copy(
                     loading = false,
                     album = album,
-                    error = if (album == null) "专辑加载失败" else null,
+                    error = "专辑加载失败".takeIf { album == null },
                     favoriteKeys = album?.songs.orEmpty()
                         .filter { favorites.isFavorite(it) }
                         .map { "${it.source.name}:${it.id}" }.toSet(),
@@ -95,7 +95,7 @@ class AlbumViewModel @Inject constructor(
 
     fun play(song: Song) {
         val songs = _state.value.album?.songs.orEmpty()
-        if (songs.isEmpty()) return
+        songs.isEmpty().takeIf { it }?.let { _ -> return }
         player.play(song, songs)
     }
 
@@ -109,11 +109,9 @@ class AlbumViewModel @Inject constructor(
         _state.update { state ->
             val key = "${song.source.name}:${song.id}"
             state.copy(
-                favoriteKeys = if (favorites.isFavorite(song)) {
-                    state.favoriteKeys + key
-                } else {
-                    state.favoriteKeys - key
-                },
+                favoriteKeys = (state.favoriteKeys + key)
+                    .takeIf { favorites.isFavorite(song) }
+                    ?: (state.favoriteKeys - key),
             )
         }
     }
@@ -134,7 +132,7 @@ class AlbumViewModel @Inject constructor(
     /** 整张专辑加入下载队列；added 数要报给用户，以前点了毫无反馈 */
     fun downloadAll() {
         val songs = _state.value.album?.songs.orEmpty()
-        if (songs.isEmpty()) return
+        songs.isEmpty().takeIf { it }?.let { _ -> return }
         val added = catching { downloads.enqueue(songs) }.getOrElse { error ->
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
@@ -150,7 +148,9 @@ class AlbumViewModel @Inject constructor(
 
     /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
     fun consumeMessage(seq: Long) {
-        _state.update { if (it.messageSeq == seq) it.copy(message = null) else it }
+        _state.update { state ->
+            state.takeIf { it.messageSeq == seq }?.copy(message = null) ?: state
+        }
     }
 
 

@@ -56,6 +56,7 @@ import com.yieyu.core.domain.model.TapSensitivity
 import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.ListeningStatsRepository
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
@@ -86,56 +87,58 @@ internal fun FocusAndStatsPage(
     gestureViewModel: GestureTempoViewModel = hiltViewModel(),
 ) {
     var expanded by rememberSaveable { mutableStateOf("focus") }
+    // 板块展开表：点已展开的收起（空），点别的展开它
+    val toggleSection = { key: String ->
+        expanded = listOf(key, "")[(expanded == key).asBit()]
+    }
 
     ExpandableSection(
         title = "番茄专注",
         subtitle = "25/45 分钟计时 · 专注歌单或白噪音 · 结束提醒",
         expanded = expanded == "focus",
-        onToggle = { expanded = if (expanded == "focus") "" else "focus" },
+        onToggle = { toggleSection("focus") },
     ) { FocusSection(viewModel) }
 
     ExpandableSection(
         title = "敲击手机切歌",
         subtitle = "双敲手机背面切下一首 · 默认关 · 防误触",
         expanded = expanded == "tap",
-        onToggle = { expanded = if (expanded == "tap") "" else "tap" },
+        onToggle = { toggleSection("tap") },
     ) { TapSkipSection(viewModel) }
 
     ExpandableSection(
         title = "耳机断开暂停 · 重连续播",
         subtitle = "断开/入盒暂停 · 重连自动续播 · 默认关",
         expanded = expanded == "ear",
-        onToggle = { expanded = if (expanded == "ear") "" else "ear" },
+        onToggle = { toggleSection("ear") },
     ) { EarPresenceSection(gestureViewModel) }
 
     ExpandableSection(
         title = "变速训练",
         subtitle = "起始→目标速度平滑渐变 · 保调 · 到点保持",
         expanded = expanded == "tempo",
-        onToggle = { expanded = if (expanded == "tempo") "" else "tempo" },
+        onToggle = { toggleSection("tempo") },
     ) { TempoRampSection(gestureViewModel) }
 
     ExpandableSection(
         title = "空间声场定位",
         subtitle = "手动定位 · 头部追踪 · 个人 HRTF · 戴耳机效果最明显",
         expanded = expanded == "spatial",
-        onToggle = { expanded = if (expanded == "spatial") "" else "spatial" },
+        onToggle = { toggleSection("spatial") },
     ) { SpatialSection(viewModel) }
 
     ExpandableSection(
         title = "听歌成就",
         subtitle = "连续天数、听满首数、深夜听歌等徽章",
         expanded = expanded == "achievements",
-        onToggle = {
-            expanded = if (expanded == "achievements") "" else "achievements"
-        },
+        onToggle = { toggleSection("achievements") },
     ) { AchievementsSection(viewModel) }
 
     ExpandableSection(
         title = "流量报告",
         subtitle = "各平台真实流量 · 省流量节省 · 按日/月查看",
         expanded = expanded == "data",
-        onToggle = { expanded = if (expanded == "data") "" else "data" },
+        onToggle = { toggleSection("data") },
     ) { DataUsageSection(viewModel) }
 }
 
@@ -177,12 +180,12 @@ private fun ExpandableSection(
                 )
             }
             Text(
-                if (expanded) "收起" else "展开",
+                listOf("展开", "收起")[expanded.asBit()],
                 style = MaterialTheme.typography.labelMedium,
                 color = tokens.accent,
             )
         }
-        if (expanded) {
+        expanded.takeIf { it }?.let {
             Column(
                 modifier = Modifier.padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -209,7 +212,7 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
     var playlistKey by rememberSaveable { mutableStateOf("favorites") }
     var startError by remember { mutableStateOf<String?>(null) }
 
-    if (focusState.running) {
+    focusState.running.takeIf { it }?.let {
         val remainingSeconds = (focusState.remainingMs / 1_000L).toInt()
         Text(
             text = "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
@@ -228,22 +231,27 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
             "${focusState.plannedMinutes} 分钟 · ${focusState.mode.label}" +
                 focusState.soundLabel.takeIf { it.isNotBlank() }
                     ?.let { " · $it" }.orEmpty() +
-                if (focusState.paused) " · 已暂停" else "",
+                " · 已暂停".takeIf { focusState.paused }.orEmpty(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CapsuleChip(
                 selected = false,
                 onClick = {
-                    if (focusState.paused) viewModel.focus.resume()
-                    else viewModel.focus.pause()
+                    listOf(
+                        { viewModel.focus.pause() },
+                        { viewModel.focus.resume() },
+                    )[focusState.paused.asBit()]()
                 },
-            ) { Text(if (focusState.paused) "继续" else "暂停") }
+            ) {
+                Text(listOf("暂停", "继续")[focusState.paused.asBit()])
+            }
             CapsuleChip(
                 selected = false,
                 onClick = { viewModel.focus.cancel() },
             ) { Text("提前结束") }
         }
-    } else {
+    }
+    focusState.running.takeUnless { it }?.let {
         SettingsSectionTitle("专注时长")
         CapsuleSegmented(
             options = FocusLogic.DURATIONS_MINUTES.map { "$it 分钟" },
@@ -268,11 +276,14 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
                 ) { Text(entry.label) }
             }
         }
-        if (mode == FocusSoundMode.PLAYLIST) {
+        (mode == FocusSoundMode.PLAYLIST).takeIf { it }?.let {
             SettingsSectionTitle("专注歌单")
-            if (library.favorites.isEmpty() && library.playlists.isEmpty()) {
+            (library.favorites.isEmpty() && library.playlists.isEmpty())
+                .takeIf { it }?.let {
                 SettingsNote("还没有收藏或自建歌单，先去收藏几首歌再来选。")
-            } else {
+            }
+            (library.favorites.isNotEmpty() || library.playlists.isNotEmpty())
+                .takeIf { it }?.let {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CapsuleChip(
                         selected = playlistKey == "favorites",
@@ -292,27 +303,24 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
                 SettingsNote("开始后从歌单第一首播起，播放顺序跟随你的播放设置。")
             }
         }
-        if (mode == FocusSoundMode.KEEP_CURRENT) {
+        (mode == FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let {
             SettingsNote("不动当前播放，只计时；结束时暂停并提醒。")
         }
-        if (mode != FocusSoundMode.PLAYLIST &&
-            mode != FocusSoundMode.KEEP_CURRENT
-        ) {
+        (mode != FocusSoundMode.PLAYLIST &&
+            mode != FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let {
             SettingsNote("噪声由本机实时合成，不下载、不占存储；开始时会暂停音乐。")
         }
         startError?.let { SettingsNote(it) }
         CapsuleChip(
             selected = true,
             onClick = {
-                val songs = if (mode == FocusSoundMode.PLAYLIST) {
-                    if (playlistKey == "favorites") {
-                        library.favorites
-                    } else {
-                        library.playlists.firstOrNull { it.id == playlistKey }?.songs
+                val songs = mode.takeIf { it == FocusSoundMode.PLAYLIST }
+                    ?.let {
+                        (playlistKey == "favorites").takeIf { it }
+                            ?.let { library.favorites }
+                            ?: library.playlists
+                                .firstOrNull { it.id == playlistKey }?.songs
                     }
-                } else {
-                    null
-                }
                 val label = when {
                     mode != FocusSoundMode.PLAYLIST -> ""
                     playlistKey == "favorites" -> "我的收藏"
@@ -325,7 +333,10 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
                     songs = songs,
                     soundLabel = label,
                 )
-                startError = if (ok) null else "先选一个有歌的歌单再开始。"
+                startError = listOf<String?>(
+                    "先选一个有歌的歌单再开始。",
+                    null,
+                )[ok.asBit()]
             },
         ) { Text("开始专注") }
     }
@@ -396,7 +407,7 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
         checked = enabled,
         onChange = { viewModel.player.setSpatialPlacement(it, x, y) },
     )
-    if (!enabled) {
+    enabled.takeUnless { it }?.let {
         SettingsNote("声场图恒显置灰；打开开关后拖动声源，边拖边听。")
     }
 
@@ -421,7 +432,7 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .height(260.dp)
-            .alpha(if (enabled) 1f else 0.45f)
+            .alpha(listOf(0.45f, 1f)[enabled.asBit()])
             .clip(YieYuShapes.medium)
             .background(tokens.glassTint.copy(alpha = 0.16f))
             .border(1.dp, tokens.glassBorder, YieYuShapes.medium)
@@ -584,7 +595,8 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
             viewModel.player.setHeadTracking(it, playerState.headTrackingSensitivity)
         },
     )
-    if (playerState.headTrackingPendingRestore && !playerState.headTrackingEnabled) {
+    (playerState.headTrackingPendingRestore &&
+        !playerState.headTrackingEnabled).takeIf { it }?.let {
         SettingsNote("上次开着：重启不自动启动传感器，点开开关即恢复（开启时自动校准）。")
     }
     SettingsNote(
@@ -592,7 +604,7 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
             "等价于头追。没开手动定位时声源默认在正前方；开了手动定位，" +
             "拖好的位置是世界锚点，转头时相对方位反向旋转。",
     )
-    if (playerState.headTrackingEnabled) {
+    playerState.headTrackingEnabled.takeIf { it }?.let {
         HeadYawReadout(viewModel)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -662,11 +674,14 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
     )
     // 滑杆/预设恒显：关时置灰，不藏起来
 
-    SettingsInfoRow("A/B 对比", if (playerState.personalHrtfAbPersonal) "个人档案" else "通用档案")
+    SettingsInfoRow(
+        "A/B 对比",
+        listOf("通用档案", "个人档案")[playerState.personalHrtfAbPersonal.asBit()],
+    )
     CapsuleSegmented(
         enabled = playerState.personalHrtfEnabled,
         options = listOf("个人档案", "通用档案"),
-        selectedIndex = if (playerState.personalHrtfAbPersonal) 0 else 1,
+        selectedIndex = 1 - playerState.personalHrtfAbPersonal.asBit(),
         onSelect = {
             viewModel.player.setPersonalHrtf(
                 playerState.personalHrtfEnabled,
@@ -771,21 +786,21 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
             )
         },
     )
-    val shownProfile = if (playerState.personalHrtfAbPersonal) {
+    // A/B 档案表：下标 = 个人侧 asBit（0 通用 / 1 个人参数）
+    val shownProfile = listOf(
+        PersonalHrtfProfile.GENERIC,
         PersonalHrtfProfile(
             playerState.personalHrtfHeadCircumferenceCm,
             playerState.personalHrtfEarHeightMm,
             playerState.personalHrtfEarWidthMm,
-        )
-    } else {
-        PersonalHrtfProfile.GENERIC
-    }
+        ),
+    )[playerState.personalHrtfAbPersonal.asBit()]
     SettingsInfoRow(
         "模型派生（当前 A/B 侧）",
         "最大 ITD %.2f ms · 耳廓凹陷 %.1f kHz".format(
             PersonalHrtfLogic.itdMs(shownProfile, (Math.PI / 2).toFloat()),
             PersonalHrtfLogic.pinnaNotchHz(shownProfile) / 1000f,
-        ) + if (shownProfile.isGeneric) " · 通用参数" else "",
+        ) + " · 通用参数".takeIf { shownProfile.isGeneric }.orEmpty(),
     )
     SettingsNote(
         "量不准先选预设档位，再 A/B 对比个人/通用哪侧方位更稳、音色更自然，" +
@@ -804,7 +819,7 @@ private fun PersonalHrtfSlider(
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
 ) {
-    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+    Column(Modifier.alpha(listOf(0.45f, 1f)[enabled.asBit()])) {
         SettingsInfoRow(label, valueText)
         CapsuleSlider(
             value = value.coerceIn(range.start, range.endInclusive),
@@ -849,17 +864,15 @@ private fun AchievementsSection(viewModel: FocusAndStatsViewModel) {
                     )
                 }
                 Text(
-                    if (badge.unlocked) {
-                        "已解锁"
-                    } else {
-                        "${badge.current} / ${badge.target} ${badge.unit}"
-                    },
+                    listOf(
+                        "${badge.current} / ${badge.target} ${badge.unit}",
+                        "已解锁",
+                    )[badge.unlocked.asBit()],
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (badge.unlocked) {
-                        tokens.accent
-                    } else {
-                        tokens.onBackgroundVariant
-                    },
+                    color = listOf(
+                        tokens.onBackgroundVariant,
+                        tokens.accent,
+                    )[badge.unlocked.asBit()],
                 )
             }
             ProgressBar(fraction = badge.progress)
@@ -915,9 +928,10 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
 
     SettingsSectionTitle("按平台")
     val byPlatform = DataUsageLogic.byPlatform(entries)
-    if (byPlatform.isEmpty()) {
+    byPlatform.isEmpty().takeIf { it }?.let {
         SettingsNote("这个时段还没有计量到的流量，播几首歌再回来看。")
-    } else {
+    }
+    byPlatform.isNotEmpty().takeIf { it }?.let {
         byPlatform.forEach { entry ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -934,11 +948,8 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
                     )
                 }
                 ProgressBar(
-                    fraction = if (totalBytes > 0L) {
-                        entry.bytes.toFloat() / totalBytes
-                    } else {
-                        0f
-                    },
+                    fraction = totalBytes.takeIf { it > 0L }
+                        ?.let { entry.bytes.toFloat() / it } ?: 0f,
                 )
             }
         }
@@ -964,18 +975,16 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
     ) {
         last7.forEachIndexed { index, dayStart ->
             val bytes = byDay[dayStart] ?: 0L
-            val fraction = if (maxDayBytes > 0L) {
-                bytes.toFloat() / maxDayBytes
-            } else {
-                0f
-            }
+            val fraction = maxDayBytes.takeIf { it > 0L }
+                ?.let { bytes.toFloat() / it } ?: 0f
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Bottom,
             ) {
                 Text(
-                    if (bytes > 0L) formatSettingsBytes(bytes) else "0",
+                    bytes.takeIf { it > 0L }
+                        ?.let { formatSettingsBytes(it) } ?: "0",
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.onBackgroundVariant,
                 )
@@ -989,7 +998,9 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (index == last7.lastIndex) "今天" else "${6 - index}天前",
+                    listOf("${6 - index}天前", "今天")[
+                        (index == last7.lastIndex).asBit()
+                    ],
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.onBackgroundVariant,
                 )
@@ -1008,7 +1019,7 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
     TextButton(onClick = { showClearConfirm = true }) {
         Text("清空流量统计")
     }
-    if (showClearConfirm) {
+    showClearConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空流量统计？") },
@@ -1079,14 +1090,11 @@ private fun currentMonthRange(): Pair<Long, Long> {
 
 private fun formatMinutes(ms: Long): String {
     val minutes = ms / 60_000L
-    return if (minutes < 60L) {
-        "$minutes 分钟"
-    } else {
-        "${minutes / 60} 小时 ${minutes % 60} 分钟"
-    }
+    return minutes.takeIf { it < 60L }?.let { "$it 分钟" }
+        ?: "${minutes / 60} 小时 ${minutes % 60} 分钟"
 }
 
 private fun percentText(value: Float): String {
     val percent = (value * 100).roundToInt()
-    return if (percent > 0) "+$percent%" else "$percent%"
+    return listOf("$percent%", "+$percent%")[(percent > 0).asBit()]
 }

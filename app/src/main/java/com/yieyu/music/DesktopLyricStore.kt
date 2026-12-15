@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.yieyu.core.domain.util.finiteOr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -111,7 +112,6 @@ data class DesktopLyricSettings(
     }
 }
 
-private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
 
 /** 桌面歌词设置的单例存储：设置页改、悬浮窗 Service 读同一条 [StateFlow]，
  * 改样式即时生效不用重启 Service。首次使用时 [init] 读盘（小文件同步读）。 */
@@ -130,9 +130,9 @@ object DesktopLyricStore {
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(context: Context) {
-        if (prefs != null) return
+        prefs?.let { _ -> return }
         synchronized(this) {
-            if (prefs != null) return
+            prefs?.let { _ -> return }
             val p = context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
@@ -227,7 +227,7 @@ object DesktopLyricController {
      * Service 挂着却加不上窗口，界面还以为开了。 */
     fun start(context: Context): Boolean {
         DesktopLyricStore.init(context)
-        if (!DesktopLyricPermission.canDrawOverlays(context)) return false
+        DesktopLyricPermission.canDrawOverlays(context).takeUnless { it }?.let { _ -> return false }
         DesktopLyricStore.update(context) { it.copy(enabled = true) }
         return runCatching {
             ContextCompat.startForegroundService(

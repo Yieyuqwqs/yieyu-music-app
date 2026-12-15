@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.material.icons.filled.PlayArrow
@@ -70,7 +71,7 @@ fun ArtistRoute(
             title = artist?.name ?: "歌手",
             onBack = onBack,
             actions = {
-                if (artist != null && artist.hotSongs.isNotEmpty()) {
+                artist?.takeIf { it.hotSongs.isNotEmpty() }?.let {
                     androidx.compose.material3.IconButton(onClick = { viewModel.playAll() }) {
                         androidx.compose.material3.Icon(
                             androidx.compose.material.icons.Icons.Filled.PlayArrow,
@@ -119,7 +120,7 @@ fun ArtistRoute(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (artist.aliases.isNotEmpty()) {
+                artist.aliases.isNotEmpty().takeIf { it }?.let {
                     Text(
                         text = "别名：${artist.aliases.joinToString(" / ")}",
                         style = MaterialTheme.typography.labelSmall,
@@ -150,7 +151,7 @@ fun ArtistRoute(
             item { CatalogSectionTitle("歌手百科") }
             item { ArtistWikiBlock(artist) }
 
-            if (artist.similarArtists.isNotEmpty()) {
+            artist.similarArtists.isNotEmpty().takeIf { it }?.let {
                 item { CatalogSectionTitle("相似歌手") }
                 item {
                     Text(
@@ -193,7 +194,7 @@ fun ArtistRoute(
                 }
             }
 
-            if (artist.similarArtists.isNotEmpty()) {
+            artist.similarArtists.isNotEmpty().takeIf { it }?.let {
                 item { CatalogSectionTitle("合作关系图") }
                 item {
                     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -206,7 +207,7 @@ fun ArtistRoute(
                             )
                         }
                         ArtistRelationGraphView(graph) { node ->
-                            if (node.name != artist.name) {
+                            (node.name != artist.name).takeIf { it }?.let {
                                 onOpenSimilarArtist(
                                     node.platform.apiValue,
                                     node.artistId,
@@ -225,7 +226,7 @@ fun ArtistRoute(
                 }
             }
 
-            if (artist.albums.isNotEmpty()) {
+            artist.albums.isNotEmpty().takeIf { it }?.let {
                 item { CatalogSectionTitle("专辑") }
                 item {
                     LazyRow(
@@ -254,7 +255,7 @@ fun ArtistRoute(
                 }
             }
 
-            if (artist.hotSongs.isNotEmpty()) {
+            artist.hotSongs.isNotEmpty().takeIf { it }?.let {
                 item { CatalogSectionTitle("热门歌曲") }
                 itemsIndexed(
                     artist.hotSongs,
@@ -311,19 +312,19 @@ private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
             )
             return@Column
         }
-        if (brief != null) {
+        brief?.let { brief ->
             var expanded by remember(artist.id, artist.name) { mutableStateOf(false) }
             Text(
                 text = brief,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                maxLines = listOf(4, Int.MAX_VALUE)[expanded.asBit()],
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded },
             )
             Text(
-                text = if (expanded) "收起简介" else "展开简介",
+                text = listOf("展开简介", "收起简介")[expanded.asBit()],
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
@@ -335,7 +336,7 @@ private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
           key(section.title) {
             var expanded by remember(artist.id, section.title) { mutableStateOf(false) }
             Text(
-                text = "${section.title} ${if (expanded) "▾" else "▸"}",
+                text = "${section.title} ${listOf("▸", "▾")[expanded.asBit()]}",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
@@ -343,7 +344,7 @@ private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
                     .padding(top = 10.dp)
                     .clickable { expanded = !expanded },
             )
-            if (expanded) {
+            expanded.takeIf { it }?.let {
                 Text(
                     text = section.text,
                     style = MaterialTheme.typography.bodySmall,

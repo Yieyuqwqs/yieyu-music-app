@@ -17,7 +17,7 @@ internal class FingerprintCache(
         cache?.let { return it }
         val loaded = LinkedHashMap<String, IntArray>()
         runCatching {
-            if (cacheFile.isFile) {
+            cacheFile.isFile.takeIf { it }?.let { _ ->
                 DataInputStream(cacheFile.inputStream().buffered()).use { input ->
                     val count = input.readInt().coerceIn(0, maxEntries)
                     repeat(count) {

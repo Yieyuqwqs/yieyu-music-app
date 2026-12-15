@@ -48,6 +48,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.util.RecorderAudio
 import com.yieyu.core.domain.util.RecordingFormat
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.LocalYieYuTokens
 import java.text.SimpleDateFormat
@@ -72,11 +73,11 @@ internal fun HiResRecorderPage(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micDenied = !granted
-        if (granted) viewModel.startRecording()
+        granted.takeIf { it }?.let { viewModel.startRecording() }
     }
 
     LaunchedEffect(state.message) {
-        if (state.message != null) {
+        state.message?.let {
             delay(4_000L)
             viewModel.consumeMessage()
         }
@@ -86,7 +87,7 @@ internal fun HiResRecorderPage(
     // 录制中保持屏幕常亮：息屏被系统杀进程会断录，如实防一手
     DisposableEffect(state.isRecording) {
         val window = (context as? Activity)?.window
-        if (state.isRecording) {
+        state.isRecording.takeIf { it }?.let {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
@@ -132,11 +133,9 @@ internal fun HiResRecorderPage(
             }
             Text(
                 text = state.format.note +
-                    if (state.format == RecordingFormat.FLAC) {
-                        "（自研固定预测编码，逐样本无损，体积略大于专业编码器）"
-                    } else {
-                        ""
-                    },
+                    "（自研固定预测编码，逐样本无损，体积略大于专业编码器）"
+                        .takeIf { state.format == RecordingFormat.FLAC }
+                        .orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.onBackgroundVariant,
                 modifier = Modifier.padding(top = 4.dp),
@@ -151,7 +150,7 @@ internal fun HiResRecorderPage(
                     when {
                         state.isRecording && state.isPaused -> " · 已暂停"
                         state.isRecording ->
-                            " · 录制中（${if (state.channels == 2) "立体声" else "单声道"}）"
+                            " · 录制中（${listOf("单声道", "立体声")[(state.channels == 2).asBit()]}）"
                         else -> ""
                     },
                 style = MaterialTheme.typography.headlineMedium,
@@ -173,17 +172,16 @@ internal fun HiResRecorderPage(
                     color = tokens.onBackgroundVariant,
                 )
                 Text(
-                    text = if (state.level.clipping) {
-                        "接近削波，离麦克风远一点"
-                    } else {
-                        "峰值 ${"%.0f".format(state.peakHeldDb)}dB"
-                    },
+                    // 削波文案/颜色表：下标 = 削波中 asBit
+                    text = listOf(
+                        "峰值 ${"%.0f".format(state.peakHeldDb)}dB",
+                        "接近削波，离麦克风远一点",
+                    )[state.level.clipping.asBit()],
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (state.level.clipping) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        tokens.onBackgroundVariant
-                    },
+                    color = listOf(
+                        tokens.onBackgroundVariant,
+                        MaterialTheme.colorScheme.error,
+                    )[state.level.clipping.asBit()],
                 )
                 Text(
                     text = "0dB",
@@ -200,24 +198,26 @@ internal fun HiResRecorderPage(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!state.isRecording) {
+                state.isRecording.takeUnless { it }?.let {
                     Button(onClick = {
-                        if (viewModel.hasMicPermission()) {
-                            viewModel.startRecording()
-                        } else {
-                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        // 开始动作表：下标 = 有麦克风权限 asBit
+                        listOf(
+                            { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            { viewModel.startRecording() },
+                        )[viewModel.hasMicPermission().asBit()]()
                     }) { Text("开始录音") }
-                } else {
+                }
+                state.isRecording.takeIf { it }?.let {
                     OutlinedButton(onClick = { viewModel.togglePause() }) {
-                        Text(if (state.isPaused) "继续" else "暂停")
+                        Text(listOf("暂停", "继续")[state.isPaused.asBit()])
                     }
                     Button(onClick = { viewModel.stopRecording() }) {
                         Text("停止并保存")
                     }
                 }
             }
-            if (micDenied && !viewModel.hasMicPermission()) {
+            (micDenied && !viewModel.hasMicPermission())
+                .takeIf { it }?.let {
                 Text(
                     text = "麦克风权限被拒绝，录音用不了；其他功能不受影响。",
                     style = MaterialTheme.typography.bodySmall,
@@ -253,7 +253,7 @@ internal fun HiResRecorderPage(
                 color = tokens.onBackgroundVariant,
                 modifier = Modifier.padding(top = 24.dp, bottom = 4.dp),
             )
-            if (state.recordings.isEmpty()) {
+            state.recordings.isEmpty().takeIf { it }?.let {
                 Text(
                     text = "还没有录音。录好的会出现在这里，可播放、分享、删除。",
                     style = MaterialTheme.typography.bodySmall,
@@ -347,15 +347,13 @@ private fun LevelMeter(fraction: Float, peakHeldDb: Float, clipping: Boolean) {
                 .height(18.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(
-                    if (clipping) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        tokens.accent
-                    },
+                    listOf(tokens.accent, MaterialTheme.colorScheme.error)[
+                        clipping.asBit()
+                    ],
                 ),
         )
         // 峰值保持刻度
-        if (peakFraction > 0f) {
+        (peakFraction > 0f).takeIf { it }?.let {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(peakFraction)

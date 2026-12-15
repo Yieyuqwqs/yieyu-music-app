@@ -137,7 +137,7 @@ class LibraryExtrasViewModel @Inject constructor(
             try {
                 // 本 App 的歌单分享码优先：本地解码不联网，歌曲引用跨平台保留，
                 // 原平台播不了时播放层自动换源并标注实际来源
-                if (PlaylistShareCodec.containsCode(text)) {
+                PlaylistShareCodec.containsCode(text).takeIf { it }?.let { _ ->
                     val decoded = PlaylistShareCodec.decode(text)
                         ?: throw PlaylistImportException(
                             "分享码校验不过，可能复制时少了一截，重新复制完整分享码再试",
@@ -151,24 +151,21 @@ class LibraryExtrasViewModel @Inject constructor(
                             songs = decoded.songs,
                             note = "夜雨音乐分享码导入：歌曲保留各自平台引用，" +
                                 "原平台播不了时自动匹配其他平台同曲，实际来源会标注。" +
-                                if (decoded.skippedCount > 0) {
-                                    "有 ${decoded.skippedCount} 首没认出来已跳过。"
-                                } else {
-                                    ""
-                                },
+                                "有 ${decoded.skippedCount} 首没认出来已跳过。"
+                                    .takeIf { decoded.skippedCount > 0 }.orEmpty(),
                         ),
                     )
                     return@launch
                 }
                 // LX 导出的 JSON 粘贴进来也认（单歌单/全部数据备份），
                 // 本地解析不联网，预览确认后同步合并
-                if (LxPlaylistImport.looksLikeLxJson(text)) {
+                LxPlaylistImport.looksLikeLxJson(text).takeIf { it }?.let { _ ->
                     previewLxImport(text.toByteArray(Charsets.UTF_8))
                     return@launch
                 }
                 // 分享单曲优先：番茄链接在歌单解析器里只会得到「认不出"
-                val share = ShareImportLinkParser.parse(text)
-                if (share is ShareImportLink.FanqieSong) {
+                (ShareImportLinkParser.parse(text)
+                    as? ShareImportLink.FanqieSong)?.let { share ->
                     val imported = shareImport.fetchFanqieSong(
                         url = share.url,
                         textTitle = share.textTitle,
@@ -194,14 +191,11 @@ class LibraryExtrasViewModel @Inject constructor(
                         throw PlaylistImportException(parsed.reason)
                 }
                 val imported = playlistImport.fetch(target.first, target.second)
-                if (imported.songs.isEmpty()) {
+                imported.songs.isEmpty().takeIf { it }?.let { _ ->
                     throw PlaylistImportException(
                         "歌单「${imported.name}」里没有能导入的歌曲" +
-                            if (imported.declaredTrackCount > 0) {
-                                "（平台报 ${imported.declaredTrackCount} 首，可能已下架或需登录）"
-                            } else {
-                                ""
-                            },
+                            "（平台报 ${imported.declaredTrackCount} 首，可能已下架或需登录）"
+                                .takeIf { imported.declaredTrackCount > 0 }.orEmpty(),
                     )
                 }
                 _importState.value = PlaylistImportUiState.Preview(imported)
@@ -224,14 +218,12 @@ class LibraryExtrasViewModel @Inject constructor(
         val imported = (_importState.value as? PlaylistImportUiState.Preview)?.imported
             ?: return null
         val existingNames = library.playlists.map { it.name }.toSet()
-        var name = imported.name.trim().ifBlank { "导入的歌单" }
-        if (name in existingNames) {
-            var suffix = 2
-            while ("$name ($suffix)" in existingNames) suffix++
-            name = "$name ($suffix)"
-        }
-        val created = library.createPlaylist(name)
-        if (created == null) {
+        val baseName = imported.name.trim().ifBlank { "导入的歌单" }
+        // 重名序号序列：原名、(2)、(3)… 取第一个没被占的
+        val name = (sequenceOf(baseName) +
+            generateSequence(2) { it + 1 }.map { "$baseName ($it)" })
+            .first { it !in existingNames }
+        val created = library.createPlaylist(name) ?: run {
             _importState.value = PlaylistImportUiState.Failed(
                 "创建本地歌单失败：歌单数量可能已达上限",
             )
@@ -239,15 +231,12 @@ class LibraryExtrasViewModel @Inject constructor(
         }
         val added = library.addAllToPlaylist(created.id, imported.songs)
         _importState.value = PlaylistImportUiState.Idle
-        return buildString {
-            append("已导入「$name」· $added 首")
-            if (imported.missingCount > 0) {
-                append("（${imported.missingCount} 首没拿到，可能已下架或超过上限）")
-            }
-            if (imported.isSingleSong) {
-                append("。播放时自动匹配其他平台同曲音源")
-            }
-        }
+        return "已导入「$name」· $added 首" + listOfNotNull(
+            imported.missingCount.takeIf { it > 0 }
+                ?.let { "（$it 首没拿到，可能已下架或超过上限）" },
+            imported.isSingleSong.takeIf { it }
+                ?.let { "。播放时自动匹配其他平台同曲音源" },
+        ).joinToString("")
     }
 
     /** 预览态直接播放（分享单曲：播放走跨平台换源，实际来源界面标注） */
@@ -266,13 +255,10 @@ class LibraryExtrasViewModel @Inject constructor(
         val wasFavorite = library.snapshot.value.favorites.any {
             it.source == song.source && it.id == song.id
         }
-        if (!wasFavorite) library.toggleFavorite(song)
+        wasFavorite.takeUnless { it }?.let { library.toggleFavorite(song) }
         _importState.value = PlaylistImportUiState.Idle
-        return if (wasFavorite) {
-            "「${song.title}」已在收藏里了"
-        } else {
-            "已收藏「${song.title}」，播放时自动匹配其他平台同曲音源"
-        }
+        return "「${song.title}」已在收藏里了".takeIf { wasFavorite }
+            ?: "已收藏「${song.title}」，播放时自动匹配其他平台同曲音源"
     }
 
     fun resetImport() {
@@ -304,28 +290,21 @@ class LibraryExtrasViewModel @Inject constructor(
         val outcome = LxPlaylistImport.mergeInto(library.snapshot.value, data)
         library.replaceSnapshot(outcome.snapshot)
         _lxImportState.value = LxImportUiState.Idle
-        return buildString {
-            append("LX 同步完成")
-            if (outcome.createdPlaylists > 0) {
-                append(" · 新建歌单 ${outcome.createdPlaylists} 个")
-            }
-            if (outcome.mergedPlaylists > 0) {
-                append(" · 合并同名歌单 ${outcome.mergedPlaylists} 个")
-            }
-            append(" · 新增歌曲 ${outcome.addedSongs} 首")
-            if (outcome.addedFavorites > 0) {
-                append(" · 新增收藏 ${outcome.addedFavorites} 首")
-            }
-            if (outcome.skippedPlaylists > 0) {
-                append("（${outcome.skippedPlaylists} 个歌单因数量上限没建）")
-            }
-            if (data.unsupportedCount > 0) {
-                append("（${data.unsupportedCount} 首咪咕/本地来源已跳过）")
-            }
-            if (data.skippedCount > 0) {
-                append("（${data.skippedCount} 首字段残缺已跳过）")
-            }
-        }
+        return "LX 同步完成" + listOfNotNull(
+            outcome.createdPlaylists.takeIf { it > 0 }
+                ?.let { " · 新建歌单 $it 个" },
+            outcome.mergedPlaylists.takeIf { it > 0 }
+                ?.let { " · 合并同名歌单 $it 个" },
+            " · 新增歌曲 ${outcome.addedSongs} 首",
+            outcome.addedFavorites.takeIf { it > 0 }
+                ?.let { " · 新增收藏 $it 首" },
+            outcome.skippedPlaylists.takeIf { it > 0 }
+                ?.let { "（$it 个歌单因数量上限没建）" },
+            data.unsupportedCount.takeIf { it > 0 }
+                ?.let { "（$it 首咪咕/本地来源已跳过）" },
+            data.skippedCount.takeIf { it > 0 }
+                ?.let { "（$it 首字段残缺已跳过）" },
+        ).joinToString("")
     }
 
     fun resetLxImport() {

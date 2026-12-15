@@ -69,6 +69,7 @@ import com.yieyu.core.ui.BackgroundVideoStore
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.backgroundImageTransform
+import com.yieyu.core.domain.util.asBit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -118,7 +119,7 @@ class AppearanceViewModel @Inject constructor(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     fun importBackground(uri: Uri, onResult: (Boolean) -> Unit = {}) {
-        if (_busy.value) return
+        _busy.value.takeIf { it }?.let { _ -> return }
         commitPreview()
         _busy.value = true
         viewModelScope.launch {
@@ -128,7 +129,7 @@ class AppearanceViewModel @Inject constructor(
                         val detail = result.detail?.takeIf { it.isNotBlank() }
                         showMessage(
                             result.failure.userMessage +
-                                if (detail != null) "（$detail）" else "",
+                                ("（$detail）".takeIf { detail != null } ?: ""),
                         )
                         onResult(false)
                     }
@@ -151,13 +152,9 @@ class AppearanceViewModel @Inject constructor(
                                 // 主色导入时一次性提取缓存；只有「随背景图」模式才
                                 // 让它成为强调色，手动/随封面模式不被换图偷改颜色
                                 backgroundAccentArgb = imported.accentArgb,
-                                accentArgb = if (
-                                    current.accentMode == AccentMode.BACKGROUND
-                                ) {
-                                    imported.accentArgb ?: current.accentArgb
-                                } else {
-                                    current.accentArgb
-                                },
+                                accentArgb = imported.accentArgb
+                                    ?.takeIf { current.accentMode == AccentMode.BACKGROUND }
+                                    ?: current.accentArgb,
                                 // 亮度导入时一次性采样缓存：文字深浅/遮罩厚度靠它，
                                 // 运行时零采样开销
                                 backgroundLuminance = imported.luminance?.mean,
@@ -165,19 +162,16 @@ class AppearanceViewModel @Inject constructor(
                                 backgroundLuminanceHigh = imported.luminance?.high,
                             )
                         }
-                        if (oldPath != imported.path) backgroundStore.deleteIfOurs(oldPath)
+                        (oldPath != imported.path).takeIf { it }?.let { _ -> backgroundStore.deleteIfOurs(oldPath) }
                         backgroundVideoStore.deleteIfOurs(oldVideo)
                         backgroundVideoStore.deleteIfOurs(oldPoster)
                         onResult(true)
                         showMessage(
-                            if (imported.accentArgb != null &&
-                                repository.settings.value.accentMode ==
-                                AccentMode.BACKGROUND
-                            ) {
-                                "背景图已更新，强调色已按图片主色生成"
-                            } else {
-                                "背景图已更新"
-                            },
+                            "背景图已更新，强调色已按图片主色生成".takeIf {
+                                imported.accentArgb != null &&
+                                    repository.settings.value.accentMode ==
+                                    AccentMode.BACKGROUND
+                            } ?: "背景图已更新",
                         )
                     }
                 }
@@ -195,7 +189,7 @@ class AppearanceViewModel @Inject constructor(
     }
 
     fun clearBackground() {
-        if (_busy.value) return
+        _busy.value.takeIf { it }?.let { _ -> return }
         commitPreview()
         try {
             val old = repository.settings.value
@@ -209,16 +203,12 @@ class AppearanceViewModel @Inject constructor(
                     backgroundLuminanceHigh = null,
                     backgroundAccentArgb = null,
                     // 没了背景图，「随背景图」无色可随：回手动色并切回手动模式
-                    accentMode = if (it.accentMode == AccentMode.BACKGROUND) {
-                        AccentMode.MANUAL
-                    } else {
-                        it.accentMode
-                    },
-                    accentArgb = if (it.accentMode == AccentMode.BACKGROUND) {
-                        it.manualAccentArgb
-                    } else {
-                        it.accentArgb
-                    },
+                    accentMode = listOf(it.accentMode, AccentMode.MANUAL)[
+                        (it.accentMode == AccentMode.BACKGROUND).asBit()
+                    ],
+                    accentArgb = listOf(it.accentArgb, it.manualAccentArgb)[
+                        (it.accentMode == AccentMode.BACKGROUND).asBit()
+                    ],
                 )
             }
             backgroundStore.deleteIfOurs(old.backgroundImagePath)
@@ -232,7 +222,7 @@ class AppearanceViewModel @Inject constructor(
 
     /** 导入动态视频壁纸：复制落盘 + 首帧海报；与背景图二选一 */
     fun importBackgroundVideo(uri: Uri) {
-        if (_busy.value) return
+        _busy.value.takeIf { it }?.let { _ -> return }
         commitPreview()
         _busy.value = true
         viewModelScope.launch {
@@ -274,14 +264,13 @@ class AppearanceViewModel @Inject constructor(
     }
 
     fun extractAccentFromBackground() {
-        if (_busy.value) return
+        _busy.value.takeIf { it }?.let { _ -> return }
         val path = repository.settings.value.backgroundImagePath ?: return
         commitPreview()
         _busy.value = true
         viewModelScope.launch {
             try {
-                val accent = backgroundStore.extractAccentFromFile(path)
-                if (accent != null) {
+                backgroundStore.extractAccentFromFile(path)?.let { accent ->
                     repository.update {
                         it.copy(
                             accentArgb = accent,
@@ -290,9 +279,7 @@ class AppearanceViewModel @Inject constructor(
                         )
                     }
                     showMessage("已按背景图主色生成强调色（动态取色：随背景图）")
-                } else {
-                    showMessage("没能从这张图提取主色")
-                }
+                } ?: showMessage("没能从这张图提取主色")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -359,7 +346,7 @@ class AppearanceViewModel @Inject constructor(
                 backgroundZoom = pending.backgroundZoom,
             )
         }
-        if (_preview.value == pending) _preview.value = null
+        (_preview.value == pending).takeIf { it }?.let { _ -> _preview.value = null }
     }
 
     // ---- 非滑杆项：立刻生效；先提交未落盘的预览，避免预览盖掉它们 ----
@@ -514,7 +501,7 @@ fun AppearanceSettingsSection(
     // 导入成功/失败都 Toast 明示：以前只有一行小字，用户滚开就错过，
     // 以为「选了图没反应」。序号为键，同文案连发也重新弹。
     LaunchedEffect(messageSeq) {
-        if (messageSeq > 0L) {
+        (messageSeq > 0L).takeIf { it }?.let { _ ->
             message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         }
     }
@@ -536,7 +523,7 @@ fun AppearanceSettingsSection(
     ) { uri ->
         uri?.let {
             viewModel.importBackground(it) { ok ->
-                if (!ok) {
+                ok.takeUnless { it }?.let { _ ->
                     viewModel.showMessage("文件选图没导入成功，改用文件管理器再试")
                     launchGetContent()
                 }
@@ -556,7 +543,7 @@ fun AppearanceSettingsSection(
     ) { uri ->
         uri?.let {
             viewModel.importBackground(it) { ok ->
-                if (!ok) {
+                ok.takeUnless { it }?.let { _ ->
                     viewModel.showMessage("相册选图没导入成功，改用文件选图再试")
                     launchFilePicker()
                 }
@@ -564,7 +551,7 @@ fun AppearanceSettingsSection(
         }
     }
     fun launchPhotoPicker() {
-        if (!ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+        ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context).takeUnless { it }?.let { _ ->
             viewModel.showMessage("系统相册选图不可用，已改用文件选图")
             launchFilePicker()
             return
@@ -605,7 +592,7 @@ fun AppearanceSettingsSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (part == AppearancePart.THEME) {
+        (part == AppearancePart.THEME).takeIf { it }?.let { _ ->
             Text(
                 text = "主题完全自己调：背景图、暗化、玻璃、强调色，改完立刻生效。" +
                     "背景保持清晰不模糊，只歌词字体做景深羽化。" +
@@ -639,9 +626,9 @@ fun AppearanceSettingsSection(
                             .build()
                     }
                 }
-                if (previewRequest != null) {
+                previewRequest?.let { request ->
                     AsyncImage(
-                        model = previewRequest,
+                        model = request,
                         contentDescription = "当前背景图，拖动调整焦点，双指缩放",
                         contentScale = ContentScale.Crop,
                         alignment = BiasAlignment(
@@ -689,17 +676,13 @@ fun AppearanceSettingsSection(
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 6.dp),
                     )
-                } else {
-                    Text(
-                        text = if (settings.backgroundVideoPath != null) {
-                            "动态视频壁纸已启用（首帧预览）"
-                        } else {
-                            "未设置背景图（强调色渐变底）"
-                        },
-                        color = tokens.onBackgroundVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
+                } ?: Text(
+                    text = "动态视频壁纸已启用（首帧预览）"
+                        .takeIf { settings.backgroundVideoPath != null }
+                        ?: "未设置背景图（强调色渐变底）",
+                    color = tokens.onBackgroundVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
                 // 手势覆盖层必须是预览框最上层子节点：以前 pointerInput 挂在父 Box 上、
                 // 压在 AsyncImage/遮罩/焦点圈/提示字底下，命中链先过满框子层，父级手势容易被截走（真机表现为完全点不了/拖不动）。
                 Box(
@@ -757,16 +740,14 @@ fun AppearanceSettingsSection(
                     onClick = { launchPhotoPicker() },
                     enabled = !busy,
                 ) {
-                    if (busy) {
+                    busy.takeIf { it }?.let { _ ->
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.size(6.dp))
                         Text("处理中…")
-                    } else {
-                        Text("相册选图")
-                    }
+                    } ?: Text("相册选图")
                 }
                 TextButton(
                     onClick = { launchFilePicker() },
@@ -786,9 +767,8 @@ fun AppearanceSettingsSection(
                 ) {
                     Text("动图壁纸")
                 }
-                if (settings.backgroundImagePath != null ||
-                    settings.backgroundVideoPath != null
-                ) {
+                (settings.backgroundImagePath ?: settings.backgroundVideoPath)
+                    ?.let { _ ->
                     TextButton(
                         onClick = viewModel::clearBackground,
                         enabled = !busy,
@@ -804,13 +784,11 @@ fun AppearanceSettingsSection(
             )
             AppearanceSwitch(
                 title = "播放页透出视频壁纸",
-                hint = if (settings.backgroundVideoPath != null) {
-                    "开：播放页背景透明，视频动态透出来（保留轻纱保文字可读）；" +
-                        "关：播放页恢复封面取色流体底"
-                } else {
-                    "先选视频壁纸后生效；开：播放页透出视频动态，" +
-                        "关：播放页用封面取色流体底"
-                },
+                hint = ("开：播放页背景透明，视频动态透出来（保留轻纱保文字可读）；" +
+                    "关：播放页恢复封面取色流体底")
+                    .takeIf { settings.backgroundVideoPath != null }
+                    ?: ("先选视频壁纸后生效；开：播放页透出视频动态，" +
+                        "关：播放页用封面取色流体底"),
                 checked = settings.playerVideoWallpaperEnabled,
                 onChange = viewModel::setPlayerVideoWallpaperEnabled,
             )
@@ -876,7 +854,7 @@ fun AppearanceSettingsSection(
 
             // 背景不模糊（只糊歌词字体）：不再提供背景模糊滑杆
             AppearanceSlider(
-                label = if (settings.effectiveDarkText) "背景压亮（遮罩）" else "背景暗化（遮罩）",
+                label = "背景压亮（遮罩）".takeIf { settings.effectiveDarkText } ?: "背景暗化（遮罩）",
                 valueText = "${(settings.scrimAlpha * 100).toInt()}%",
                 value = settings.scrimAlpha,
                 range = ThemeSettings.MIN_SCRIM_ALPHA..ThemeSettings.MAX_SCRIM_ALPHA,
@@ -884,16 +862,11 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
             AppearanceSlider(
-                label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    "玻璃模糊（毛玻璃）"
-                } else {
-                    "玻璃模糊（本机低于 Android 12，无真模糊，靠加重玻璃底色）"
-                },
-                valueText = if (settings.glassBlurRadiusDp <= 0f) {
-                    "关"
-                } else {
-                    "${settings.glassBlurRadiusDp.toInt()} dp"
-                },
+                label = "玻璃模糊（毛玻璃）"
+                    .takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+                    ?: "玻璃模糊（本机低于 Android 12，无真模糊，靠加重玻璃底色）",
+                valueText = "关".takeIf { settings.glassBlurRadiusDp <= 0f }
+                    ?: "${settings.glassBlurRadiusDp.toInt()} dp",
                 value = settings.glassBlurRadiusDp,
                 range = 0f..ThemeSettings.MAX_GLASS_BLUR_DP,
                 onChange = viewModel::setGlassBlur,
@@ -937,23 +910,21 @@ fun AppearanceSettingsSection(
                             .clip(CircleShape)
                             .background(Color(argb))
                             .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                },
+                                width = 3.dp.takeIf { selected } ?: 1.dp,
+                                color = MaterialTheme.colorScheme.onSurface
+                                    .takeIf { selected }
+                                    ?: MaterialTheme.colorScheme.outline,
                                 shape = CircleShape,
                             ),
                     )
                 }
             }
-            if (settings.backgroundImagePath != null) {
+            settings.backgroundImagePath?.let { _ ->
                 TextButton(
                     onClick = viewModel::extractAccentFromBackground,
                     enabled = !busy,
                 ) {
-                    Text(if (busy) "提取中…" else "从背景图提取主色")
+                    Text("提取中…".takeIf { busy } ?: "从背景图提取主色")
                 }
             }
 
@@ -971,7 +942,7 @@ fun AppearanceSettingsSection(
             )
 
         }
-        if (part == AppearancePart.PLAYER) {
+        (part == AppearancePart.PLAYER).takeIf { it }?.let { _ ->
             Text("播放页", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
             Text(
                 text = "封面形态（播放页点唱片钮也能切换）",
@@ -996,7 +967,7 @@ fun AppearanceSettingsSection(
             )
 
         }
-        if (part == AppearancePart.THEME) {
+        (part == AppearancePart.THEME).takeIf { it }?.let { _ ->
             TextButton(onClick = viewModel::resetAll) { Text("恢复起始参数") }
         }
     }
@@ -1013,7 +984,7 @@ private fun AppearanceSlider(
     onFinished: () -> Unit = {},
     enabled: Boolean = true,
 ) {
-    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+    Column(Modifier.alpha(1f.takeIf { enabled } ?: 0.45f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(
@@ -1068,7 +1039,7 @@ private fun Modifier.backgroundFocusGestures(
     val currentOnTapFocus by rememberUpdatedState(onTapFocus)
     val currentOnFinished by rememberUpdatedState(onFinished)
     return pointerInput(enabled) {
-        if (!enabled) return@pointerInput
+        enabled.takeUnless { it }?.let { _ -> return@pointerInput }
         awaitPointerEventScope {
             while (true) {
                 val down = awaitFirstDown(
@@ -1091,24 +1062,19 @@ private fun Modifier.backgroundFocusGestures(
                         break
                     }
                     pressed.forEach { it.consume() }
-                    if (pressed.size > maxPointers) maxPointers = pressed.size
+                    (pressed.size > maxPointers).takeIf { it }?.let { _ -> maxPointers = pressed.size }
                     val centroid = pressed.fold(Offset.Zero) { acc, change ->
                         acc + change.position
                     } / pressed.size.toFloat()
-                    val span = if (pressed.size >= 2) {
-                        (pressed[0].position - pressed[1].position).getDistance()
-                    } else {
-                        0f
-                    }
+                    val span = pressed.takeIf { it.size >= 2 }
+                        ?.let { (it[0].position - it[1].position).getDistance() }
+                        ?: 0f
                     // 手指增减的那一帧质心会跳，跳过不算平移/缩放
-                    if (pressed.size == prevCount) {
+                    (pressed.size == prevCount).takeIf { it }?.let { _ ->
                         val pan = centroid - prevCentroid
-                        val zoom = if (prevSpan > 0f && span > 0f) {
-                            span / prevSpan
-                        } else {
-                            1f
-                        }
-                        if (pan != Offset.Zero || zoom != 1f) {
+                        val zoom = span.takeIf { prevSpan > 0f && it > 0f }
+                            ?.let { it / prevSpan } ?: 1f
+                        (pan != Offset.Zero || zoom != 1f).takeIf { it }?.let { _ ->
                             totalPan += pan
                             currentOnTransform(
                                 pan.x / size.width.coerceAtLeast(1),
@@ -1123,9 +1089,8 @@ private fun Modifier.backgroundFocusGestures(
                 }
                 // 点按（单指、位移未过 slop、正常抬起）：落点即焦点。
                 // 拖动/捏合/取消都不触发，避免松手把焦点拽回起点。
-                if (released && maxPointers == 1 &&
-                    totalPan.getDistance() <= viewConfiguration.touchSlop
-                ) {
+                (released && maxPointers == 1 &&
+                    totalPan.getDistance() <= viewConfiguration.touchSlop).takeIf { it }?.let { _ ->
                     currentOnTapFocus(
                         down.position.x / size.width.coerceAtLeast(1),
                         down.position.y / size.height.coerceAtLeast(1),

@@ -92,7 +92,7 @@ class LibraryViewModel @Inject constructor(
     fun unfavoriteAll(songs: List<Song>): Int {
         var removed = 0
         for (song in songs) {
-            if (library.isFavorite(song)) {
+            library.isFavorite(song).takeIf { it }?.let { _ ->
                 library.toggleFavorite(song)
                 removed++
             }

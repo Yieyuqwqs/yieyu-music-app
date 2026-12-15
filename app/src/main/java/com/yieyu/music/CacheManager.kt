@@ -81,10 +81,10 @@ class CacheManager @Inject constructor(
     /** 执行缓存上限：可清理缓存（封面+图片+其他，不含下载文件）超过[limitMb] 时淘汰到上限以内，
      * 返回淘汰后占用字节。 */
     fun enforceLimit(limitMb: Int): Long {
-        if (limitMb <= 0) return usage().totalCacheBytes
+        (limitMb <= 0).takeIf { it }?.let { _ -> return usage().totalCacheBytes }
         val limitBytes = limitMb.toLong() * 1024L * 1024L
         var total = usage().totalCacheBytes
-        if (total <= limitBytes) return total
+        (total <= limitBytes).takeIf { it }?.let { _ -> return total }
         // 1) 其他缓存最旧优先逐个删（跳过封面/Coil 目录与新鲜文件）
         val now = System.currentTimeMillis()
         val candidates = mutableListOf<File>()
@@ -95,14 +95,16 @@ class CacheManager @Inject constructor(
         )
         collectFiles(context.externalCacheDir, emptySet(), candidates)
         candidates.sortBy { it.lastModified() }
-        for (file in candidates) {
-            if (total <= limitBytes) break
-            if (now - file.lastModified() < FRESH_FILE_MS) continue
-            val size = file.length()
-            if (catching { file.delete() }.getOrDefault(false)) total -= size
-        }
+        candidates.asSequence()
+            .takeWhile { total > limitBytes }
+            .filter { now - it.lastModified() >= FRESH_FILE_MS }
+            .forEach { file ->
+                val size = file.length()
+                catching { file.delete() }.getOrDefault(false)
+                    .takeIf { it }?.let { total -= size }
+            }
         // 2) 还超：整清图片/封面缓存（保留当前曲封面）
-        if (total > limitBytes) {
+        total.takeIf { it > limitBytes }?.let {
             catching { imageLoaderHolder.clear() }
             artworkCache.clearExcept(player.state.value.currentSong?.coverUrl)
         }
@@ -112,14 +114,11 @@ class CacheManager @Inject constructor(
     private fun collectFiles(dir: File?, keepTopLevel: Set<String>, out: MutableList<File>) {
         val root = dir.existingDirectory() ?: return
         catching {
-            root.listFiles()?.forEach { child ->
-                if (child.name in keepTopLevel) return@forEach
-                if (child.isDirectory) {
-                    child.walkTopDown().filter { it.isFile }.forEach { out += it }
-                } else if (child.isFile) {
-                    out += child
+            out += root.listFiles().orEmpty()
+                .filterNot { it.name in keepTopLevel }
+                .flatMap { child ->
+                    child.walkTopDown().filter { it.isFile }.toList()
                 }
-            }
         }
     }
 
@@ -137,22 +136,19 @@ class CacheManager @Inject constructor(
         val root = dir.existingDirectory() ?: return
         val now = System.currentTimeMillis()
         catching {
-            root.listFiles()?.forEach { child ->
-                if (child.name in keepTopLevel) return@forEach
-                deleteRecursivelySkippingFresh(child, now)
-            }
+            root.listFiles().orEmpty()
+                .filterNot { it.name in keepTopLevel }
+                .forEach { deleteRecursivelySkippingFresh(it, now) }
         }
     }
 
     /** 递归删除，但跳过 1 分钟内动过的文件（可能正在写）；目录删空了才删目录本身 */
     private fun deleteRecursivelySkippingFresh(file: File, now: Long) {
-        if (file.isDirectory) {
-            file.listFiles()?.forEach { deleteRecursivelySkippingFresh(it, now) }
-            catching { file.delete() }
-            return
-        }
-        if (now - file.lastModified() < FRESH_FILE_MS) return
-        catching { file.delete() }
+        file.takeIf { it.isDirectory }?.let { dir ->
+            dir.listFiles()?.forEach { deleteRecursivelySkippingFresh(it, now) }
+            catching { dir.delete() }
+        } ?: (now - file.lastModified()).takeIf { it >= FRESH_FILE_MS }
+            ?.let { catching { file.delete() } }
     }
 
     /** 目录守卫唯一口径：null 或不是目录一律当不存在 */

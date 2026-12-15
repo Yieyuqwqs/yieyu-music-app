@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.ShakeSensitivity
 import com.yieyu.core.domain.model.TempoRampPlan
 import com.yieyu.core.domain.model.WaveDirection
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
@@ -125,7 +126,7 @@ internal fun EarPresenceSection(viewModel: GestureTempoViewModel) {
             viewModel.prefs.update { it.copy(earPresenceEnabled = on) }
         },
     )
-    if (settings.earPresenceEnabled) {
+    settings.earPresenceEnabled.takeIf { it }?.let {
         SettingsInfoRow(
             "当前耳机路由",
             when (earState.headsetPresent) {
@@ -134,7 +135,7 @@ internal fun EarPresenceSection(viewModel: GestureTempoViewModel) {
                 null -> "检测中…"
             },
         )
-        if (earState.autoPaused) {
+        earState.autoPaused.takeIf { it }?.let {
             SettingsNote("已因耳机断开自动暂停，耳机重新连接后会自动续播（10 分钟内）。")
         }
         earState.lastEvent?.let { SettingsNote(it) }
@@ -186,12 +187,13 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            (event == Lifecycle.Event.ON_RESUME).takeIf { it }?.let {
                 hasPermission = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.CAMERA,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (hasPermission) permissionDenied = false
+                // 已授权则清掉拒绝标记，未授权保持原样
+                permissionDenied = permissionDenied && !hasPermission
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -203,7 +205,7 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
     // 相机只在本页停留时运行：退页/关开关即释放（DisposableEffect）
     val shouldRun = settings.airGestureEnabled && hasPermission
     DisposableEffect(shouldRun) {
-        if (shouldRun) viewModel.air.start()
+        shouldRun.takeIf { it }?.let { viewModel.air.start() }
         onDispose { viewModel.air.stop() }
     }
 
@@ -216,12 +218,12 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
         hint = "在前摄前向右挥下一首、向左挥上一首；默认关，只在本页停留时开相机",
         checked = settings.airGestureEnabled,
         onChange = { on ->
-            if (on && !hasPermission) {
-                // 先申请权限，授权回调里才打开开关；拒绝保持关
-                requestCameraPermission()
-            } else {
-                viewModel.prefs.update { it.copy(airGestureEnabled = on) }
-            }
+            // 开关动作表：下标 = 要开但没权限 asBit（0 直接写开关 /
+            // 1 先申请权限，授权回调里才打开开关；拒绝保持关）
+            listOf(
+                { viewModel.prefs.update { it.copy(airGestureEnabled = on) } },
+                { requestCameraPermission() },
+            )[(on && !hasPermission).asBit()]()
         },
     )
     SettingsNote(
@@ -230,15 +232,15 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
             "授权后也只在本页停留时开前置摄像头，离开本页立即释放，" +
             "后台/息屏不开相机；画面帧只在内存里算挥手方向，不保存、不上传、不显示预览。",
     )
-    if (!hasPermission && (permissionDenied || settings.airGestureEnabled)) {
+    (!hasPermission && (permissionDenied || settings.airGestureEnabled))
+        .takeIf { it }?.let {
         // 被拒，或开关开着但权限已被系统撤销/备份恢复带过来的无权限状态：
         // 相机不会启动，给出重新申请与系统设置两条路
         SettingsNote(
-            if (permissionDenied) {
-                "摄像头权限被拒绝，隔空挥手用不了，开关已保持关闭；其他功能不受影响。"
-            } else {
-                "开关开着但还没有摄像头权限，相机不会启动；授权后立即生效。"
-            },
+            listOf(
+                "开关开着但还没有摄像头权限，相机不会启动；授权后立即生效。",
+                "摄像头权限被拒绝，隔空挥手用不了，开关已保持关闭；其他功能不受影响。",
+            )[permissionDenied.asBit()],
         )
         Row {
             TextButton(onClick = { requestCameraPermission() }) {
@@ -256,10 +258,10 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
             }) { Text("去系统设置授权") }
         }
     }
-    if (settings.airGestureEnabled && hasPermission) {
+    (settings.airGestureEnabled && hasPermission).takeIf { it }?.let {
         SettingsInfoRow(
             "相机状态",
-            if (airState.running) "运行中（低分辨率帧差判定）" else "启动中…",
+            listOf("启动中…", "运行中（低分辨率帧差判定）")[airState.running.asBit()],
         )
         SettingsInfoRow(
             "镜头动静",
@@ -304,7 +306,7 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
         "设定起始/目标速度与时长，播放速度平滑渐变（保调），到点保持目标速度。" +
             "练琴练舞从慢到快跟拍用；训练中手动改倍速会自动接管并取消训练。",
     )
-    if (tempoState.running) {
+    tempoState.running.takeIf { it }?.let {
         val plan = tempoState.plan
         Text(
             text = formatSpeed(tempoState.currentSpeed),
@@ -329,7 +331,7 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
         SettingsInfoRow(
             "训练进度",
             buildString {
-                if (plan != null) {
+                plan?.let { plan ->
                     append(
                         "${formatSpeed(plan.fromSpeed)} → " +
                             "${formatSpeed(plan.toSpeed)} · ",
@@ -347,7 +349,8 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
         OutlinedButton(onClick = { viewModel.tempo.cancel() }) {
             Text("取消训练（恢复原倍速）")
         }
-    } else {
+    }
+    tempoState.running.takeUnless { it }?.let {
         SettingsSectionTitle("起始速度 ${formatSpeed(fromDraft)}")
         CapsuleSlider(
             value = fromDraft,
@@ -391,7 +394,7 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
                 ) { Text("$minutes 分钟") }
             }
         }
-        if (fromDraft == toDraft) {
+        (fromDraft == toDraft).takeIf { it }?.let {
             SettingsNote("起始与目标速度相同，训练会全程保持这个速度——想渐变就把两者拉开。")
         }
         Button(onClick = {

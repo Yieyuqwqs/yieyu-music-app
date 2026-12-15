@@ -59,10 +59,13 @@ object AudioTranscoder {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
+            val format = (0 until extractor.trackCount).asSequence()
+                .map { extractor.getTrackFormat(it) }
+                .firstOrNull {
+                    it.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+                } ?: return null
+            run {
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (!mime.startsWith("audio/")) continue
                 val durationUs = runCatching {
                     format.getLong(MediaFormat.KEY_DURATION)
                 }.getOrDefault(0L)
@@ -78,7 +81,7 @@ object AudioTranscoder {
                     }
                 }.getOrNull()
                 return SourceInfo(
-                    durationMs = if (durationUs > 0) durationUs / 1000L else 0L,
+                    durationMs = (durationUs / 1000L).coerceAtLeast(0L),
                     sampleRate = runCatching {
                         format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     }.getOrDefault(0),
@@ -89,7 +92,6 @@ object AudioTranscoder {
                     title = title?.takeIf { it.isNotBlank() },
                 )
             }
-            return null
         } catch (_: Exception) {
             return null
         } finally {
@@ -115,18 +117,13 @@ object AudioTranscoder {
         var wavFile: RandomAccessFile? = null
         try {
             extractor.setDataSource(context, input, null)
-            var trackIndex = -1
-            var trackFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    trackIndex = i
-                    trackFormat = format
-                    break
+            val (trackIndex, sourceFormat) = (0 until extractor.trackCount)
+                .asSequence()
+                .map { it to extractor.getTrackFormat(it) }
+                .firstOrNull { (_, format) ->
+                    format.getString(MediaFormat.KEY_MIME).orEmpty()
+                        .startsWith("audio/")
                 }
-            }
-            val sourceFormat = trackFormat
                 ?: throw IllegalStateException("这个文件里没有音频轨，可能不是音频文件")
             val sourceMime = sourceFormat.getString(MediaFormat.KEY_MIME)
                 ?: throw IllegalStateException("读不出这个文件的音频格式")
@@ -144,11 +141,8 @@ object AudioTranscoder {
                 sourceFormat.getLong(MediaFormat.KEY_DURATION)
             }.getOrDefault(0L)
             extractor.selectTrack(trackIndex)
-            if (clip != null && clip.startMs > 0L) {
-                extractor.seekTo(
-                    clip.startMs * 1000L,
-                    MediaExtractor.SEEK_TO_CLOSEST_SYNC,
-                )
+            clip?.takeIf { it.startMs > 0L }?.let {
+                extractor.seekTo(it.startMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
 
             val dec = try {
@@ -213,11 +207,8 @@ object AudioTranscoder {
                 sourceDurationUs > 0L -> sourceDurationUs
                 else -> 0L
             }
-            val clipTotalFrames = if (clip != null && sourceRate > 0) {
-                ClipPlanner.msToFrames(clip.durationMs, sourceRate)
-            } else {
-                0L
-            }
+            val clipTotalFrames = clip?.takeIf { sourceRate > 0 }
+                ?.let { ClipPlanner.msToFrames(it.durationMs, sourceRate) } ?: 0L
 
             var actualRate = sourceRate
             var actualChannels = sourceChannels
@@ -232,20 +223,16 @@ object AudioTranscoder {
             var iterations = 0L
             var stallRounds = 0
             while (!outputDone) {
-                if (++iterations > MAX_ITERATIONS) {
+                (++iterations > MAX_ITERATIONS).takeIf { it }?.let { _ ->
                     throw IllegalStateException("解码长时间无进展，已中止（文件可能已损坏）")
                 }
-                if (iterations % 64L == 0L) coroutineContext.ensureActive()
+                (iterations % 64L == 0L).takeIf { it }?.let { _ -> coroutineContext.ensureActive() }
 
-                if (!inputDone) {
+                inputDone.takeUnless { it }?.let { _ ->
                     val inputIndex = dec.dequeueInputBuffer(TIMEOUT_US)
-                    if (inputIndex >= 0) {
+                    (inputIndex >= 0).takeIf { it }?.let { _ ->
                         val buffer = dec.getInputBuffer(inputIndex)
-                        val size = if (buffer != null) {
-                            extractor.readSampleData(buffer, 0)
-                        } else {
-                            -1
-                        }
+                        val size = buffer?.let { extractor.readSampleData(it, 0) } ?: -1
                         val sampleTimeUs = extractor.sampleTime
                         when {
                             size < 0 || sampleTimeUs > clipEndUs -> {
@@ -277,9 +264,8 @@ object AudioTranscoder {
                         pcmEncoding = runCatching {
                             outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
-                        if (pcmEncoding != AudioFormat.ENCODING_PCM_16BIT &&
-                            pcmEncoding != AudioFormat.ENCODING_PCM_FLOAT
-                        ) {
+                        (pcmEncoding != AudioFormat.ENCODING_PCM_16BIT &&
+                            pcmEncoding != AudioFormat.ENCODING_PCM_FLOAT).takeIf { it }?.let { _ ->
                             throw IllegalStateException(
                                 "解码输出了不支持的 PCM 编码（$pcmEncoding），无法转码",
                             )
@@ -294,45 +280,42 @@ object AudioTranscoder {
                         sink.drain()
                         // 输入已喂完却长时间不出数据 = 解码器卡死，
                         // 别让用户对着进度条无限等（约 5 秒无输出判失败）
-                        if (inputDone && ++stallRounds > 500) {
+                        (inputDone && ++stallRounds > 500).takeIf { it }?.let { _ ->
                             throw IllegalStateException(
                                 "解码长时间无输出，已中止（文件可能已损坏）",
                             )
                         }
                     }
-                    else -> if (outputIndex >= 0) {
+                    else -> (outputIndex >= 0).takeIf { it }?.let { _ ->
                         stallRounds = 0
-                        val buffer = dec.getOutputBuffer(outputIndex)
-                        if (buffer != null && info.size > 0 && actualRate > 0) {
+                        dec.getOutputBuffer(outputIndex)
+                            ?.takeIf { info.size > 0 && actualRate > 0 }
+                            ?.let { buffer ->
                             val pcm = decodeToFloat(
                                 buffer, info, actualChannels, pcmEncoding,
                             )
-                            val framesInBuffer = if (actualChannels > 0) {
-                                pcm.size / actualChannels
-                            } else {
-                                0
-                            }
+                            val framesInBuffer = actualChannels
+                                .takeIf { it > 0 }
+                                ?.let { pcm.size / it } ?: 0
                             // 剪辑窗口裁剪：按帧时间戳判定，不靠 seek 精度
                             var firstFrame = 0
                             var frameCount = framesInBuffer
-                            if (clip != null) {
+                            clip?.let { clip ->
                                 val frameUs = 1_000_000.0 / actualRate
                                 val bufferStartUs = info.presentationTimeUs
-                                if (bufferStartUs < clipStartUs) {
-                                    val skip = ((clipStartUs - bufferStartUs) / frameUs)
-                                        .toInt().coerceIn(0, framesInBuffer)
-                                    firstFrame = skip
-                                    frameCount -= skip
-                                }
+                                val skip = ((clipStartUs - bufferStartUs) / frameUs)
+                                    .toInt().coerceIn(0, framesInBuffer)
+                                firstFrame = skip
+                                frameCount -= skip
                                 val keptStartUs = bufferStartUs +
                                     (firstFrame * frameUs).toLong()
-                                if (keptStartUs + frameCount * frameUs > clipEndUs) {
+                                (keptStartUs + frameCount * frameUs > clipEndUs).takeIf { it }?.let { _ ->
                                     val allowed = ((clipEndUs - keptStartUs) / frameUs)
                                         .toInt().coerceAtLeast(0)
                                     frameCount = minOf(frameCount, allowed)
                                 }
                             }
-                            if (frameCount > 0) {
+                            (frameCount > 0).takeIf { it }?.let { _ ->
                                 val mapped = mapChannelsAndGain(
                                     pcm = pcm,
                                     firstFrame = firstFrame,
@@ -353,37 +336,31 @@ object AudioTranscoder {
                                 val resampled = activeResampler.process(
                                     mapped, frameCount,
                                 )
-                                if (resampled.isNotEmpty()) {
-                                    sink.write(resampled)
-                                }
+                                resampled.takeIf { it.isNotEmpty() }?.let(sink::write)
                             }
-                            if (totalUs > 0L) {
+                            totalUs.takeIf { it > 0L }?.let { total ->
                                 val doneUs = (info.presentationTimeUs - clipStartUs)
                                     .coerceAtLeast(0L)
-                                val progress = (doneUs.toFloat() / totalUs)
+                                val progress = (doneUs.toFloat() / total)
                                     .coerceIn(0f, 1f)
-                                if (progress - lastProgress >= 0.01f) {
-                                    lastProgress = progress
-                                    onProgress(progress)
+                                progress.takeIf { it - lastProgress >= 0.01f }?.let {
+                                    lastProgress = it
+                                    onProgress(it)
                                 }
                             }
                         }
                         dec.releaseOutputBuffer(outputIndex, false)
                         sink.drain()
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            outputDone = true
-                        }
+                        outputDone = info.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     }
                 }
             }
 
-            if (keptFrames == 0L) {
+            (keptFrames == 0L).takeIf { it }?.let { _ ->
                 throw IllegalStateException(
-                    if (clip != null) {
-                        "选的片段里没有解出音频（起点可能超出了文件时长）"
-                    } else {
-                        "没有解出任何音频，文件可能已损坏或格式不受支持"
-                    },
+                    clip?.let { "选的片段里没有解出音频（起点可能超出了文件时长）" }
+                        ?: "没有解出任何音频，文件可能已损坏或格式不受支持",
                 )
             }
             val writtenFrames = sink.finish()
@@ -394,11 +371,8 @@ object AudioTranscoder {
                 channels = spec.channels,
                 resampled = spec.resample,
                 droppedChannels = spec.droppedChannels,
-                durationMs = if (spec.sampleRate > 0) {
-                    writtenFrames * 1000L / spec.sampleRate
-                } else {
-                    0L
-                },
+                durationMs = spec.sampleRate.takeIf { it > 0 }
+                    ?.let { writtenFrames * 1000L / it } ?: 0L,
                 bytes = output.length(),
             )
         } catch (e: CancellationException) {
@@ -459,28 +433,22 @@ object AudioTranscoder {
         val out = FloatArray(frameCount * targetChannels)
         for (frame in 0 until frameCount) {
             val srcBase = (firstFrame + frame) * sourceChannels
-            val gain = if (clip != null) {
+            val gain = clip?.let {
                 ClipPlanner.gainAt(
                     frameIndex = keptFramesBefore + frame,
                     totalFrames = clipTotalFrames,
                     sampleRate = sampleRate,
-                    fadeInMs = clip.fadeInMs,
-                    fadeOutMs = clip.fadeOutMs,
+                    fadeInMs = it.fadeInMs,
+                    fadeOutMs = it.fadeOutMs,
                 )
-            } else {
-                1f
-            }
+            } ?: 1f
             val left = pcm.getOrElse(srcBase) { 0f }
-            val right = if (sourceChannels >= 2) {
-                pcm.getOrElse(srcBase + 1) { left }
-            } else {
-                left
-            }
+            val right = pcm.getOrElse(srcBase + 1) { left }
+                .takeIf { sourceChannels >= 2 } ?: left
             val dstBase = frame * targetChannels
-            if (targetChannels == 1) {
-                out[dstBase] = (left + right) * 0.5f * gain
-            } else {
-                out[dstBase] = left * gain
+            out[dstBase] = ((left + right) * 0.5f * gain)
+                .takeIf { targetChannels == 1 } ?: left * gain
+            (targetChannels == 1).takeUnless { it }?.let { _ ->
                 out[dstBase + 1] = right * gain
             }
         }
@@ -514,7 +482,7 @@ object AudioTranscoder {
                 bytes[i * 2] = sample.toByte()
                 bytes[i * 2 + 1] = (sample shr 8).toByte()
             }
-            if (!TranscodePlanner.wavDataFits(dataBytes + bytes.size)) {
+            TranscodePlanner.wavDataFits(dataBytes + bytes.size).takeUnless { it }?.let { _ ->
                 throw IllegalStateException(
                     "WAV 输出超过 4GB 上限，已中止；请改用 M4A 或截取片段",
                 )
@@ -576,7 +544,7 @@ object AudioTranscoder {
                         val buffer = encoder.getOutputBuffer(index)
                         val isConfig = info.flags and
                             MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                        if (buffer != null && info.size > 0 && !isConfig) {
+                        buffer?.takeIf { info.size > 0 && !isConfig }?.let { buffer ->
                             check(muxerStarted) { "Muxer 尚未启动就收到编码数据" }
                             buffer.position(info.offset)
                             buffer.limit(info.offset + info.size)
@@ -585,7 +553,7 @@ object AudioTranscoder {
                         val isEos = info.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         encoder.releaseOutputBuffer(index, false)
-                        if (isEos) return
+                        isEos.takeIf { it }?.let { _ -> return }
                     }
                     else -> return
                 }
@@ -596,7 +564,7 @@ object AudioTranscoder {
             // 把队列里剩下的 PCM 全部喂完再发 EOS
             var guard = 0
             while (pending.isNotEmpty()) {
-                if (++guard > MAX_ITERATIONS) {
+                (++guard > MAX_ITERATIONS).takeIf { it }?.let { _ ->
                     throw IllegalStateException("AAC 编码长时间无进展，已中止")
                 }
                 feedEncoder(endOfStream = false)
@@ -606,14 +574,14 @@ object AudioTranscoder {
             // 等编码器吐完 EOS
             guard = 0
             while (true) {
-                if (++guard > MAX_ITERATIONS) {
+                (++guard > MAX_ITERATIONS).takeIf { it }?.let { _ ->
                     throw IllegalStateException("AAC 编码收尾超时，已中止")
                 }
                 val info = MediaCodec.BufferInfo()
                 val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        if (!muxerStarted) {
+                        muxerStarted.takeUnless { it }?.let { _ ->
                             trackIndex = muxer.addTrack(encoder.outputFormat)
                             muxer.start()
                             muxerStarted = true
@@ -623,13 +591,12 @@ object AudioTranscoder {
                         val buffer = encoder.getOutputBuffer(index)
                         val isConfig = info.flags and
                             MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                        if (buffer != null && info.size > 0 && !isConfig &&
-                            muxerStarted
-                        ) {
-                            buffer.position(info.offset)
-                            buffer.limit(info.offset + info.size)
-                            muxer.writeSampleData(trackIndex, buffer, info)
-                        }
+                        buffer?.takeIf { info.size > 0 && !isConfig && muxerStarted }
+                            ?.let { buffer ->
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                muxer.writeSampleData(trackIndex, buffer, info)
+                            }
                         val isEos = info.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         encoder.releaseOutputBuffer(index, false)
@@ -637,7 +604,7 @@ object AudioTranscoder {
                     }
                 }
             }
-            if (!muxerStarted) {
+            muxerStarted.takeUnless { it }?.let { _ ->
                 throw IllegalStateException("AAC 编码器没有产出任何数据")
             }
             muxer.stop()
@@ -651,10 +618,10 @@ object AudioTranscoder {
             while (true) {
                 val head = pending.firstOrNull()
                 if (head == null) {
-                    if (!endOfStream) return
+                    endOfStream.takeUnless { it }?.let { _ -> return }
                     val index = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (index < 0) {
-                        if (++eosWaits > 500) {
+                        (++eosWaits > 500).takeIf { it }?.let { _ ->
                             throw IllegalStateException("AAC 编码器无响应，已中止")
                         }
                         drain()
@@ -668,9 +635,8 @@ object AudioTranscoder {
                     return
                 }
                 val index = encoder.dequeueInputBuffer(0L)
-                if (index < 0) return
-                val buffer = encoder.getInputBuffer(index)
-                if (buffer == null) {
+                (index < 0).takeIf { it }?.let { _ -> return }
+                val buffer = encoder.getInputBuffer(index) ?: run {
                     encoder.queueInputBuffer(index, 0, 0, 0L, 0)
                     return
                 }
@@ -679,7 +645,7 @@ object AudioTranscoder {
                 val capacityFrames = buffer.capacity() / frameBytes
                 val availableFrames = (head.size - pendingOffset) / frameBytes
                 val frames = minOf(capacityFrames, availableFrames)
-                if (frames <= 0) {
+                (frames <= 0).takeIf { it }?.let { _ ->
                     // 输入缓冲小到装不下一帧：不该发生，如实失败而不是死循环
                     throw IllegalStateException("AAC 编码器输入缓冲异常")
                 }
@@ -689,7 +655,7 @@ object AudioTranscoder {
                 encoder.queueInputBuffer(index, 0, byteCount, ptsUs, 0)
                 framesFed += frames
                 pendingOffset += byteCount
-                if (pendingOffset >= head.size) {
+                (pendingOffset >= head.size).takeIf { it }?.let { _ ->
                     pending.removeFirst()
                     pendingOffset = 0
                 }
@@ -771,7 +737,7 @@ object AudioTranscoder {
     /** 把剪好的 M4A 写进系统铃声库并设为默认铃声（系统路径）：MediaStore insert（IS_
      * RINGTONE）→ 拷文件 → RingtoneManager setActualDefaultRingtoneUri。 */
     fun installAsRingtone(context: Context, file: File, title: String): Uri {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q).takeIf { it }?.let { _ ->
             throw IllegalStateException(
                 "本机系统版本（API ${Build.VERSION.SDK_INT}）没有免权限写铃声库的路径；" +
                     "请先导出文件，再到系统设置里手动选它做铃声",
@@ -804,12 +770,12 @@ object AudioTranscoder {
             resolver.update(uri, values, null, null)
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
-            if (e is IllegalStateException) throw e
+            (e as? IllegalStateException)?.let { throw it }
             throw IllegalStateException(
                 "写入铃声库失败：${e.message ?: e.javaClass.simpleName}",
             )
         }
-        if (!canSetDefaultRingtone(context)) {
+        canSetDefaultRingtone(context).takeUnless { it }?.let { _ ->
             throw RingtoneInstallException(
                 installedUri = uri,
                 message = "铃声已存入系统铃声库，但改默认铃声需要「修改系统设置」权限；" +
@@ -824,7 +790,7 @@ object AudioTranscoder {
 
     /** 已授权后把已入库的铃声设为默认（不重复入库） */
     fun setDefaultRingtone(context: Context, uri: Uri) {
-        if (!canSetDefaultRingtone(context)) {
+        canSetDefaultRingtone(context).takeUnless { it }?.let { _ ->
             throw IllegalStateException("还没有「修改系统设置」权限，无法改默认铃声")
         }
         RingtoneManager.setActualDefaultRingtoneUri(

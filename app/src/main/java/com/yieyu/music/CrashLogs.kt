@@ -22,21 +22,19 @@ object CrashLogs {
             File(context.filesDir, "crash"),
             context.getExternalFilesDir(null)?.let { File(it, "crash") },
         )
-        val seen = HashSet<String>()
-        val result = mutableListOf<CrashLogFile>()
-        for (dir in dirs) {
-            val files = runCatching {
-                dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
-            }.getOrNull() ?: continue
-            for (file in files) {
-                // 内部 last.txt 与 crash-<stamp>.txt 内容相同，只留带时间戳的那份
-                if (file.name == "last.txt") continue
-                val key = "${file.length()}:${file.lastModified() / 1000}"
-                if (!seen.add(key)) continue
-                result += CrashLogFile(file, file.length(), file.lastModified())
+        // 内部 last.txt 与 crash-<stamp>.txt 内容相同，只留带时间戳的那份；
+        // 同一份日志内部/外部各一份时按大小+秒级时间去重
+        return dirs.asSequence()
+            .flatMap { dir ->
+                runCatching {
+                    dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
+                }.getOrNull().orEmpty().asSequence()
             }
-        }
-        return result.sortedByDescending { it.modifiedMs }
+            .filterNot { it.name == "last.txt" }
+            .distinctBy { "${it.length()}:${it.lastModified() / 1000}" }
+            .map { CrashLogFile(it, it.length(), it.lastModified()) }
+            .sortedByDescending { it.modifiedMs }
+            .toList()
     }
 
     fun totalBytes(context: Context): Long = list(context).sumOf { it.sizeBytes }
@@ -47,20 +45,15 @@ object CrashLogs {
             file.inputStream().bufferedReader().use { reader ->
                 val buf = CharArray(maxChars)
                 var total = 0
-                while (total < maxChars) {
-                    val read = reader.read(buf, total, maxChars - total)
-                    if (read <= 0) break
-                    total += read
-                }
+                generateSequence { reader.read(buf, total, maxChars - total) }
+                    .takeWhile { it > 0 }
+                    .forEach { total += it }
                 String(buf, 0, total.coerceAtLeast(0))
             }
         }.getOrDefault("")
         val redacted = LogRedactor.redact(text)
-        return if (file.length() > maxChars) {
-            redacted + "\n…（已截断，完整日志在文件里）"
-        } else {
-            redacted
-        }
+        return redacted + "\n…（已截断，完整日志在文件里）"
+            .takeIf { file.length() > maxChars }.orEmpty()
     }
 
     /** 一键分享：脱敏副本 + 系统分享面板。返回 false = 没日志或写副本失败，调用方如实提示，
@@ -71,7 +64,7 @@ object CrashLogs {
         val written = runCatching {
             copy.writeText(LogRedactor.redact(log.file.readText()))
         }.isSuccess
-        if (!written) return false
+        written.takeUnless { it }?.let { _ -> return false }
         val uri = runCatching {
             FileProvider.getUriForFile(
                 context,
@@ -97,17 +90,14 @@ object CrashLogs {
 
     /** 清空全部崩溃日志（内部+外部），返回删掉的文件数 */
     fun clearAll(context: Context): Int {
-        var deleted = 0
         val dirs = listOfNotNull(
             File(context.filesDir, "crash"),
             context.getExternalFilesDir(null)?.let { File(it, "crash") },
         )
-        for (dir in dirs) {
+        val deleted = dirs.sumOf { dir ->
             runCatching {
-                dir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.delete()) deleted++
-                }
-            }
+                dir.listFiles().orEmpty().count { it.isFile && it.delete() }
+            }.getOrDefault(0)
         }
         runCatching { File(context.cacheDir, "crash-share").deleteRecursively() }
         return deleted

@@ -23,10 +23,9 @@ class CrossSourceViewModel @Inject constructor(
 
     suspend fun candidates(song: Song): List<CrossSourceCandidate> {
         val result = finder.find(song)
-        if (result.candidates.isEmpty() &&
+        (result.candidates.isEmpty() &&
             result.failedPlatforms.isNotEmpty() &&
-            result.failedPlatforms.size == result.searchedPlatforms.size
-        ) {
+            result.failedPlatforms.size == result.searchedPlatforms.size).takeIf { it }?.let { _ ->
             // 全部平台搜索都失败 ≠ 没匹配到，原因要如实区分
             throw IllegalStateException(
                 "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
@@ -39,11 +38,9 @@ class CrossSourceViewModel @Inject constructor(
         val current = player.state.value.currentSong
         val isCurrent = current != null &&
             current.source == original.source && current.id == original.id
-        if (isCurrent) {
+        isCurrent.takeIf { it }?.let { _ ->
             player.replaceCurrent(candidate.song)
-        } else {
-            player.play(candidate.song)
-        }
+        } ?: player.play(candidate.song)
     }
 
     companion object {

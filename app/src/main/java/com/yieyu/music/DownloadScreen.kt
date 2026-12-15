@@ -61,6 +61,7 @@ import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.DownloadedFileInfo
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
@@ -119,12 +120,12 @@ fun DownloadRoute(
     )
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         val taken = runCatching {
             context.contentResolver.takePersistableUriPermission(uri, flags)
         }.isSuccess
-        if (!taken) {
+        taken.takeUnless { it }?.let {
             notice = "系统没有授予长期写入权限，重启 App 后可能需要重选目录"
         }
         viewModel.setTargetDir(uri.toString(), uri.lastPathSegment?.substringAfterLast(':') ?: "已选择目录")
@@ -142,7 +143,7 @@ fun DownloadRoute(
 
         CapsuleSegmented(
             options = listOf("下载任务", "智能缓存"),
-            selectedIndex = if (showSmartCache) 1 else 0,
+            selectedIndex = showSmartCache.asBit(),
             onSelect = { showSmartCache = it == 1 },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
@@ -172,7 +173,7 @@ fun DownloadRoute(
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = { picker.launch(null) }) {
-                Text(if (dirLabel == null) "选择" else "更换")
+                Text(listOf("更换", "选择")[(dirLabel == null).asBit()])
             }
         }
 
@@ -195,30 +196,33 @@ fun DownloadRoute(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = buildString {
-                    append("共 ${tasks.size} 项")
-                    if (presentFiles.isNotEmpty()) {
-                        append(" · 文件 ${presentFiles.size} 个")
-                        append(" · ${formatMb(presentFiles.sumOf { it.sizeBytes ?: 0L })}")
-                    }
-                    if (missingCount > 0) append(" · $missingCount 个文件已不在目录中")
-                },
+                // 统计行段落表：没有文件的段落不入表
+                text = listOfNotNull(
+                    "共 ${tasks.size} 项",
+                    presentFiles.takeIf { it.isNotEmpty() }?.let {
+                        " · 文件 ${it.size} 个 · " +
+                            formatMb(it.sumOf { file -> file.sizeBytes ?: 0L })
+                    },
+                    " · $missingCount 个文件已不在目录中"
+                        .takeIf { missingCount > 0 },
+                ).joinToString(""),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            if (!managing && tasks.any { it.state == DownloadState.DONE }) {
+            (!managing && tasks.any { it.state == DownloadState.DONE })
+                .takeIf { it }?.let {
                 TextButton(onClick = { showClearConfirm = true }) { Text("清空记录") }
             }
-            if (deletableIds.isNotEmpty()) {
+            deletableIds.isNotEmpty().takeIf { it }?.let {
                 TextButton(onClick = {
                     managing = !managing
-                    if (!managing) selectedIds = emptySet()
-                }) { Text(if (managing) "完成" else "管理文件") }
+                    managing.takeUnless { it }?.let { selectedIds = emptySet() }
+                }) { Text(listOf("管理文件", "完成")[managing.asBit()]) }
             }
         }
 
-        if (managing) {
+        managing.takeIf { it }?.let {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -259,11 +263,11 @@ fun DownloadRoute(
                     managing = managing,
                     checked = task.id in selectedIds,
                     onCheckedChange = { checked ->
-                        selectedIds = if (checked) {
-                            selectedIds + task.id
-                        } else {
-                            selectedIds - task.id
-                        }
+                        // 选中集表：下标 = 勾上 asBit（0 移出 / 1 加入）
+                        selectedIds = listOf(
+                            selectedIds - task.id,
+                            selectedIds + task.id,
+                        )[checked.asBit()]
                     },
                     onOpenFile = { uri ->
                         val opened = runCatching {
@@ -274,7 +278,9 @@ fun DownloadRoute(
                                 },
                             )
                         }.isSuccess
-                        if (!opened) notice = "打不开这个文件（没有可用的播放器或授权失效）"
+                        opened.takeUnless { it }?.let {
+                            notice = "打不开这个文件（没有可用的播放器或授权失效）"
+                        }
                     },
                     onDeleteFile = { pendingDelete = task },
                     highlighted = nowPlaying.highlighted(task.song),
@@ -296,7 +302,7 @@ fun DownloadRoute(
     )
     }
 
-    if (showClearConfirm) {
+    showClearConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空已完成的下载？") },
@@ -327,11 +333,10 @@ fun DownloadRoute(
                 TextButton(onClick = {
                     pendingDelete = null
                     viewModel.deleteFiles(listOf(task.id)) { deleted ->
-                        notice = if (deleted > 0) {
-                            "已删除文件"
-                        } else {
-                            "没能删除（目录授权可能失效），任务已保留"
-                        }
+                        notice = listOf(
+                            "没能删除（目录授权可能失效），任务已保留",
+                            "已删除文件",
+                        )[(deleted > 0).asBit()]
                     }
                 }) { Text("删除文件", color = MaterialTheme.colorScheme.error) }
             },
@@ -341,7 +346,7 @@ fun DownloadRoute(
         )
     }
 
-    if (showBatchDeleteConfirm) {
+    showBatchDeleteConfirm.takeIf { it }?.let {
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
             title = { Text("删除所选 ${selectedIds.size} 个文件？") },
@@ -354,7 +359,8 @@ fun DownloadRoute(
                     managing = false
                     viewModel.deleteFiles(ids) { deleted ->
                         notice = "已删除 $deleted 个文件" +
-                            if (deleted < ids.size) "，${ids.size - deleted} 个没删掉已保留" else ""
+                            "，${ids.size - deleted} 个没删掉已保留"
+                                .takeIf { deleted < ids.size }.orEmpty()
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
@@ -401,7 +407,9 @@ private fun DownloadRow(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.82f),
+        color = MaterialTheme.colorScheme.surface.copy(
+            alpha = listOf(0.82f, 0.92f)[highlighted.asBit()],
+        ),
         modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(16.dp),
             onClick = { onClickMore?.invoke() },
             onLongClick = onClickMore?.let { more ->
@@ -416,12 +424,12 @@ private fun DownloadRow(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (managing) {
+            managing.takeIf { it }?.let {
                 val deletable = task.state == DownloadState.DONE ||
                     task.state == DownloadState.FAILED
                 Checkbox(
                     checked = checked && deletable,
-                    onCheckedChange = if (deletable) onCheckedChange else null,
+                    onCheckedChange = onCheckedChange.takeIf { deletable },
                     enabled = deletable,
                 )
             }
@@ -432,7 +440,7 @@ private fun DownloadRow(
                     modifier = Modifier.size(44.dp),
                     shape = RoundedCornerShape(10.dp),
                 )
-                if (buffering) {
+                buffering.takeIf { it }?.let {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.BottomEnd).size(16.dp),
                         strokeWidth = 2.dp,
@@ -444,14 +452,16 @@ private fun DownloadRow(
                 Text(
                     text = task.song.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (highlighted) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.primary,
+                    )[highlighted.asBit()],
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (highlighted) Modifier.basicMarquee() else Modifier,
+                    modifier = listOf<Modifier>(
+                        Modifier,
+                        Modifier.basicMarquee(),
+                    )[highlighted.asBit()],
                 )
                 com.yieyu.core.ui.ArtistAlbumText(
                     song = task.song,
@@ -469,19 +479,20 @@ private fun DownloadRow(
                     Text(
                         text = info,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (fileInfo?.exists == false &&
-                            fileInfo.sizeBytes != null &&
-                            task.state == DownloadState.DONE
-                        ) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            MaterialTheme.colorScheme.error,
+                        )[
+                            (fileInfo?.exists == false &&
+                                fileInfo.sizeBytes != null &&
+                                task.state == DownloadState.DONE).asBit()
+                        ],
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (task.state == DownloadState.RUNNING || task.state == DownloadState.PAUSED) {
+                (task.state == DownloadState.RUNNING ||
+                    task.state == DownloadState.PAUSED).takeIf { it }?.let {
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { task.safeProgress },
@@ -509,9 +520,9 @@ private fun DownloadRow(
                 }
                 else -> Unit
             }
-            if (!managing &&
-                (task.state == DownloadState.DONE || task.state == DownloadState.FAILED)
-            ) {
+            (!managing &&
+                (task.state == DownloadState.DONE ||
+                    task.state == DownloadState.FAILED)).takeIf { it }?.let {
                 fileInfo?.documentUri?.let { uri ->
                     Spacer(Modifier.width(4.dp))
                     IconButton(onClick = { onOpenFile(uri) }, modifier = Modifier.size(48.dp)) {
@@ -542,7 +553,7 @@ private fun DownloadRow(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            if (onClickMore != null) {
+            onClickMore?.let { onClickMore ->
                 Spacer(Modifier.width(4.dp))
                 IconButton(
                     onClick = {
@@ -565,17 +576,17 @@ private fun DownloadRow(
 
 private fun stateText(task: DownloadTask): String = when (task.state) {
     DownloadState.QUEUED -> "排队中"
-    DownloadState.RUNNING -> if (task.totalBytes > 0) {
-        "${(task.safeProgress * 100).toInt()}% （${formatMb(task.bytesDownloaded)}/${formatMb(task.totalBytes)}）"
-    } else {
-        "下载中 ${formatMb(task.bytesDownloaded)}"
-    }
+    DownloadState.RUNNING -> task.totalBytes.takeIf { it > 0 }?.let {
+        "${(task.safeProgress * 100).toInt()}% " +
+            "（${formatMb(task.bytesDownloaded)}/${formatMb(it)}）"
+    } ?: "下载中 ${formatMb(task.bytesDownloaded)}"
     DownloadState.PAUSED -> "已暂停 ${(task.safeProgress * 100).toInt()}%"
     DownloadState.DONE -> "已完成 ${formatMb(task.bytesDownloaded)}"
     DownloadState.FAILED -> "失败"
 }
 
-private fun formatMb(bytes: Long): String = if (bytes <= 0) "0M" else "%.1fM".format(bytes / 1048576.0)
+private fun formatMb(bytes: Long): String =
+    bytes.takeIf { it > 0 }?.let { "%.1fM".format(it / 1048576.0) } ?: "0M"
 
 /** 进度钳到 0..1 且挡 NaN，百分比不会显示成 137% 或 NaN% */
 private val DownloadTask.safeProgress: Float
@@ -599,11 +610,10 @@ private fun fileInfoText(task: DownloadTask, info: DownloadedFileInfo?): String?
     // sizeBytes 是跨模块 public 属性，when 条件里判空后不能智能转换，用 let 绑定
     return info?.let { current ->
         current.sizeBytes?.let { size ->
-            if (!current.exists) {
-                "$name · 文件已不在下载目录中"
-            } else {
-                "$name · ${formatMb(size)}"
-            }
+            listOf(
+                "$name · ${formatMb(size)}",
+                "$name · 文件已不在下载目录中",
+            )[(!current.exists).asBit()]
         } ?: "$name · 大小未知（目录未授权或查不到）"
     } ?: "$name · 大小未知（目录未授权或查不到）"
 }

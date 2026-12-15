@@ -43,12 +43,12 @@ fun DiscoverRoute(
         SimpleTopBar(title = "发现 · 网易云", onBack = onBack)
         HomeGreetingHeader(fallbackZh = "逛一逛", fallbackEn = "Browse")
 
-        if (state.loading) {
+        state.loading.takeIf { it }?.let { _ ->
             CenterHint(text = "", loading = true)
             return@Column
         }
-        if (state.error != null) {
-            CenterHint(text = state.error.orEmpty(), onRetry = viewModel::refresh)
+        state.error?.let { error ->
+            CenterHint(text = error, onRetry = viewModel::refresh)
             return@Column
         }
 
@@ -60,7 +60,7 @@ fun DiscoverRoute(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
-            if (state.playlists.isNotEmpty()) {
+            state.playlists.isNotEmpty().takeIf { it }?.let { _ ->
                 item { CatalogSectionTitle("推荐歌单") }
                 item {
                     LazyRow(
@@ -90,7 +90,7 @@ fun DiscoverRoute(
                 }
             }
 
-            if (state.charts.isNotEmpty()) {
+            state.charts.isNotEmpty().takeIf { it }?.let { _ ->
                 item { CatalogSectionTitle("排行榜") }
                 itemsIndexed(
                     state.charts,
@@ -121,7 +121,7 @@ fun DiscoverRoute(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (!chart.updateFrequency.isNullOrBlank()) {
+                                chart.updateFrequency.isNullOrBlank().takeUnless { it }?.let { _ ->
                                     Text(
                                         text = chart.updateFrequency.orEmpty(),
                                         style = MaterialTheme.typography.bodySmall,

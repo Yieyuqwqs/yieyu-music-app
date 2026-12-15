@@ -78,6 +78,7 @@ import com.yieyu.core.domain.util.GreetingRecommendation
 import com.yieyu.core.domain.util.GreetingRecommendationPicker
 import com.yieyu.core.domain.util.HomeGreeting
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.LocalAppLanguage
 import com.yieyu.core.ui.LocalAppTypeface
@@ -184,11 +185,11 @@ class HomeGreetingViewModel @Inject constructor(
         librarySnapshot: LibrarySnapshot?,
         enabled: Boolean,
     ) {
-        if (statsSnapshot != null) lastStats = statsSnapshot
-        if (librarySnapshot != null) lastLibrary = librarySnapshot
+        lastStats = statsSnapshot ?: lastStats
+        lastLibrary = librarySnapshot ?: lastLibrary
         val statsNow = lastStats ?: return
         val libraryNow = lastLibrary ?: return
-        if (!enabled) {
+        enabled.takeUnless { it }?.let { _ ->
             frozenKey = null
             _recommendation.value = null
             return
@@ -199,7 +200,8 @@ class HomeGreetingViewModel @Inject constructor(
         // 冻结键：日期+时段+换一首次数+边界计数。键不变且已有推荐就不重算，
         // 播放导致的统计变化不会让推荐行在用户眼前跳走
         val key = "$epochDay|${period.ordinal}|$shuffleOffset|$boundaryTick"
-        if (key == frozenKey && _recommendation.value != null) return
+        (key == frozenKey && _recommendation.value != null)
+            .takeIf { it }?.let { _ -> return }
         frozenKey = key
         val offset = shuffleOffset
         recommendJob?.cancel()
@@ -223,7 +225,7 @@ class HomeGreetingViewModel @Inject constructor(
                 )
             }
             // 计算期间又点了换一首/跨了时段：旧结果不覆盖新冻结键
-            if (frozenKey == key) _recommendation.value = rec
+            key.takeIf { it == frozenKey }?.let { _recommendation.value = rec }
         }
     }
 
@@ -308,7 +310,7 @@ fun HomeGreetingHeader(
             english = english,
             nickname = prefs.nickname,
             habits = habits,
-            fallbackTitle = if (english) fallbackEn else fallbackZh,
+            fallbackTitle = listOf(fallbackZh, fallbackEn)[english.asBit()],
         )
     }
 
@@ -348,8 +350,7 @@ fun HomeGreetingHeader(
                 .height(48.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            val rec = recommendation
-            if (rec != null && prefs.enabled) {
+            recommendation?.takeIf { prefs.enabled }?.let { rec ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -424,10 +425,10 @@ private fun YieYuSignature(nickname: String, animationEnabled: Boolean) {
     // 唯一时钟：线性推进，各图层的时间映射在绘制阶段做（见 drawSignature），
     // 不叠全局缓动——缓动与分段份额相乘正是旧版笔速忽快忽慢的来源
     val progress = remember {
-        Animatable(if (entrance == SignatureEntranceMode.SETTLED) 1f else 0f)
+        Animatable(listOf(0f, 1f)[(entrance == SignatureEntranceMode.SETTLED).asBit()])
     }
     LaunchedEffect(entrance) {
-        if (entrance == SignatureEntranceMode.SETTLED) return@LaunchedEffect
+        (entrance == SignatureEntranceMode.SETTLED).takeIf { it }?.let { _ -> return@LaunchedEffect }
         // 起播即记账：中途切页/被打断也不重播，签名永远只划一次
         SignatureEntrance.played = true
         val units = signatureText.codePointCount(0, signatureText.length)
@@ -449,7 +450,7 @@ private fun YieYuSignature(nickname: String, animationEnabled: Boolean) {
     val inkArgb = remember(tokens) { tokens.onBackground.toArgb() }
     val accentArgb = remember(tokens) { tokens.accent.toArgb() }
     val shadowArgb = remember(tokens) {
-        if (tokens.darkText) 0x59FFFFFF else 0x73000000
+        listOf(0x73000000, 0x59FFFFFF)[tokens.darkText.asBit()]
     }
     val paints = remember { SignaturePaints() }
 
@@ -506,11 +507,8 @@ private fun YieYuSignature(nickname: String, animationEnabled: Boolean) {
                 .graphicsLayer {
                     val stamp = signatureStampPhase(progress.value, entrance)
                     alpha = stamp
-                    val scale = if (entrance == SignatureEntranceMode.STROKE) {
-                        1.35f - 0.35f * stamp
-                    } else {
-                        1f
-                    }
+                    val scale = (1.35f - 0.35f * stamp)
+                        .takeIf { entrance == SignatureEntranceMode.STROKE } ?: 1f
                     scaleX = scale
                     scaleY = scale
                     rotationZ = 6f
@@ -715,12 +713,13 @@ private fun buildSignatureGeometry(
     }
     val widths = units.map { paint.measureText(it) }
     // 步进：全角收紧重叠约两成，半角只微收（字母挨太近会糊成一团）
-    fun advance(index: Int): Float =
-        if (index == units.lastIndex) {
-            widths[index]
-        } else {
-            widths[index] * if (widths[index] > dp(21f)) 0.82f else 0.96f
-        }
+    fun advance(index: Int): Float {
+        // 收紧系数表：下标 = 全角宽字 asBit（0 半角微收 / 1 全角重叠两成）；
+        // 末字不收紧（系数 1）
+        val tighten = listOf(0.96f, 0.82f)[(widths[index] > dp(21f)).asBit()]
+        return widths[index] *
+            (tighten.takeUnless { index == units.lastIndex } ?: 1f)
+    }
     val naturalWidthDp = 9f + units.indices.sumOf { advance(it).toDouble() }
         .toFloat() / density
     val scale = minOf(1f, maxWidthDp / naturalWidthDp)
@@ -747,12 +746,12 @@ private fun buildSignatureGeometry(
     val textGlyphs = mutableListOf<SignatureTextGlyph?>()
     val bounds = RectF()
     var rightEdge = 0f
-    for (index in units.indices) {
+    units.indices.forEach { index ->
         val unit = units[index]
-        if (unit.isBlank()) {
+        unit.isBlank().takeIf { it }?.let { _ ->
             glyphContours += null
             textGlyphs += null
-            continue
+            return@forEach
         }
         val path = AndroidPath()
         paint.getTextPath(unit, 0, unit.length, xs[index], baselines[index], path)
@@ -765,7 +764,8 @@ private fun buildSignatureGeometry(
         }
         path.transform(rotate)
         path.computeBounds(bounds, true)
-        if (bounds.width() <= 0f || bounds.height() <= 0f) {
+        (bounds.width() <= 0f || bounds.height() <= 0f)
+            .takeIf { it }?.let { _ ->
             // 彩色 emoji 等无轮廓字形：留文字兜底，笔程按字宽计
             glyphContours += null
             textGlyphs += SignatureTextGlyph(
@@ -776,7 +776,7 @@ private fun buildSignatureGeometry(
                 typeface = typeface,
             )
             rightEdge = maxOf(rightEdge, xs[index] + scaledWidths[index])
-            continue
+            return@forEach
         }
         fills += path
         rightEdge = maxOf(rightEdge, bounds.right)
@@ -787,7 +787,7 @@ private fun buildSignatureGeometry(
     // 个别书法字体字形偏宽：超出画布就整体等比收进来，版式不裁切
     val maxRight = dp(widthDp - 2f)
     var fit = 1f
-    if (rightEdge > maxRight && rightEdge > 0f) {
+    (rightEdge > maxRight && rightEdge > 0f).takeIf { it }?.let { _ ->
         fit = maxRight / rightEdge
         val pivotY = dp(SIGNATURE_HEIGHT_DP - 8f)
         val fitMatrix = Matrix().apply { setScale(fit, fit, 0f, pivotY) }
@@ -813,8 +813,9 @@ private fun buildSignatureGeometry(
     }
 
     // 连笔：从首字右下出锋，弧线扫进次字左中，把开头两字连成一笔
-    val connector: SignatureRawStroke? =
-        if (units.size >= 2 && units[0].isNotBlank() && units[1].isNotBlank()) {
+    val connector: SignatureRawStroke? = units
+        .takeIf { it.size >= 2 && it[0].isNotBlank() && it[1].isNotBlank() }
+        ?.let {
             val path = AndroidPath().apply {
                 moveTo(xs[0] + scaledWidths[0] * 0.70f, baselines[0] - dp(1f * scale))
                 cubicTo(
@@ -824,8 +825,6 @@ private fun buildSignatureGeometry(
                 )
             }
             sampleOpenStroke(path, dp(1.4f), accent = true, 0.8f, 2.6f)
-        } else {
-            null
         }
     // 签名下划线：左起、尾端上挑的一划，贯穿整个签名宽
     val underlinePath = AndroidPath().apply {
@@ -842,14 +841,13 @@ private fun buildSignatureGeometry(
     val rawStrokes = mutableListOf<SignatureRawStroke>()
     var penX = 0f
     var penY = dp(SIGNATURE_HEIGHT_DP - 43f * scale)
-    for (index in units.indices) {
-        if (index == 1 && connector != null) {
-            rawStrokes += connector
-            penX = connector.points[connector.points.size - 2]
-            penY = connector.points[connector.points.size - 1]
+    units.indices.forEach { index ->
+        connector?.takeIf { index == 1 }?.let { c ->
+            rawStrokes += c
+            penX = c.points[c.points.size - 2]
+            penY = c.points[c.points.size - 1]
         }
-        val textGlyph = textGlyphs[index]
-        if (textGlyph != null) {
+        textGlyphs[index]?.let { textGlyph ->
             rawStrokes += SignatureRawStroke(
                 points = FloatArray(0),
                 length = maxOf(scaledWidths[index] * 1.6f, dp(10f)),
@@ -861,28 +859,25 @@ private fun buildSignatureGeometry(
             )
             penX = xs[index] + scaledWidths[index]
             penY = baselines[index]
-            continue
+            return@forEach
         }
-        val remaining = glyphContours[index]?.toMutableList() ?: continue
+        val remaining = glyphContours[index]?.toMutableList()
+            ?: return@forEach
         while (remaining.isNotEmpty()) {
             // 选离笔尖最近的轮廓及其最近采样点起笔：衔接距离最短，
             // 不再按包围盒排序让笔尖在字内来回瞬移
-            var bestContour = 0
-            var bestPoint = 0
-            var bestDistance = Float.MAX_VALUE
-            for (c in remaining.indices) {
-                val points = remaining[c].first
-                for (i in points.indices step 2) {
-                    val dx = points[i] - penX
-                    val dy = points[i + 1] - penY
-                    val distance = dx * dx + dy * dy
-                    if (distance < bestDistance) {
-                        bestDistance = distance
-                        bestContour = c
-                        bestPoint = i / 2
+            // 最近衔接：全部轮廓采样点里取离笔尖最近者（同距取先到者）
+            val (bestContour, bestPoint) = remaining.indices.asSequence()
+                .flatMap { c ->
+                    val points = remaining[c].first
+                    (points.indices step 2).asSequence().map { i ->
+                        val dx = points[i] - penX
+                        val dy = points[i + 1] - penY
+                        Triple(c, i / 2, dx * dx + dy * dy)
                     }
                 }
-            }
+                .minBy { it.third }
+                .let { it.first to it.second }
             val (points, length) = remaining.removeAt(bestContour)
             val rotated = rotateSignaturePoints(points, bestPoint)
             rawStrokes += SignatureRawStroke(
@@ -934,7 +929,7 @@ private fun extractSignatureContours(
     val contours = mutableListOf<Pair<FloatArray, Float>>()
     do {
         val length = measure.length
-        if (length > 0f) {
+        length.takeIf { it > 0f }?.let {
             val count = ceil(length / stepPx).toInt().coerceIn(8, 240)
             val points = FloatArray(count * 2)
             val pos = FloatArray(2)
@@ -981,7 +976,7 @@ private fun sampleOpenStroke(
 
 /** 闭合轮廓点列旋转到从第 [startPoint] 个点起笔（绕一圈回原点） */
 private fun rotateSignaturePoints(points: FloatArray, startPoint: Int): FloatArray {
-    if (startPoint == 0) return points
+    (startPoint == 0).takeIf { it }?.let { _ -> return points }
     val count = points.size / 2
     val rotated = FloatArray(points.size)
     for (i in 0 until count) {
@@ -999,12 +994,15 @@ private fun chunkSignatureStroke(
     widthScale: Float,
     density: Float,
 ): List<SignatureChunk> {
-    if (raw.textGlyph != null || raw.length <= 0f || raw.points.size < 4) {
-        return emptyList()
-    }
+    // 否决表：文字兜底字形 / 无弧长 / 点太少都不切段
+    listOf(
+        raw.textGlyph != null,
+        raw.length <= 0f,
+        raw.points.size < 4,
+    ).any { it }.takeIf { it }?.let { _ -> return emptyList() }
     // 展开点列并累计弧长；闭合轮廓补回起笔点收尾
     val pointCount = raw.points.size / 2
-    val expandedCount = if (raw.closed) pointCount + 1 else pointCount
+    val expandedCount = pointCount + raw.closed.asBit()
     val arcs = FloatArray(expandedCount)
     for (i in 1 until expandedCount) {
         val prev = (i - 1) % pointCount
@@ -1014,14 +1012,15 @@ private fun chunkSignatureStroke(
         arcs[i] = arcs[i - 1] + kotlin.math.sqrt(dx * dx + dy * dy)
     }
     val polylineLength = arcs[expandedCount - 1]
-    if (polylineLength <= 0f) return emptyList()
+    (polylineLength <= 0f).takeIf { it }?.let { _ -> return emptyList() }
 
     fun pointAt(arc: Float): Pair<Float, Float> {
         val target = arc.coerceIn(0f, polylineLength)
         var i = 1
         while (i < expandedCount - 1 && arcs[i] < target) i++
         val span = arcs[i] - arcs[i - 1]
-        val fraction = if (span > 0f) (target - arcs[i - 1]) / span else 0f
+        val fraction = span.takeIf { it > 0f }
+            ?.let { (target - arcs[i - 1]) / it } ?: 0f
         val prev = (i - 1) % pointCount
         val current = i % pointCount
         return raw.points[prev * 2] +
@@ -1044,9 +1043,7 @@ private fun chunkSignatureStroke(
             chunkArcs += arc - chunkStart
         }
         addPoint(chunkStart)
-        for (i in 0 until expandedCount) {
-            if (arcs[i] > chunkStart && arcs[i] < chunkEnd) addPoint(arcs[i])
-        }
+        arcs.filter { it > chunkStart && it < chunkEnd }.forEach(::addPoint)
         addPoint(chunkEnd)
         val path = AndroidPath().apply {
             moveTo(chunkPoints[0], chunkPoints[1])
@@ -1091,8 +1088,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSignature(
     drawIntoCanvas { canvas ->
         val native = canvas.nativeCanvas
         val p = progress.coerceIn(0f, 1f)
-        if (mode == SignatureEntranceMode.FADE || p >= 1f) {
-            val alpha = if (mode == SignatureEntranceMode.FADE) p else 1f
+        (mode == SignatureEntranceMode.FADE || p >= 1f).takeIf { it }?.let { _ ->
+            val alpha = p.takeIf { mode == SignatureEntranceMode.FADE } ?: 1f
             drawSettledSignature(
                 native, geometry, paints, alpha, inkArgb, accentArgb, shadowArgb, density,
             )
@@ -1106,40 +1103,35 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSignature(
 
         // 墨色描边：落定时与实心交叉淡化（不是实心盖在描边上硬切）
         val strokeAlpha = ((1f - crossfade) * 255f).toInt().coerceIn(0, 255)
-        if (strokeAlpha > 0) {
+        strokeAlpha.takeIf { it > 0 }?.let { alpha ->
             paints.stroke.color = inkArgb
-            paints.stroke.alpha = strokeAlpha
-            for (stroke in geometry.strokes) {
-                if (!stroke.accent && stroke.textGlyph == null) {
-                    drawSignatureStroke(native, stroke, drawn - stroke.startArc, paints)
+            paints.stroke.alpha = alpha
+            geometry.strokes
+                .filter { !it.accent && it.textGlyph == null }
+                .forEach {
+                    drawSignatureStroke(native, it, drawn - it.startArc, paints)
                 }
-            }
         }
         // 实心落定（含无轮廓字形：笔程淡入与落定淡入取大，不闪退）
-        if (crossfade > 0f) {
+        crossfade.takeIf { it > 0f }?.let {
             drawSignatureFills(
-                native, geometry, paints, crossfade, inkArgb, shadowArgb, density,
+                native, geometry, paints, it, inkArgb, shadowArgb, density,
             )
         }
         for (stroke in geometry.strokes) {
             val glyph = stroke.textGlyph ?: continue
-            val penAlpha = if (stroke.length > 0f) {
-                ((drawn - stroke.startArc) / stroke.length).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val alpha = maxOf(penAlpha, crossfade)
-            if (alpha > 0f) {
+            val penAlpha = stroke.length.takeIf { it > 0f }
+                ?.let { ((drawn - stroke.startArc) / it).coerceIn(0f, 1f) }
+                ?: 0f
+            maxOf(penAlpha, crossfade).takeIf { it > 0f }?.let { alpha ->
                 drawSignatureTextGlyph(native, glyph, paints, inkArgb, alpha)
             }
         }
         // 连笔与下划线：强调色，划到哪留到哪，落定形态同画法
         paints.stroke.color = accentArgb
         paints.stroke.alpha = 255
-        for (stroke in geometry.strokes) {
-            if (stroke.accent) {
-                drawSignatureStroke(native, stroke, drawn - stroke.startArc, paints)
-            }
+        geometry.strokes.filter { it.accent }.forEach {
+            drawSignatureStroke(native, it, drawn - it.startArc, paints)
         }
         paints.stroke.alpha = 255
     }
@@ -1164,10 +1156,8 @@ private fun drawSettledSignature(
     }
     paints.stroke.color = accentArgb
     paints.stroke.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
-    for (stroke in geometry.strokes) {
-        if (stroke.accent) {
-            drawSignatureStroke(native, stroke, stroke.length, paints)
-        }
+    geometry.strokes.filter { it.accent }.forEach {
+        drawSignatureStroke(native, it, it.length, paints)
     }
     paints.stroke.alpha = 255
     paints.fill.alpha = 255
@@ -1217,7 +1207,7 @@ private fun drawSignatureStroke(
     localDrawn: Float,
     paints: SignaturePaints,
 ) {
-    if (localDrawn <= 0f) return
+    (localDrawn <= 0f).takeIf { it }?.let { _ -> return }
     for (chunk in stroke.chunks) {
         when {
             chunk.end <= localDrawn -> {
@@ -1244,7 +1234,8 @@ private fun drawSignatureStroke(
                         tipY = y
                     } else {
                         val span = arc - prevArc
-                        val fraction = if (span > 0f) (target - prevArc) / span else 0f
+                        val fraction = span.takeIf { it > 0f }
+                            ?.let { (target - prevArc) / it } ?: 0f
                         tipX = prevX + (x - prevX) * fraction
                         tipY = prevY + (y - prevY) * fraction
                         path.lineTo(tipX, tipY)
@@ -1266,15 +1257,17 @@ private fun drawSignatureStroke(
 private fun millisUntilNextBoundary(): Long {
     val now = Calendar.getInstance()
     val nowMs = now.timeInMillis
-    for ((hour, minute) in HomeGreeting.BOUNDARY_TIMES) {
-        val candidate = (now.clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+    HomeGreeting.BOUNDARY_TIMES.asSequence()
+        .map { (hour, minute) ->
+            (now.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
         }
-        if (candidate.timeInMillis > nowMs) return candidate.timeInMillis - nowMs
-    }
+        .firstOrNull { it > nowMs }
+        ?.let { return it - nowMs }
     val tomorrow = (now.clone() as Calendar).apply {
         add(Calendar.DAY_OF_YEAR, 1)
         set(Calendar.HOUR_OF_DAY, 0)
@@ -1323,7 +1316,7 @@ fun HomeGreetingSettingsSection(
     // 备份导入等外部改动：不在编辑时同步进来
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(prefs.nickname, editing) {
-        if (!editing) draft = prefs.nickname
+        editing.takeUnless { it }?.let { _ -> draft = prefs.nickname }
     }
     val commit = {
         val cleaned = HomeGreeting.sanitizeNickname(draft)
@@ -1333,7 +1326,7 @@ fun HomeGreetingSettingsSection(
 
     OutlinedTextField(
         value = draft,
-        onValueChange = { if (it.length <= HomeGreeting.MAX_NICKNAME_LENGTH * 2) draft = it },
+        onValueChange = { (it.length <= HomeGreeting.MAX_NICKNAME_LENGTH * 2).takeIf { it }?.let { _ -> draft = it } },
         singleLine = true,
         enabled = prefs.enabled,
         label = { Text(tr("你的昵称（可留空）", "Your nickname (optional)")) },
@@ -1367,9 +1360,9 @@ fun HomeGreetingSettingsSection(
         modifier = Modifier
             .fillMaxWidth()
             .onFocusChanged { state ->
-                if (state.isFocused) {
+                state.isFocused.takeIf { it }?.let { _ ->
                     editing = true
-                } else if (editing) {
+                } ?: editing.takeIf { it }?.let { _ ->
                     editing = false
                     commit()
                 }

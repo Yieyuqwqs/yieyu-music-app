@@ -28,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.domain.util.LyricMessages
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.NowPlayingLyric
@@ -124,7 +125,7 @@ class DesktopLyricService : Service() {
             }
         }
         // 权限在启动前已被收回（设置页检查与启动之间的竞态）：不挂窗、不假装开着
-        if (!DesktopLyricPermission.canDrawOverlays(this)) {
+        DesktopLyricPermission.canDrawOverlays(this).takeUnless { it }?.let { _ ->
             DesktopLyricStore.update(this) { it.copy(enabled = false) }
             stopSelf()
             return START_NOT_STICKY
@@ -175,7 +176,7 @@ class DesktopLyricService : Service() {
                 theme = t
                 applyStyle()
                 // 不管锁定从哪改（把手/通知/设置页），通知上的解锁入口文案都跟上
-                if (lockChanged) notifyForeground()
+                lockChanged.takeIf { it }?.let { _ -> notifyForeground() }
                 render()
             }
         }
@@ -183,7 +184,7 @@ class DesktopLyricService : Service() {
             player.positionMs.collect { position ->
                 basePositionMs = position
                 baseElapsedMs = SystemClock.elapsedRealtime()
-                if (!playback.isPlaying) render()
+                playback.isPlaying.takeUnless { it }?.let { _ -> render() }
             }
         }
         // 逐字上色节拍：只在播放中 20fps 外推（同行只换 span 颜色+ invalidate，
@@ -192,24 +193,22 @@ class DesktopLyricService : Service() {
             var tickJob: kotlinx.coroutines.Job? = null
             player.state.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
                 tickJob?.cancel()
-                tickJob = if (playing) {
+                tickJob = playing.takeIf { it }?.let {
                     launch {
                         while (true) {
                             delay(TICK_MS)
-                            if (lyricAttached) render()
+                            lyricAttached.takeIf { it }?.let { _ -> render() }
                         }
                     }
-                } else {
-                    null
                 }
             }
         }
     }
 
     private fun currentPositionMs(): Long {
-        if (!playback.isPlaying) return basePositionMs
         val elapsed = SystemClock.elapsedRealtime() - baseElapsedMs
-        return basePositionMs + (elapsed * playback.speed).toLong()
+        return basePositionMs +
+            ((elapsed * playback.speed).toLong().takeIf { playback.isPlaying } ?: 0L)
     }
 
     // ---- 悬浮窗 View ----
@@ -253,12 +252,9 @@ class DesktopLyricService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = if (style.windowCenterOffsetX == DesktopLyricSettings.UNSET_POSITION) {
-                0
-            } else {
-                style.windowCenterOffsetX
-            }
-            y = if (style.windowY >= 0) style.windowY else dp(DEFAULT_Y_DP)
+            x = style.windowCenterOffsetX
+                .takeUnless { it == DesktopLyricSettings.UNSET_POSITION } ?: 0
+            y = style.windowY.takeIf { it >= 0 } ?: dp(DEFAULT_Y_DP)
         }
 
         // 把手窗：唯一可交互的小窗（约 36dp 高的半透明胶囊），居中悬在歌词上方。左侧拖动区移动两窗，右侧「锁定」点按锁定；
@@ -318,13 +314,11 @@ class DesktopLyricService : Service() {
         }
 
     @Suppress("DEPRECATION")
+    // API 24/25 没有 TYPE_APPLICATION_OVERLAY，旧类型在有权限时仍可用
     private fun overlayWindowType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            // API 24/25 没有 TYPE_APPLICATION_OVERLAY，旧类型在有权限时仍可用
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            .takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O }
+            ?: WindowManager.LayoutParams.TYPE_PHONE
 
     /** 歌词窗 flags：恒 FLAG_NOT_TOUCHABLE（锁定与否都穿透，
      * 触摸直达底下 App）+ 不抢焦点。锁定与未锁定的区别只在把手窗挂不挂，歌词窗本身永不参与触摸分发。 */
@@ -342,9 +336,8 @@ class DesktopLyricService : Service() {
 
     private fun applyStyle() {
         val lyric = lyricView ?: return
-        if (appliedBackgroundAlpha != style.backgroundAlpha ||
-            appliedStyle != style.style
-        ) {
+        (appliedBackgroundAlpha != style.backgroundAlpha ||
+            appliedStyle != style.style).takeIf { it }?.let { _ ->
             appliedBackgroundAlpha = style.backgroundAlpha
             appliedStyle = style.style
             // 版式真生效：极简无底（透明度设置不参与）、卡片大圆角+描边+
@@ -376,24 +369,28 @@ class DesktopLyricService : Service() {
                         )
                     }
             }
-            if (style.style == DesktopLyricStyle.CARD) {
-                lyric.setPadding(dp(18f), dp(12f), dp(18f), dp(14f))
-            } else {
-                lyric.setPadding(dp(12f), dp(6f), dp(12f), dp(8f))
-            }
+            val (padL, padT, padR, padB) =
+                listOf(18f, 12f, 18f, 14f)
+                    .takeIf { style.style == DesktopLyricStyle.CARD }
+                    ?: listOf(12f, 6f, 12f, 8f)
+            lyric.setPadding(dp(padL), dp(padT), dp(padR), dp(padB))
             // 极简无底靠阴影保可读性，阴影加重；有底时恢复常规阴影
-            val shadow = if (style.style == DesktopLyricStyle.MINIMAL) 8f else 4f
+            val shadow = 8f.takeIf { style.style == DesktopLyricStyle.MINIMAL } ?: 4f
             currentLineView?.setShadowLayer(shadow, 0f, 1f, Color.BLACK)
             nextLineView?.setShadowLayer(shadow, 0f, 1f, Color.BLACK)
         }
-        if (appliedAlign != style.align) {
+        (appliedAlign != style.align).takeIf { it }?.let { _ ->
             appliedAlign = style.align
-            val start = style.align == DesktopLyricAlign.LEFT
-            lyric.gravity = if (start) Gravity.START else Gravity.CENTER_HORIZONTAL
-            currentLineView?.gravity = if (start) Gravity.START else Gravity.CENTER
-            nextLineView?.gravity = if (start) Gravity.START else Gravity.CENTER
+            // 对齐表：下标 = 左对齐 asBit（0 居中 / 1 靠左），容器与两行同表
+            val (containerGravity, lineGravity) = listOf(
+                Gravity.CENTER_HORIZONTAL to Gravity.CENTER,
+                Gravity.START to Gravity.START,
+            )[(style.align == DesktopLyricAlign.LEFT).asBit()]
+            lyric.gravity = containerGravity
+            currentLineView?.gravity = lineGravity
+            nextLineView?.gravity = lineGravity
         }
-        if (appliedFontSizeSp != style.fontSizeSp || appliedTheme != theme) {
+        (appliedFontSizeSp != style.fontSizeSp || appliedTheme != theme).takeIf { it }?.let { _ ->
             appliedFontSizeSp = style.fontSizeSp
             appliedTheme = theme
             currentLineView?.apply {
@@ -408,9 +405,8 @@ class DesktopLyricService : Service() {
         val params = lyricParams ?: return
         val oldX = params.x
         val oldY = params.y
-        if (style.windowCenterOffsetX == DesktopLyricSettings.UNSET_POSITION ||
-            style.windowY < 0
-        ) {
+        (style.windowCenterOffsetX == DesktopLyricSettings.UNSET_POSITION ||
+            style.windowY < 0).takeIf { it }?.let { _ ->
             // 设置页「重置位置」（或从未拖过）：回默认居中位置，不用重启悬浮窗
             params.x = 0
             params.y = dp(DEFAULT_Y_DP)
@@ -419,7 +415,7 @@ class DesktopLyricService : Service() {
         // 锁定切换只增删把手窗；位置变了才 updateViewLayout，
         // 字号/颜色变化靠 WRAP_CONTENT 自行 relayout，不必手动更新
         syncWindows()
-        if (lyricAttached && (params.x != oldX || params.y != oldY)) {
+        (lyricAttached && (params.x != oldX || params.y != oldY)).takeIf { it }?.let { _ ->
             updateLayout(lyric, params)
         }
     }
@@ -463,7 +459,7 @@ class DesktopLyricService : Service() {
     private var dragFramePosted = false
     private val dragFrameCallback = Choreographer.FrameCallback {
         dragFramePosted = false
-        if (!stopping) applyDragPosition()
+        stopping.takeUnless { it }?.let { _ -> applyDragPosition() }
     }
 
     private fun applyDragPosition() {
@@ -472,17 +468,19 @@ class DesktopLyricService : Service() {
         params.y = pendingDragY
         clampLyricPosition()
         positionHandle()
-        lyricView?.let { if (lyricAttached) updateLayout(it, params) }
+        lyricView?.let { lyricAttached.takeIf { it }?.let { _ -> updateLayout(it, params) } }
         val handle = handleView
         val hParams = handleParams
-        if (handle != null && hParams != null && handleAttached) {
-            updateLayout(handle, hParams)
+        handle?.let { h ->
+            hParams?.let { p ->
+                handleAttached.takeIf { it }?.let { _ -> updateLayout(h, p) }
+            }
         }
     }
 
     /** 只有把手的拖动区进这里；歌词窗 NOT_TOUCHABLE，永远收不到触摸。 */
     private fun onDragTouch(event: MotionEvent): Boolean {
-        if (style.locked || stopping) return false
+        (style.locked || stopping).takeIf { it }?.let { _ -> return false }
         val params = lyricParams ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -499,7 +497,7 @@ class DesktopLyricService : Service() {
                     dragStartWindowX + (event.rawX - dragStartRawX).toInt()
                 pendingDragY =
                     dragStartWindowY + (event.rawY - dragStartRawY).toInt()
-                if (!dragFramePosted) {
+                dragFramePosted.takeUnless { it }?.let { _ ->
                     dragFramePosted = true
                     Choreographer.getInstance()
                         .postFrameCallback(dragFrameCallback)
@@ -508,7 +506,7 @@ class DesktopLyricService : Service() {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 // 松手先把最后一帧位置同步落窗，再落盘，不丢尾巴
-                if (dragFramePosted) {
+                dragFramePosted.takeIf { it }?.let { _ ->
                     Choreographer.getInstance()
                         .removeFrameCallback(dragFrameCallback)
                     dragFramePosted = false
@@ -528,35 +526,33 @@ class DesktopLyricService : Service() {
 
     /** 双窗挂载状态的唯一出口：无曲两窗都摘；有曲挂歌词窗，未锁定再挂把手窗，锁定摘把手（全穿透）。 */
     private fun syncWindows() {
-        if (stopping || !hasSong) {
+        (stopping || !hasSong).takeIf { it }?.let { _ ->
             detachLyric()
             detachHandle()
             return
         }
         val lyric = lyricView ?: return
         val params = lyricParams ?: return
-        if (clampLyricPosition() && lyricAttached) updateLayout(lyric, params)
-        if (!lyricAttached && !attach(lyric, params)) {
+        (clampLyricPosition() && lyricAttached).takeIf { it }?.let { _ -> updateLayout(lyric, params) }
+        (!lyricAttached && !attach(lyric, params)).takeIf { it }?.let { _ ->
             onAttachFailed()
             return
         }
         lyricAttached = true
-        if (style.locked) {
+        style.locked.takeIf { it }?.let { _ ->
             detachHandle()
             return
         }
         val handle = handleView ?: return
         val hParams = handleParams ?: return
         val moved = positionHandle()
-        if (!handleAttached) {
-            if (!attach(handle, hParams)) {
+        handleAttached.takeUnless { it }?.let { _ ->
+            attach(handle, hParams).takeUnless { it }?.let { _ ->
                 onAttachFailed()
                 return
             }
             handleAttached = true
-        } else if (moved) {
-            updateLayout(handle, hParams)
-        }
+        } ?: moved.takeIf { it }?.let { _ -> updateLayout(handle, hParams) }
     }
 
     private fun attach(
@@ -580,13 +576,13 @@ class DesktopLyricService : Service() {
     }
 
     private fun detachLyric() {
-        if (!lyricAttached) return
+        lyricAttached.takeUnless { it }?.let { _ -> return }
         lyricView?.let { runCatching { windowManager.removeView(it) } }
         lyricAttached = false
     }
 
     private fun detachHandle() {
-        if (!handleAttached) return
+        handleAttached.takeUnless { it }?.let { _ -> return }
         handleView?.let { runCatching { windowManager.removeView(it) } }
         handleAttached = false
     }
@@ -598,30 +594,26 @@ class DesktopLyricService : Service() {
     // ---- 渲染 ----
 
     private fun render() {
-        val song = playback.currentSong
-        if (song == null) {
-            // 无当前曲：两窗都摘（不挡桌面），Service/通知保留等下一首
+        // 无当前曲：两窗都摘（不挡桌面），Service/通知保留等下一首
+        val song = playback.currentSong ?: run {
             hasSong = false
             syncWindows()
             return
         }
         hasSong = true
         syncWindows()
-        if (stopping) return
+        stopping.takeIf { it }?.let { _ -> return }
         val currentView = currentLineView ?: return
         val nextView = nextLineView ?: return
-        val dimAlpha = if (playback.isPlaying) 1f else 0.84f
-        if (currentView.alpha != dimAlpha) currentView.alpha = dimAlpha
-        if (nextView.alpha != dimAlpha) nextView.alpha = dimAlpha
+        // View.setAlpha 内部同值守卫，无条件赋值即可
+        val dimAlpha = 1f.takeIf { playback.isPlaying } ?: 0.84f
+        currentView.alpha = dimAlpha
+        nextView.alpha = dimAlpha
 
         // 快照与当前曲对不上（切歌瞬间歌词还没跟上）：只显示歌名，不串旧歌词
-        val lyric = if (snapshot.songKey == songKey(song)) {
-            snapshot.lyric
-        } else {
-            null
-        }
+        val lyric = snapshot.lyric.takeIf { snapshot.songKey == songKey(song) }
         val lines = lyric?.lines.orEmpty()
-        if (lines.isEmpty()) {
+        lines.isEmpty().takeIf { it }?.let { _ ->
             clearWordedCache()
             setTextIfChanged(currentView, song.title)
             currentView.setTextColor(style.highlightArgb)
@@ -645,22 +637,24 @@ class DesktopLyricService : Service() {
         val currentLine = lines.getOrNull(activeIndex)
         val nextLine = lines.getOrNull(activeIndex + 1)
 
-        if (currentLine == null) {
+        currentLine?.let { line ->
+            line.words.isEmpty().takeIf { it }?.let { _ ->
+                // 无逐字时间整行高亮：换行才 setText（setTextIfChanged 守卫）
+                clearWordedCache()
+                setTextIfChanged(currentView, line.text)
+                currentView.setTextColor(style.highlightArgb)
+                setTextIfChanged(nextView, secondLineText(line, nextLine))
+            } ?: run {
+                renderWordedLine(currentView, line, position)
+                setTextIfChanged(nextView, secondLineText(line, nextLine))
+            }
+        } ?: run {
             // 前奏：第一行弱显预告，下一行给第二行
             clearWordedCache()
             setTextIfChanged(currentView, lines.first().text)
             currentView.setTextColor(withAlpha(style.textArgb, 0.65f))
             setTextIfChanged(nextView, lines.getOrNull(1)?.text.orEmpty())
             nextView.visibility = secondLineVisibility()
-        } else if (currentLine.words.isEmpty()) {
-            // 无逐字时间整行高亮：换行才 setText（setTextIfChanged 守卫）
-            clearWordedCache()
-            setTextIfChanged(currentView, currentLine.text)
-            currentView.setTextColor(style.highlightArgb)
-            setTextIfChanged(nextView, secondLineText(currentLine, nextLine))
-        } else {
-            renderWordedLine(currentView, currentLine, position)
-            setTextIfChanged(nextView, secondLineText(currentLine, nextLine))
         }
         nextView.setTextColor(withAlpha(style.textArgb, 0.75f))
         // 双行/极简/卡片：第二行恒 VISIBLE + minLines=1，最后一行无下一行时也保留一行高，窗高不塌、
@@ -669,7 +663,7 @@ class DesktopLyricService : Service() {
     }
 
     private fun secondLineVisibility(): Int =
-        if (style.style == DesktopLyricStyle.SINGLE) View.GONE else View.VISIBLE
+        View.GONE.takeIf { style.style == DesktopLyricStyle.SINGLE } ?: View.VISIBLE
 
     /** 第二行内容：译文/罗马音优先且当前行有对应文本时显示它，否则下一行。歌词显示总开关（译文/罗马音）关掉时同样回退下一行，
      * 与播放页同步。 */
@@ -688,7 +682,7 @@ class DesktopLyricService : Service() {
 
     /** 文本没变就不 setText，避免逐帧 relayout 让 WRAP_CONTENT 窗口抖动 */
     private fun setTextIfChanged(view: TextView, text: CharSequence) {
-        if (view.text?.toString() != text.toString()) view.text = text
+        (view.text?.toString() != text.toString()).takeIf { it }?.let { _ -> view.text = text }
     }
 
     /** 逐字高亮（节流版）：换行时才构建 Spannable 并 setText 一次（这也是唯一可能改窗口尺寸的时刻）；
@@ -700,11 +694,12 @@ class DesktopLyricService : Service() {
     ) {
         val key = "${snapshot.songKey}|${line.timeMs}|${line.text}"
         val cached = wordedSpannable
-        if (wordedLineKey != key || cached == null || view.text !== cached) {
-            buildWordedLine(view, line, positionMs)
-            wordedLineKey = key
-            return
-        }
+            ?.takeIf { wordedLineKey == key && view.text === it }
+            ?: run {
+                buildWordedLine(view, line, positionMs)
+                wordedLineKey = key
+                return
+            }
         var ordinal = 0
         var dirty = false
         line.words.forEachIndexed { index, word ->
@@ -716,9 +711,8 @@ class DesktopLyricService : Service() {
             val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
             word.text.forEachIndexed { charIndex, _ ->
                 val color = charColor(progress, charIndex, word.text.length)
-                if (ordinal < wordedSpanColors.size &&
-                    wordedSpanColors[ordinal] != color
-                ) {
+                (ordinal < wordedSpanColors.size &&
+                    wordedSpanColors[ordinal] != color).takeIf { it }?.let { _ ->
                     val old = wordedSpans[ordinal]
                     val start = cached.getSpanStart(old)
                     val spanEnd = cached.getSpanEnd(old)
@@ -737,7 +731,7 @@ class DesktopLyricService : Service() {
                 ordinal++
             }
         }
-        if (dirty) view.invalidate()
+        dirty.takeIf { it }?.let { _ -> view.invalidate() }
     }
 
     private fun buildWordedLine(
@@ -818,9 +812,9 @@ class DesktopLyricService : Service() {
     // ---- 前台通知（开关/锁定入口） ----
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        (Build.VERSION.SDK_INT < Build.VERSION_CODES.O).takeIf { it }?.let { _ -> return }
         val manager = getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        manager.getNotificationChannel(CHANNEL_ID)?.let { _ -> return }
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -850,18 +844,16 @@ class DesktopLyricService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_headset)
             .setContentTitle("桌面歌词已开启")
             .setContentText(
-                if (style.locked) {
-                    "已锁定（全穿透），点「解锁」恢复把手；设置里也能解锁"
-                } else {
-                    "歌词区域触摸穿透；拖动小把手移动，点「锁定」隐藏把手"
-                },
+                "已锁定（全穿透），点「解锁」恢复把手；设置里也能解锁"
+                    .takeIf { style.locked }
+                    ?: "歌词区域触摸穿透；拖动小把手移动，点「锁定」隐藏把手",
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp)
             .addAction(
                 0,
-                if (style.locked) "解锁" else "锁定",
+                "解锁".takeIf { style.locked } ?: "锁定",
                 serviceAction(ACTION_TOGGLE_LOCK, 1),
             )
             .addAction(0, "关闭桌面歌词", serviceAction(ACTION_STOP, 2))

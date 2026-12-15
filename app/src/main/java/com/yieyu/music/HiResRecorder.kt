@@ -104,14 +104,14 @@ class HiResRecorderViewModel @Inject constructor(
         ) == PackageManager.PERMISSION_GRANTED
 
     fun setFormat(format: RecordingFormat) {
-        if (_state.value.isRecording) return
+        _state.value.isRecording.takeIf { it }?.let { _ -> return }
         prefs.edit().putString(KEY_FORMAT, format.name).apply()
         _state.update { it.copy(format = format) }
     }
 
     fun startRecording() {
-        if (_state.value.isRecording) return
-        if (!hasMicPermission()) {
+        _state.value.isRecording.takeIf { it }?.let { _ -> return }
+        hasMicPermission().takeUnless { it }?.let { _ ->
             _state.update { it.copy(message = "没有麦克风权限，录不了") }
             return
         }
@@ -139,17 +139,20 @@ class HiResRecorderViewModel @Inject constructor(
 
     fun togglePause() {
         // 停止收尾中不许再暂停/继续：继续会把已停的 AudioRecord 重新拉起
-        if (!_state.value.isRecording || stopRequested) return
+        (!_state.value.isRecording || stopRequested).takeIf { it }?.let { _ -> return }
         pauseRequested = !pauseRequested
         val recorder = audioRecord
         runCatching {
-            if (pauseRequested) recorder?.stop() else recorder?.startRecording()
+            recorder?.let {
+                pauseRequested.takeIf { paused -> paused }
+                    ?.let { _ -> it.stop() } ?: it.startRecording()
+            }
         }
         _state.update { it.copy(isPaused = pauseRequested) }
     }
 
     fun stopRecording() {
-        if (!_state.value.isRecording) return
+        _state.value.isRecording.takeUnless { it }?.let { _ -> return }
         stopRequested = true
         pauseRequested = false
         // 先停 AudioRecord 解开阻塞中的 read（同暂停路径），
@@ -178,7 +181,8 @@ class HiResRecorderViewModel @Inject constructor(
         generation: Long,
         transform: (HiResRecorderState) -> HiResRecorderState,
     ) {
-        if (generation == sessionGeneration) _state.update(transform)
+        generation.takeIf { it == sessionGeneration }
+            ?.let { _state.update(transform) }
     }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
@@ -201,11 +205,8 @@ class HiResRecorderViewModel @Inject constructor(
             withContext(Dispatchers.Main) {
                 _state.update {
                     it.copy(
-                        message = if (deleted) {
-                            "已删除 ${item.file.name}"
-                        } else {
-                            "删除失败：${item.file.name}"
-                        },
+                        message = "已删除 ${item.file.name}".takeIf { deleted }
+                            ?: "删除失败：${item.file.name}",
                     )
                 }
                 refreshList()
@@ -220,11 +221,9 @@ class HiResRecorderViewModel @Inject constructor(
                     (file.extension.equals("wav", true) ||
                         file.extension.equals("flac", true))
             }?.map { file ->
-                val format = if (file.extension.equals("flac", true)) {
-                    RecordingFormat.FLAC
-                } else {
-                    RecordingFormat.WAV
-                }
+                val format = RecordingFormat.FLAC
+                    .takeIf { file.extension.equals("flac", true) }
+                    ?: RecordingFormat.WAV
                 RecordingItem(
                     file = file,
                     format = format,
@@ -283,10 +282,10 @@ class HiResRecorderViewModel @Inject constructor(
             val chunkFrames = RecorderAudio.SAMPLE_RATE / 10 // 100ms 一块
             val samples = ShortArray(chunkFrames * channels)
             file.outputStream().buffered().use { sink ->
-                val flac = if (format == RecordingFormat.FLAC) {
+                val flac = format.takeIf { it == RecordingFormat.FLAC }?.let {
                     FlacEncoder(sink, RecorderAudio.SAMPLE_RATE, channels)
                         .apply { writeHeader() }
-                } else {
+                } ?: run {
                     sink.write(
                         RecorderAudio.wavHeader(
                             RecorderAudio.SAMPLE_RATE, channels, 0L,
@@ -313,9 +312,7 @@ class HiResRecorderViewModel @Inject constructor(
                     }
                     if (read == 0) continue
                     val frames = read / channels
-                    if (flac != null) {
-                        flac.writeSamples(samples, frames)
-                    } else {
+                    flac?.let { it.writeSamples(samples, frames) } ?: run {
                         var offset = 0
                         for (i in 0 until frames * channels) {
                             val sample = samples[i]
@@ -352,27 +349,30 @@ class HiResRecorderViewModel @Inject constructor(
             }
         } catch (e: Exception) {
             val file = outputFile
-            if (file != null && framesWritten > RecorderAudio.SAMPLE_RATE) {
-                // 录了超过 1 秒才失败：保留已录内容并回填头，如实说明
-                runCatching { patchHeader(file, format, framesWritten, channels) }
-                updateSessionState(generation) {
-                    it.copy(
-                        message = "录音中断（${e.message ?: "未知错误"}），" +
-                            "已录部分保存在 ${file.name}",
-                    )
+            file?.takeIf { framesWritten > RecorderAudio.SAMPLE_RATE }
+                ?.let { kept ->
+                    // 录了超过 1 秒才失败：保留已录内容并回填头，如实说明
+                    runCatching {
+                        patchHeader(kept, format, framesWritten, channels)
+                    }
+                    updateSessionState(generation) {
+                        it.copy(
+                            message = "录音中断（${e.message ?: "未知错误"}），" +
+                                "已录部分保存在 ${kept.name}",
+                        )
+                    }
+                } ?: run {
+                    file?.delete()
+                    updateSessionState(generation) {
+                        it.copy(message = "录音失败：${e.message ?: "未知错误"}")
+                    }
                 }
-            } else {
-                file?.delete()
-                updateSessionState(generation) {
-                    it.copy(message = "录音失败：${e.message ?: "未知错误"}")
-                }
-            }
         } finally {
             runCatching { recorder?.stop() }
             runCatching { recorder?.release() }
             // 只清自己那台：新会话已接管字段时旧线程不能把它抹掉
             audioRecord = audioRecord.takeUnless { it === recorder }
-            if (!stopRequested && generation == sessionGeneration) {
+            (!stopRequested && generation == sessionGeneration).takeIf { it }?.let { _ ->
                 // 线程自己失败退出：同步状态，别让界面以为还在录
                 _state.update {
                     it.copy(isRecording = false, isPaused = false)
@@ -383,39 +383,40 @@ class HiResRecorderViewModel @Inject constructor(
     }
 
     /** 先立体声后单声道；都打不开返回 null */
-    private fun createAudioRecord(): Pair<AudioRecord, Int>? {
-        for (channels in listOf(2, 1)) {
-            val channelMask = if (channels == 2) {
-                AudioFormat.CHANNEL_IN_STEREO
-            } else {
-                AudioFormat.CHANNEL_IN_MONO
-            }
+    private fun createAudioRecord(): Pair<AudioRecord, Int>? =
+        // 声道掩码表：下标 = channels - 1（1 单声道 / 2 立体声），先立体声后单声道
+        listOf(2, 1).firstNotNullOfOrNull { channels ->
+            val channelMask = listOf(
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.CHANNEL_IN_STEREO,
+            )[channels - 1]
             val minBuffer = AudioRecord.getMinBufferSize(
                 RecorderAudio.SAMPLE_RATE,
                 channelMask,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            if (minBuffer <= 0) continue
-            val recorder = runCatching {
-                AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.MIC)
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(RecorderAudio.SAMPLE_RATE)
-                            .setChannelMask(channelMask)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .build(),
-                    )
-                    .setBufferSizeInBytes(minBuffer * 2)
-                    .build()
-            }.getOrNull() ?: continue
-            if (recorder.state == AudioRecord.STATE_INITIALIZED) {
-                return recorder to channels
+            minBuffer.takeIf { it > 0 }?.let { bufferSize ->
+                val recorder = runCatching {
+                    AudioRecord.Builder()
+                        .setAudioSource(MediaRecorder.AudioSource.MIC)
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(RecorderAudio.SAMPLE_RATE)
+                                .setChannelMask(channelMask)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .build(),
+                        )
+                        .setBufferSizeInBytes(bufferSize * 2)
+                        .build()
+                }.getOrNull()
+                recorder?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                    ?.let { it to channels }
+                    .also { created ->
+                        // 没建成的那台要释放，不能只靠 GC
+                        created ?: recorder?.let { runCatching { it.release() } }
+                    }
             }
-            runCatching { recorder.release() }
         }
-        return null
-    }
 
     private fun patchHeader(
         file: File,

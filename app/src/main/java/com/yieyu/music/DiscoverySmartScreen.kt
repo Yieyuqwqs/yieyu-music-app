@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongHealth
 import com.yieyu.core.domain.model.TimeCapsule
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -191,9 +192,13 @@ private fun LyricSearchSection(
                 enabled = !state.searching && fragment.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (state.searching) "跨平台搜索并校验歌词中…" else "搜歌词")
+                Text(
+                    listOf("搜歌词", "跨平台搜索并校验歌词中…")[
+                        state.searching.asBit()
+                    ],
+                )
             }
-            if (state.searching) {
+            state.searching.takeIf { it }?.let {
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -208,24 +213,25 @@ private fun LyricSearchSection(
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.error)
             }
-            if (result != null) {
+            result?.let { result ->
                 Spacer(Modifier.height(8.dp))
                 SectionHint(
                     "已搜：${result.searchedPlatforms.joinToString("、") { it.label }}" +
-                        if (result.failedPlatforms.isNotEmpty()) {
-                            "；失败：${result.failedPlatforms.joinToString("、") { it.label }}"
-                        } else {
-                            ""
-                        },
+                        result.failedPlatforms.takeIf { it.isNotEmpty() }
+                            ?.let { failed ->
+                                "；失败：" +
+                                    failed.joinToString("、") { it.label }
+                            }.orEmpty(),
                 )
-                if (result.verified.isEmpty() && result.unverified.isEmpty()) {
+                (result.verified.isEmpty() && result.unverified.isEmpty())
+                    .takeIf { it }?.let {
                     Text(
                         "没有找到歌词里含这句的歌。换一句更完整的歌词，或检查有没有记错字。",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
-                if (result.verified.isNotEmpty()) {
+                result.verified.isNotEmpty().takeIf { it }?.let {
                     Text(
                         "已校验命中 · ${result.verified.size} 首",
                         style = MaterialTheme.typography.titleSmall,
@@ -235,7 +241,7 @@ private fun LyricSearchSection(
                 }
             }
         }
-        if (result != null) {
+        result?.let { result ->
             val verifiedSongs = result.verified.map { it.song }
             itemsIndexed(
                 result.verified,
@@ -259,7 +265,7 @@ private fun LyricSearchSection(
                     )
                 }
             }
-            if (result.unverified.isNotEmpty()) {
+            result.unverified.isNotEmpty().takeIf { it }?.let {
                 item {
                     Text(
                         "未校验 · ${result.unverified.size} 首（平台无歌词或取词失败，" +
@@ -349,11 +355,10 @@ private fun DeadSongSection(
                     Surface(
                         onClick = { scopeKey = scope.first },
                         shape = RoundedCornerShape(50),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                            MaterialTheme.colorScheme.primaryContainer,
+                        )[isSelected.asBit()],
                     ) {
                         Text(
                             "${scope.second} · ${scope.third.size}",
@@ -363,11 +368,11 @@ private fun DeadSongSection(
                     }
                 }
             }
-            if (state.scanning) {
+            state.scanning.takeIf { it }?.let {
                 LinearProgressIndicator(
                     progress = {
-                        if (state.total == 0) 0f
-                        else state.done.toFloat() / state.total
+                        state.total.takeIf { it > 0 }
+                            ?.let { state.done.toFloat() / it } ?: 0f
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -380,7 +385,8 @@ private fun DeadSongSection(
                     onClick = viewModel::cancelDeadScan,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("取消检测") }
-            } else {
+            }
+            state.scanning.takeUnless { it }?.let {
                 Button(
                     onClick = {
                         viewModel.scanDead(selected.second, selected.third)
@@ -389,11 +395,10 @@ private fun DeadSongSection(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (selected.third.isEmpty()) {
-                            "这个范围里还没有歌"
-                        } else {
-                            "开始检测「${selected.second}」"
-                        },
+                        listOf(
+                            "开始检测「${selected.second}」",
+                            "这个范围里还没有歌",
+                        )[selected.third.isEmpty().asBit()],
                     )
                 }
             }
@@ -427,20 +432,19 @@ private fun DeadSongSection(
                 Text(
                     status,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (item.health == SongHealth.UNRESOLVABLE &&
-                        item.replacedBy == null
-                    ) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        MaterialTheme.colorScheme.error,
+                    )[
+                        (item.health == SongHealth.UNRESOLVABLE &&
+                            item.replacedBy == null).asBit()
+                    ],
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 12.dp, top = 2.dp),
                 )
-                if (item.health == SongHealth.UNRESOLVABLE &&
-                    item.replacedBy == null
-                ) {
+                (item.health == SongHealth.UNRESOLVABLE &&
+                    item.replacedBy == null).takeIf { it }?.let {
                     when {
                         item.candidatesLoading -> Text(
                             "正在其他平台找同曲候选…",
@@ -553,11 +557,10 @@ private fun PaceSection(
                     Surface(
                         onClick = { tolerance = tol },
                         shape = RoundedCornerShape(50),
-                        color = if (tolerance == tol) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                            MaterialTheme.colorScheme.primaryContainer,
+                        )[(tolerance == tol).asBit()],
                     ) {
                         Text(
                             "容差 ±$tol",
@@ -584,15 +587,18 @@ private fun PaceSection(
                             "（${result.coveragePercent}%）· " +
                             "步频 ${result.targetCadence}±${result.tolerance} 内 " +
                             "${result.tracks.size} 首。" +
-                            if (result.analyzedCount == 0) {
-                                "还没有分析数据：正常听歌时会自动分析，攒够再来组单。"
-                            } else if (result.tracks.isEmpty()) {
-                                "这个步频附近没有已分析的歌，调大容差或换个步频试试。"
-                            } else {
-                                ""
-                            },
+                            // 覆盖提示表：0 有歌 / 1 有分析没歌 / 2 没分析
+                            listOf(
+                                "",
+                                "这个步频附近没有已分析的歌，调大容差或换个步频试试。",
+                                "还没有分析数据：正常听歌时会自动分析，攒够再来组单。",
+                            )[
+                                (result.analyzedCount == 0).asBit() * 2 +
+                                    (result.analyzedCount > 0 &&
+                                        result.tracks.isEmpty()).asBit()
+                            ],
                     )
-                    if (result.tracks.isNotEmpty()) {
+                    result.tracks.isNotEmpty().takeIf { it }?.let {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
@@ -616,7 +622,7 @@ private fun PaceSection(
                 }
             }
         }
-        if (result != null) {
+        result?.let { result ->
             val songs = result.tracks.map { it.song }
             itemsIndexed(
                 result.tracks,
@@ -674,8 +680,10 @@ private fun CapsuleSection(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         onMessage(
-            if (granted) "通知已开启，胶囊到期会提醒你"
-            else "通知没开启：到期时只能在 App 内看到提醒",
+            listOf(
+                "通知没开启：到期时只能在 App 内看到提醒",
+                "通知已开启，胶囊到期会提醒你",
+            )[granted.asBit()],
         )
     }
 
@@ -705,7 +713,7 @@ private fun CapsuleSection(
                     "到期后一小时窗口内通知）。这是仪式感不是保险箱：" +
                     "本机与备份里都是明文快照。胶囊随备份导出/覆盖恢复。",
             )
-            if (due.isNotEmpty()) {
+            due.isNotEmpty().takeIf { it }?.let {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -718,7 +726,7 @@ private fun CapsuleSection(
                     )
                 }
             }
-            if (!notificationGranted) {
+            notificationGranted.takeUnless { it }?.let {
                 OutlinedButton(
                     onClick = {
                         notificationLauncher.launch(
@@ -765,11 +773,10 @@ private fun CapsuleSection(
                     Surface(
                         onClick = { sourceKey = source.first },
                         shape = RoundedCornerShape(50),
-                        color = if (source.first == selectedSource.first) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                            MaterialTheme.colorScheme.primaryContainer,
+                        )[(source.first == selectedSource.first).asBit()],
                     ) {
                         Text(
                             "${source.second} · ${source.third.size}",
@@ -814,7 +821,7 @@ private fun CapsuleSection(
                         unlockAtMs = unlockAtMs,
                     )
                     onMessage(message)
-                    if (message.startsWith("已封存")) {
+                    message.startsWith("已封存").takeIf { it }?.let {
                         name = ""
                         note = ""
                     }
@@ -823,11 +830,10 @@ private fun CapsuleSection(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    if (selectedSource.third.isEmpty()) {
-                        "选的歌单是空的，没法封存"
-                    } else {
-                        "封存 ${selectedSource.third.size} 首"
-                    },
+                    listOf(
+                        "封存 ${selectedSource.third.size} 首",
+                        "选的歌单是空的，没法封存",
+                    )[selectedSource.third.isEmpty().asBit()],
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -836,7 +842,7 @@ private fun CapsuleSection(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (capsules.isEmpty()) {
+            capsules.isEmpty().takeIf { it }?.let {
                 SectionHint("还没有胶囊。封存一份歌单，给未来的自己留个惊喜。")
             }
         }
@@ -855,18 +861,18 @@ private fun CapsuleSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (unlocked) {
-                            "已解锁 · ${capsule.songs.size} 首 · " +
-                                dateFormat.format(Date(capsule.unlockAtMs)) + " 到期"
-                        } else {
+                        listOf(
                             "封存中 · ${capsule.songs.size} 首 · " +
                                 dateFormat.format(Date(capsule.unlockAtMs)) +
-                                " 解锁（还差 ${capsule.daysRemaining(now)} 天）"
-                        },
+                                " 解锁（还差 ${capsule.daysRemaining(now)} 天）",
+                            "已解锁 · ${capsule.songs.size} 首 · " +
+                                dateFormat.format(Date(capsule.unlockAtMs)) + " 到期",
+                        )[unlocked.asBit()],
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (unlocked && capsule.note.isNotBlank()) {
+                    (unlocked && capsule.note.isNotBlank())
+                        .takeIf { it }?.let {
                         Text(
                             "「${capsule.note}」",
                             style = MaterialTheme.typography.bodySmall,
@@ -877,15 +883,19 @@ private fun CapsuleSection(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 8.dp),
                     ) {
-                        if (unlocked) {
+                        unlocked.takeIf { it }?.let {
                             Button(onClick = {
                                 viewModel.playCapsule(capsule)?.let(onMessage)
                             }) { Text("播放全部") }
                             OutlinedButton(onClick = {
                                 expandedId =
-                                    if (expandedId == capsule.id) null else capsule.id
+                                    capsule.id.takeUnless { expandedId == capsule.id }
                             }) {
-                                Text(if (expandedId == capsule.id) "收起" else "看歌曲")
+                                Text(
+                                    listOf("看歌曲", "收起")[
+                                        (expandedId == capsule.id).asBit()
+                                    ],
+                                )
                             }
                             OutlinedButton(onClick = {
                                 onMessage(
@@ -899,7 +909,8 @@ private fun CapsuleSection(
                             Text("删除")
                         }
                     }
-                    if (unlocked && expandedId == capsule.id) {
+                    (unlocked && expandedId == capsule.id)
+                        .takeIf { it }?.let {
                         capsule.songs.forEach { song ->
                             SongLine(
                                 song = song,
@@ -923,12 +934,11 @@ private fun CapsuleSection(
             title = { Text("删除胶囊？") },
             text = {
                 Text(
-                    if (capsule.isUnlocked(System.currentTimeMillis())) {
+                    listOf(
+                        "「${capsule.name}」还没解锁，删除后封存的歌就找不回来了。",
                         "「${capsule.name}」会被删除，里面的歌曲快照一并消失" +
-                            "（原歌单不受影响）。"
-                    } else {
-                        "「${capsule.name}」还没解锁，删除后封存的歌就找不回来了。"
-                    },
+                            "（原歌单不受影响）。",
+                    )[capsule.isUnlocked(System.currentTimeMillis()).asBit()],
                 )
             },
             confirmButton = {
@@ -965,9 +975,10 @@ private fun RecognizeSection(
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
+        granted.takeIf { it }?.let {
             viewModel.startRecognition(localState.songs)
-        } else {
+        }
+        granted.takeUnless { it }?.let {
             onMessage("没拿到麦克风权限：识曲需要录一段声音，只在本机匹配不上传")
         }
     }
@@ -975,11 +986,11 @@ private fun RecognizeSection(
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            viewModel.startRecognition(localState.songs)
-        } else {
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        // 识曲启动表：下标 = 已授权 asBit（0 先申请 / 1 直接开始）
+        listOf(
+            { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            { viewModel.startRecognition(localState.songs) },
+        )[granted.asBit()]()
     }
 
     LazyColumn(
@@ -990,7 +1001,8 @@ private fun RecognizeSection(
         item {
             SectionHint(
                 "识别范围如实说：只匹配本地扫描 + 已下载的曲库" +
-                    (if (libraryCount >= 0) "（当前 $libraryCount 首）" else "") +
+                    "（当前 $libraryCount 首）".takeIf { libraryCount >= 0 }
+                        .orEmpty() +
                     "，没有云端识别服务，不认全网歌曲。录音只在本机算指纹，" +
                     "不落盘、不上传。把手机靠近音源、在安静处录 10 秒；" +
                     "首次识别会逐首解码建指纹缓存，可能要等一会儿（进度可见）。" +
@@ -1026,8 +1038,8 @@ private fun RecognizeSection(
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = {
-                            if (current.total == 0) 0f
-                            else current.done.toFloat() / current.total
+                            current.total.takeIf { it > 0 }
+                                ?.let { current.done.toFloat() / it } ?: 0f
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1050,21 +1062,18 @@ private fun RecognizeSection(
                     val recognized = outcome.candidates.filter { it.recognized }
                     SectionHint(
                         "匹配了 ${outcome.matchedCount} 首" +
-                            (if (outcome.libraryCount > outcome.matchedCount +
-                                    outcome.failedCount
-                            ) {
-                                "（本地库共 ${outcome.libraryCount} 首，" +
-                                    "本次上限 ${LocalRecognition.MAX_LIBRARY} 首）"
-                            } else {
-                                ""
-                            }) +
-                            if (outcome.failedCount > 0) {
-                                "；${outcome.failedCount} 首解码失败/太短没能建指纹"
-                            } else {
-                                ""
-                            },
+                            ("（本地库共 ${outcome.libraryCount} 首，" +
+                                "本次上限 ${LocalRecognition.MAX_LIBRARY} 首）")
+                                .takeIf {
+                                    outcome.libraryCount >
+                                        outcome.matchedCount +
+                                        outcome.failedCount
+                                }.orEmpty() +
+                            "；${outcome.failedCount} 首解码失败/太短没能建指纹"
+                                .takeIf { outcome.failedCount > 0 }
+                                .orEmpty(),
                     )
-                    if (recognized.isEmpty()) {
+                    recognized.isEmpty().takeIf { it }?.let {
                         Text(
                             "没认出来：这首歌可能不在本地库里，或录音太吵/太远。" +
                                 "下面是最接近的候选（相似度未达识别阈值，仅供参考）。",
@@ -1080,7 +1089,7 @@ private fun RecognizeSection(
             }
         }
         val done = state as? RecognitionUiState.Done
-        if (done != null) {
+        done?.let { done ->
             val candidateSongs = done.outcome.candidates.map { it.entry.song }
             itemsIndexed(
                 done.outcome.candidates,
@@ -1095,16 +1104,17 @@ private fun RecognizeSection(
                         modifier = Modifier.padding(vertical = 3.dp),
                     )
                     Text(
-                        (if (candidate.recognized) "识别到" else "最接近（未达阈值）") +
+                        listOf("最接近（未达阈值）", "识别到")[
+                            candidate.recognized.asBit()
+                        ] +
                             " · ${candidate.entry.sourceLabel}" +
                             " · 相似度 ${(candidate.similarity * 100).roundToInt()}%" +
                             " · 片段约在原曲 ${candidate.offsetSeconds.roundToInt()} 秒处",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (candidate.recognized) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            MaterialTheme.colorScheme.primary,
+                        )[candidate.recognized.asBit()],
                         modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
                     )
                 }
@@ -1151,8 +1161,10 @@ private fun RadioSection(
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        if (enabled) "开：队列播完自动续相似曲"
-                        else "关：队列照常循环",
+                        listOf(
+                            "关：队列照常循环",
+                            "开：队列播完自动续相似曲",
+                        )[enabled.asBit()],
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1163,25 +1175,25 @@ private fun RadioSection(
                 )
             }
             val seed = playback.currentSong
-            if (seed == null) {
+            (seed == null).takeIf { it }?.let {
                 SectionHint("当前没有在播的歌：先播一首，这里会按它的风格预览续播候选。")
-            } else {
+            }
+            seed?.let { seed ->
                 Text(
                     "当前歌「${seed.title}」· ${seed.artist}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 preview?.let { result ->
                     SectionHint(
-                        if (result.seedAnalyzed) {
-                            "种子歌已有 BPM/调性/能量分析；候选池分析覆盖 " +
-                                "${result.analyzedCount}/${result.poolCount} 首。"
-                        } else {
+                        listOf(
                             "种子歌还没分析数据（听一会儿会自动分析），" +
                                 "现在只能靠同歌手匹配；候选池分析覆盖 " +
-                                "${result.analyzedCount}/${result.poolCount} 首。"
-                        },
+                                "${result.analyzedCount}/${result.poolCount} 首。",
+                            "种子歌已有 BPM/调性/能量分析；候选池分析覆盖 " +
+                                "${result.analyzedCount}/${result.poolCount} 首。",
+                        )[result.seedAnalyzed.asBit()],
                     )
-                    if (result.tracks.isEmpty()) {
+                    result.tracks.isEmpty().takeIf { it }?.let {
                         SectionHint(
                             "没有找到有依据的相似曲：资料库里同歌手太少或分析数据太薄。" +
                                 "多听一会儿攒分析，或收藏更多同风格的歌。",
@@ -1199,7 +1211,8 @@ private fun RadioSection(
                         modifier = Modifier.weight(1f),
                     ) { Text("刷新预览") }
                 }
-                if (preview?.tracks?.isNotEmpty() == true) {
+                (preview?.tracks?.isNotEmpty() == true)
+                    .takeIf { it }?.let {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "续播预览（依据逐首标注）",
@@ -1210,7 +1223,7 @@ private fun RadioSection(
             }
         }
         val previewTracks = preview?.tracks.orEmpty()
-        if (previewTracks.isNotEmpty()) {
+        previewTracks.isNotEmpty().takeIf { it }?.let {
             val songs = previewTracks.map { it.song }
             itemsIndexed(
                 previewTracks,
@@ -1237,7 +1250,7 @@ private fun RadioSection(
             item {
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "最近一次续播（${if (extension.automatic) "自动" else "手动"} · " +
+                    "最近一次续播（${listOf("手动", "自动")[extension.automatic.asBit()]} · " +
                         "按「${extension.seedTitle}」）",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,

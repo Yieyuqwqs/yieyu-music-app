@@ -22,7 +22,7 @@ object CrashHandler {
 
     fun install(context: Context) {
         // 重复 install 会让 handler 链到自己身上自递归，只装一次
-        if (!installed.compareAndSet(false, true)) return
+        installed.compareAndSet(false, true).takeUnless { it }?.let { _ -> return }
         val appContext = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
 
@@ -43,22 +43,18 @@ object CrashHandler {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                         .putExtra(
                             CrashActivity.EXTRA_TRACE,
-                            if (trace.length > MAX_TRACE_EXTRA_CHARS) {
-                                trace.take(MAX_TRACE_EXTRA_CHARS) +
-                                    "\n…（已截断，完整堆栈见 crash 目录的 txt）"
-                            } else {
-                                trace
-                            },
+                            (trace.take(MAX_TRACE_EXTRA_CHARS) +
+                                "\n…（已截断，完整堆栈见 crash 目录的 txt）")
+                                .takeIf { trace.length > MAX_TRACE_EXTRA_CHARS }
+                                ?: trace,
                         ),
                 )
             }
 
             // 保留原行为，但不再让系统弹「屡次停止运行」
-            if (previous != null) {
-                runCatching { previous.uncaughtException(thread, throwable) }
-            } else {
-                android.os.Process.killProcess(android.os.Process.myPid())
-            }
+            previous?.let { handler ->
+                runCatching { handler.uncaughtException(thread, throwable) }
+            } ?: android.os.Process.killProcess(android.os.Process.myPid())
         }
     }
 

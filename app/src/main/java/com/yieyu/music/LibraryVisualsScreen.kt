@@ -60,6 +60,7 @@ import com.yieyu.core.domain.util.ArtistRelationGraph
 import com.yieyu.core.domain.util.CoverWall
 import com.yieyu.core.domain.util.MoodCalendar
 import com.yieyu.core.domain.util.TimelineReplay
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.highlightClickable
@@ -197,7 +198,7 @@ private fun CoverWallPage(
     var filter by rememberSaveable { mutableStateOf<CoverWall.Kind?>(null) }
     val tiles = remember(library) { CoverWall.tiles(library) }
     val shown = remember(tiles, filter) {
-        if (filter == null) tiles else tiles.filter { it.kind == filter }
+        filter?.let { kind -> tiles.filter { it.kind == kind } } ?: tiles
     }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -216,7 +217,7 @@ private fun CoverWallPage(
                 onClick = { filter = CoverWall.Kind.FAVORITE },
             ) { Text("收藏") }
         }
-        if (shown.isEmpty()) {
+        shown.isEmpty().takeIf { it }?.let {
             VisualEmptyHint(
                 when (filter) {
                     CoverWall.Kind.PLAYLIST -> "还没有歌单。建一个歌单，这里就有了第一块砖。"
@@ -224,22 +225,23 @@ private fun CoverWallPage(
                     null -> "墙还空着。收藏几首歌或建个歌单，封面会慢慢贴满。"
                 },
             )
-            return@Column
         }
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Adaptive(112.dp),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalItemSpacing = 10.dp,
-        ) {
-            staggeredItems(shown, key = { it.key }) { tile ->
-                CoverWallTile(tile) {
-                    val playlistId = tile.playlistId
-                    val tileSong = tile.song
-                    when {
-                        playlistId != null -> onOpenPlaylist(playlistId)
-                        tileSong != null -> viewModel.playFrom(library.favorites, tileSong)
+        shown.isNotEmpty().takeIf { it }?.let {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Adaptive(112.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalItemSpacing = 10.dp,
+            ) {
+                staggeredItems(shown, key = { it.key }) { tile ->
+                    CoverWallTile(tile) {
+                        val playlistId = tile.playlistId
+                        val tileSong = tile.song
+                        when {
+                            playlistId != null -> onOpenPlaylist(playlistId)
+                            tileSong != null -> viewModel.playFrom(library.favorites, tileSong)
+                        }
                     }
                 }
             }
@@ -278,11 +280,10 @@ private fun CoverWallTile(tile: CoverWall.Tile, onClick: () -> Unit) {
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp),
             )
             Text(
-                text = if (tile.kind == CoverWall.Kind.PLAYLIST) {
-                    "歌单 · ${tile.subtitle}"
-                } else {
-                    tile.subtitle
-                },
+                text = listOf(
+                    tile.subtitle,
+                    "歌单 · ${tile.subtitle}",
+                )[(tile.kind == CoverWall.Kind.PLAYLIST).asBit()],
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -352,9 +353,9 @@ private fun TimelinePage(viewModel: LibraryExtrasViewModel) {
             event.playCount?.let { "累计听过 $it 次" },
             event.listenedMs?.let { "共听了 ${formatListened(it)}" },
         ).joinToString(" · ")
-        if (detail.isNotEmpty()) {
+        detail.takeIf { it.isNotEmpty() }?.let { shown ->
             Text(
-                text = detail,
+                text = shown,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -450,54 +451,55 @@ private fun RelationsPage(
             .distinctBy { it.source.name to it.id }
         ArtistRelationGraph.fromSongs(songs)
     }
-    if (graph.nodes.size < 2 || graph.edges.isEmpty()) {
+    (graph.nodes.size < 2 || graph.edges.isEmpty()).takeIf { it }?.let {
         VisualEmptyHint(
             "关系还没长出来。收藏或歌单里有合作歌曲、或同一张专辑里" +
                 "出现不同歌手时，这里会把他们连起来。",
         )
-        return
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            ArtistRelationGraphView(graph) { node ->
-                onOpenArtistByRef(node.platform.apiValue, node.artistId, node.name)
+    (graph.nodes.size >= 2 && graph.edges.isNotEmpty()).takeIf { it }?.let {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                ArtistRelationGraphView(graph) { node ->
+                    onOpenArtistByRef(node.platform.apiValue, node.artistId, node.name)
+                }
             }
-        }
-        item {
-            Text(
-                text = "依据：同一首歌里出现的歌手记为合作；出现在同一张专辑里的" +
-                    "不同歌手记为同专辑。数据来自你的收藏、歌单与最近播放，" +
-                    "歌手名按展示串拆分，点节点进歌手页。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        items(graph.edges, key = { "${it.a}|${it.b}|${it.kind}" }) { edge ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            item {
+                Text(
+                    text = "依据：同一首歌里出现的歌手记为合作；出现在同一张专辑里的" +
+                        "不同歌手记为同专辑。数据来自你的收藏、歌单与最近播放，" +
+                        "歌手名按展示串拆分，点节点进歌手页。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(graph.edges, key = { "${it.a}|${it.b}|${it.kind}" }) { edge ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "${edge.a} — ${edge.b}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = edge.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${edge.a} — ${edge.b}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = edge.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }
@@ -558,14 +560,15 @@ internal fun ArtistRelationGraphView(
                         .highlightClickable(shape = CircleShape) { onNodeClick(node) },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (node.avatarUrl != null) {
+                        node.avatarUrl?.let { avatarUrl ->
                             CoverImage(
-                                model = node.avatarUrl,
+                                model = avatarUrl,
                                 contentDescription = node.name,
                                 modifier = Modifier.fillMaxSize(),
                                 shape = CircleShape,
                             )
-                        } else {
+                        }
+                        (node.avatarUrl == null).takeIf { it }?.let {
                             Text(
                                 text = node.name.take(2),
                                 style = MaterialTheme.typography.labelMedium,
@@ -626,7 +629,9 @@ private fun MoodCalendarPage(viewModel: LibraryExtrasViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = {
-                    if (month == 0) { month = 11; year -= 1 } else month -= 1
+                    // 月份回绕：1 月往前退一年，其余只退一月
+                    year -= (month == 0).asBit()
+                    month = (month + 11) % 12
                     selectedDay = null
                 }) {
                     Icon(Icons.Filled.ChevronLeft, contentDescription = "上个月")
@@ -640,7 +645,8 @@ private fun MoodCalendarPage(viewModel: LibraryExtrasViewModel) {
                 )
                 IconButton(
                     onClick = {
-                        if (month == 11) { month = 0; year += 1 } else month += 1
+                        year += (month == 11).asBit()
+                        month = (month + 1) % 12
                         selectedDay = null
                     },
                     enabled = !isCurrentMonth,
@@ -734,7 +740,10 @@ private fun MoodDayCell(
             Text(
                 text = dayOfMonth.toString(),
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = listOf(
+                    FontWeight.Normal,
+                    FontWeight.Bold,
+                )[isToday.asBit()],
                 color = when {
                     selected -> MaterialTheme.colorScheme.onPrimary
                     isFuture -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -743,15 +752,15 @@ private fun MoodDayCell(
             )
             Box(
                 Modifier.padding(top = 3.dp).size(6.dp).background(
-                    color = if (cell.hasNote) {
-                        if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.tertiary
-                        }
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0f)
-                    },
+                    // 圆点颜色表：0 无心情透明 / 1 有心情 / 2 有心情且选中
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0f),
+                        MaterialTheme.colorScheme.tertiary,
+                        MaterialTheme.colorScheme.onPrimary,
+                    )[
+                        cell.hasNote.asBit() +
+                            (cell.hasNote && selected).asBit()
+                    ],
                     shape = CircleShape,
                 ),
             )
@@ -786,10 +795,10 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
             )
             Spacer(Modifier.height(8.dp))
             val note = cell.entry?.moodNote?.takeIf { it.isNotBlank() }
-            if (note != null) {
+            note?.let { note ->
                 Text(text = "「$note」", style = MaterialTheme.typography.bodyLarge)
                 val valence = remember(note) { MoodCalendar.noteValence(note) }
-                if (valence != null) {
+                valence?.let { valence ->
                     Text(
                         text = when {
                             valence > 0.25f -> "字里行间透着一点亮（关键词粗估，仅供参考）"
@@ -801,7 +810,8 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-            } else {
+            }
+            (note == null).takeIf { it }?.let {
                 Text(
                     text = "这天没有写心情。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -810,13 +820,15 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
             }
             val listenedMs = cell.stat?.listenedMs ?: cell.entry?.listenedMs ?: 0L
             val playCount = cell.stat?.playCount ?: cell.entry?.playCount ?: 0
-            if (listenedMs > 0L || playCount > 0) {
+            (listenedMs > 0L || playCount > 0).takeIf { it }?.let {
                 Text(
                     text = "那天听了 ${formatListened(listenedMs)} · $playCount 次",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 8.dp),
                 )
-            } else if (cell.entry == null) {
+            }
+            (listenedMs <= 0L && playCount <= 0 && cell.entry == null)
+                .takeIf { it }?.let {
                 Text(
                     text = "这天也没有听歌记录，安安静静的一天。",
                     style = MaterialTheme.typography.bodySmall,
@@ -826,9 +838,9 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
             }
             val entry = cell.entry
             val topSong = entry?.topSongTitle
-            if (!topSong.isNullOrBlank()) {
+            topSong?.takeIf { it.isNotBlank() }?.let { shown ->
                 Text(
-                    text = "那天最常听：《$topSong》" +
+                    text = "那天最常听：《$shown》" +
                         (entry?.topSongArtist?.let { " · $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

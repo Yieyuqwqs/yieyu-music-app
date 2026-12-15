@@ -111,14 +111,13 @@ class DiscoverySmartViewModel @Inject constructor(
 
     /** 把一批歌存成新歌单，返回提示文案 */
     fun saveAsPlaylist(name: String, songs: List<Song>): String {
-        if (songs.isEmpty()) return "没有可保存的歌曲"
+        songs.isEmpty().takeIf { it }?.let { _ -> return "没有可保存的歌曲" }
         val existing = library.playlists.map { it.name }.toSet()
-        var finalName = name.trim().ifBlank { "智能歌单" }
-        if (finalName in existing) {
-            var suffix = 2
-            while ("$finalName ($suffix)" in existing) suffix++
-            finalName = "$finalName ($suffix)"
-        }
+        val baseName = name.trim().ifBlank { "智能歌单" }
+        // 重名序号序列：原名、(2)、(3)… 取第一个没被占的
+        val finalName = (sequenceOf(baseName) +
+            generateSequence(2) { it + 1 }.map { "$baseName ($it)" })
+            .first { it !in existing }
         val created = library.createPlaylist(finalName)
             ?: return "创建歌单失败：歌单数量可能已达上限"
         val added = library.addAllToPlaylist(created.id, songs)
@@ -142,7 +141,7 @@ class DiscoverySmartViewModel @Inject constructor(
 
     fun searchByLyric(fragment: String) {
         val query = fragment.trim()
-        if (!LyricFragment.isSearchable(query)) {
+        LyricFragment.isSearchable(query).takeUnless { it }?.let { _ ->
             _lyricState.value = LyricSearchUiState(
                 error = "歌词片段太短或太长：输入 ${LyricFragment.MIN_LENGTH}–" +
                     "${LyricFragment.MAX_LENGTH} 个字的片段（比如一整句副歌）",
@@ -188,11 +187,8 @@ class DiscoverySmartViewModel @Inject constructor(
                 scanning = true,
                 total = scoped.size,
                 scopeLabel = scopeLabel,
-                message = if (songs.size > DEAD_MAX_SONGS) {
-                    "共 ${songs.size} 首，本次先检测前 $DEAD_MAX_SONGS 首"
-                } else {
-                    null
-                },
+                message = "共 ${songs.size} 首，本次先检测前 $DEAD_MAX_SONGS 首"
+                    .takeIf { songs.size > DEAD_MAX_SONGS },
             )
             val quality = player.state.value.quality
             val semaphore = Semaphore(DEAD_CONCURRENCY)
@@ -222,10 +218,14 @@ class DiscoverySmartViewModel @Inject constructor(
                         append("疑似失效 $deadCount 首")
                         val skipped = items.size - deadCount -
                             items.count { i -> i.health == SongHealth.PLAYABLE }
-                        if (skipped > 0) append("，跳过 $skipped 首（本地/无直连）")
-                        if (deadCount > 0) {
-                            append("。解析失败也可能是付费/登录/网络原因，替换前请逐首确认")
-                        }
+                        append(
+                            "，跳过 $skipped 首（本地/无直连）"
+                                .takeIf { skipped > 0 }.orEmpty(),
+                        )
+                        append(
+                            "。解析失败也可能是付费/登录/网络原因，替换前请逐首确认"
+                                .takeIf { deadCount > 0 }.orEmpty(),
+                        )
                     },
                 )
             }
@@ -263,8 +263,9 @@ class DiscoverySmartViewModel @Inject constructor(
     /** 给一首疑似失效曲找同曲换源候选（SongMatcher 严格判定） */
     fun findReplacement(item: DeadSongItem) {
         _deadState.update { state ->
-            state.copy(items = state.items.map {
-                if (it.song == item.song) it.copy(candidatesLoading = true) else it
+            state.copy(items = state.items.map { entry ->
+                entry.takeIf { it.song == item.song }
+                    ?.copy(candidatesLoading = true) ?: entry
             })
         }
         viewModelScope.launch {
@@ -276,12 +277,10 @@ class DiscoverySmartViewModel @Inject constructor(
                 emptyList()
             }
             _deadState.update { state ->
-                state.copy(items = state.items.map {
-                    if (it.song == item.song) {
-                        it.copy(candidates = candidates, candidatesLoading = false)
-                    } else {
-                        it
-                    }
+                state.copy(items = state.items.map { entry ->
+                    entry.takeIf { it.song == item.song }
+                        ?.copy(candidates = candidates, candidatesLoading = false)
+                        ?: entry
                 })
             }
         }
@@ -292,11 +291,12 @@ class DiscoverySmartViewModel @Inject constructor(
         val (snapshot, replaced) = DeadSongRepair.replaceEverywhere(
             library.snapshot.value, item.song, candidate.song,
         )
-        if (replaced == 0) return "没找到可替换的位置（可能已被移除）"
+        (replaced == 0).takeIf { it }?.let { _ -> return "没找到可替换的位置（可能已被移除）" }
         library.replaceSnapshot(snapshot)
         _deadState.update { state ->
-            state.copy(items = state.items.map {
-                if (it.song == item.song) it.copy(replacedBy = candidate.song) else it
+            state.copy(items = state.items.map { entry ->
+                entry.takeIf { it.song == item.song }
+                    ?.copy(replacedBy = candidate.song) ?: entry
             })
         }
         return "已把「${item.song.title}」替换为 ${candidate.song.source.label} 版本" +
@@ -340,18 +340,16 @@ class DiscoverySmartViewModel @Inject constructor(
             unlockAtMs = unlockAtMs,
             nowMs = System.currentTimeMillis(),
         ) ?: return "封存失败：名字不能为空、要有歌曲、解锁日期要在未来"
-        return if (capsuleStore.add(capsule)) {
-            "已封存「${capsule.name}」· ${capsule.songs.size} 首，到期前不可见"
-        } else {
-            "封存失败：胶囊数量已达上限（${TimeCapsules.MAX_CAPSULES} 只）"
-        }
+        return "已封存「${capsule.name}」· ${capsule.songs.size} 首，到期前不可见"
+            .takeIf { capsuleStore.add(capsule) }
+            ?: "封存失败：胶囊数量已达上限（${TimeCapsules.MAX_CAPSULES} 只）"
     }
 
     fun removeCapsule(capsule: TimeCapsule) = capsuleStore.remove(capsule.id)
 
     /** 播放已解锁胶囊；未解锁直接拒绝（界面纪律之外再守一层） */
     fun playCapsule(capsule: TimeCapsule): String? {
-        if (!capsule.isUnlocked(System.currentTimeMillis())) {
+        (!capsule.isUnlocked(System.currentTimeMillis())).takeIf { it }?.let { _ ->
             return "还没到解锁时间，胶囊里的歌不可见也不可播"
         }
         playAll(capsule.songs)
@@ -384,29 +382,29 @@ class DiscoverySmartViewModel @Inject constructor(
                 ) { level ->
                     _recognitionState.value = RecognitionUiState.Recording(level)
                 }
-                if (recorded == null) {
+                val recordedPair = recorded ?: run {
                     _recognitionState.value = RecognitionUiState.Failed(
                         "录音失败：麦克风可能被占用，或录得太短。再试一次",
                     )
                     return@launch
                 }
-                val (pcm, sampleRate) = recorded
+                val (pcm, sampleRate) = recordedPair
                 val rms = sqrt(pcm.sumOf { (it * it).toDouble() } / pcm.size)
-                if (rms < SILENCE_RMS) {
+                (rms < SILENCE_RMS).takeIf { it }?.let { _ ->
                     _recognitionState.value = RecognitionUiState.Failed(
                         "几乎没录到声音：把手机靠近音源、在安静处再试",
                     )
                     return@launch
                 }
                 val fingerprint = AudioFingerprint.compute(pcm, sampleRate)
-                if (fingerprint.size < AudioFingerprint.MIN_SNIPPET_FRAMES) {
+                (fingerprint.size < AudioFingerprint.MIN_SNIPPET_FRAMES).takeIf { it }?.let { _ ->
                     _recognitionState.value = RecognitionUiState.Failed(
                         "录音片段太短，没法识别",
                     )
                     return@launch
                 }
                 val entries = recognition.libraryEntries(localSongs)
-                if (entries.isEmpty()) {
+                entries.isEmpty().takeIf { it }?.let { _ ->
                     _recognitionState.value = RecognitionUiState.Failed(
                         "本地库是空的：先扫描本地目录或下载几首歌，识曲只认本地库",
                     )

@@ -59,7 +59,7 @@ class DlnaViewModel @Inject constructor(
     val playbackState = player.state
 
     fun discover(context: android.content.Context) {
-        if (_discovery.value.discovering) return
+        _discovery.value.discovering.takeIf { it }?.let { _ -> return }
         _discovery.update { it.copy(discovering = true, error = null, message = null) }
         viewModelScope.launch {
             runCatching { DlnaClient(context).discover() }
@@ -134,7 +134,7 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
             onClick = { viewModel.discover(context) },
             enabled = !discovery.discovering,
         ) {
-            Text(if (discovery.discovering) "正在发现渲染器…" else "发现渲染器")
+            Text("正在发现渲染器…".takeIf { discovery.discovering } ?: "发现渲染器")
         }
         discovery.renderers.forEach { renderer ->
             Row(
@@ -147,10 +147,8 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                         text = listOfNotNull(
                             renderer.manufacturer,
                             DlnaProtocol.hostOf(renderer.descriptionUrl),
-                            if (renderer.avTransportControlUrl == null) {
-                                "未声明 AVTransport，投不了"
-                            } else {
-                                null
+                            "未声明 AVTransport，投不了".takeIf {
+                                renderer.avTransportControlUrl == null
                             },
                         ).joinToString(" · "),
                         fontFamily = FontFamily.Monospace,
@@ -165,21 +163,17 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                         playback.currentSong != null,
                 ) {
                     Text(
-                        if (cast.renderer?.descriptionUrl ==
-                            renderer.descriptionUrl
-                        ) {
-                            "重新投屏"
-                        } else {
-                            "投屏"
-                        },
+                        "重新投屏".takeIf {
+                            cast.renderer?.descriptionUrl ==
+                                renderer.descriptionUrl
+                        } ?: "投屏",
                     )
                 }
             }
         }
-        if (discovery.discoveredOnce &&
+        (discovery.discoveredOnce &&
             discovery.renderers.isEmpty() &&
-            !discovery.discovering
-        ) {
+            !discovery.discovering).takeIf { it }?.let { _ ->
             SettingsNote("没有可用渲染器（原因见上方提示，确认同 WiFi 且设备支持 DLNA）。")
         }
         discovery.message?.let { SettingsNote(it) }
@@ -198,17 +192,16 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                     remoteProgressLabel(cast),
             )
             Row {
-                if (cast.remoteState == DlnaProtocol.TransportState.PAUSED) {
+                (cast.remoteState == DlnaProtocol.TransportState.PAUSED)
+                    .takeIf { it }?.let { _ ->
                     TextButton(
                         onClick = { viewModel.resumeRenderer() },
                         enabled = !cast.busy,
                     ) { Text("恢复渲染器") }
-                } else {
-                    TextButton(
-                        onClick = { viewModel.pauseRenderer() },
-                        enabled = !cast.busy,
-                    ) { Text("暂停渲染器") }
-                }
+                } ?: TextButton(
+                    onClick = { viewModel.pauseRenderer() },
+                    enabled = !cast.busy,
+                ) { Text("暂停渲染器") }
                 TextButton(
                     onClick = { viewModel.stopCast() },
                     enabled = !cast.busy,
@@ -217,7 +210,7 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                     Text("暂停本机")
                 }
             }
-            if (renderer.renderingControlUrl != null) {
+            renderer.renderingControlUrl?.let { _ ->
                 Text("渲染器音量", style = MaterialTheme.typography.bodyMedium)
                 CapsuleSlider(
                     value = cast.volumePercent,
@@ -227,9 +220,7 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                     },
                     valueRange = 0f..100f,
                 )
-            } else {
-                SettingsNote("这台渲染器不支持远程调音量，请用设备遥控器。")
-            }
+            } ?: SettingsNote("这台渲染器不支持远程调音量，请用设备遥控器。")
             Text(
                 "投屏队列（点一首立即切到电视播）",
                 style = MaterialTheme.typography.bodyMedium,
@@ -247,14 +238,12 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = (if (index == cast.index) "▶ " else "") +
+                                text = ("▶ ".takeIf { index == cast.index } ?: "") +
                                     "${index + 1}. ${song.title}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (index == cast.index) {
-                                    tokens.accent
-                                } else {
-                                    tokens.onBackground
-                                },
+                                color = tokens.accent
+                                    .takeIf { index == cast.index }
+                                    ?: tokens.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -269,7 +258,7 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                         TextButton(
                             onClick = { viewModel.castQueueIndex(index) },
                             enabled = !cast.busy && index != cast.index,
-                        ) { Text(if (index == cast.index) "投屏中" else "点播") }
+                        ) { Text("投屏中".takeIf { index == cast.index } ?: "点播")}
                     }
                 }
             }
@@ -296,14 +285,12 @@ private fun remoteStateLabel(state: DlnaProtocol.TransportState): String =
     }
 
 private fun remoteProgressLabel(cast: DlnaCastState): String {
-    if (cast.remotePositionMs < 0L) return ""
+    (cast.remotePositionMs < 0L).takeIf { it }?.let { _ -> return "" }
     fun clock(ms: Long): String {
         val totalSec = (ms / 1_000L).coerceAtLeast(0L)
         return "%d:%02d".format(totalSec / 60, totalSec % 60)
     }
-    return if (cast.remoteDurationMs > 0L) {
-        " · ${clock(cast.remotePositionMs)}/${clock(cast.remoteDurationMs)}"
-    } else {
-        " · ${clock(cast.remotePositionMs)}"
-    }
+    return " · ${clock(cast.remotePositionMs)}/${clock(cast.remoteDurationMs)}"
+        .takeIf { cast.remoteDurationMs > 0L }
+        ?: " · ${clock(cast.remotePositionMs)}"
 }

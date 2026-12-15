@@ -21,6 +21,7 @@ import com.yieyu.core.domain.model.FocusRecord
 import com.yieyu.core.domain.model.FocusSoundMode
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.domain.util.asBit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Calendar
 import javax.inject.Inject
@@ -88,10 +89,10 @@ class FocusController @Inject constructor(
 
     /** App 启动时调：恢复被进程回收打断的专注会话 */
     fun start() {
-        if (started) return
+        started.takeIf { it }?.let { _ -> return }
         started = true
         val endAtWallMs = prefs.getLong(KEY_ACTIVE_END_AT, 0L)
-        if (endAtWallMs <= 0L) return
+        (endAtWallMs <= 0L).takeIf { it }?.let { _ -> return }
         val plannedMinutes = prefs.getInt(KEY_ACTIVE_MINUTES, 25)
         val mode = runCatching {
             FocusSoundMode.valueOf(prefs.getString(KEY_ACTIVE_MODE, null) ?: "")
@@ -99,7 +100,7 @@ class FocusController @Inject constructor(
         val label = prefs.getString(KEY_ACTIVE_LABEL, "") ?: ""
         val nowWallMs = System.currentTimeMillis()
         plannedMs = plannedMinutes * 60_000L
-        if (nowWallMs >= endAtWallMs) {
+        (nowWallMs >= endAtWallMs).takeIf { it }?.let { _ ->
             // 期间进程被杀且已过点：补记完成并提醒，不假装响过
             accumulatedMs = plannedMs
             _state.value = _state.value.copy(
@@ -132,9 +133,9 @@ class FocusController @Inject constructor(
         songs: List<Song>? = null,
         soundLabel: String = "",
     ): Boolean {
-        if (_state.value.running) return false
-        if (minutes !in FocusLogic.DURATIONS_MINUTES) return false
-        if (mode == FocusSoundMode.PLAYLIST && songs.isNullOrEmpty()) return false
+        _state.value.running.takeIf { it }?.let { _ -> return false }
+        (minutes !in FocusLogic.DURATIONS_MINUTES).takeIf { it }?.let { _ -> return false }
+        (mode == FocusSoundMode.PLAYLIST && songs.isNullOrEmpty()).takeIf { it }?.let { _ -> return false }
         plannedMs = minutes * 60_000L
         accumulatedMs = 0L
         segmentStartElapsedMs = SystemClock.elapsedRealtime()
@@ -159,13 +160,12 @@ class FocusController @Inject constructor(
 
     fun pause() {
         val current = _state.value
-        if (!current.running || current.paused) return
+        (!current.running || current.paused).takeIf { it }?.let { _ -> return }
         accumulatedMs = focusedMsNow()
         tickJob?.cancel()
         noisePlayer?.pause()
-        if (current.mode == FocusSoundMode.PLAYLIST ||
-            current.mode == FocusSoundMode.KEEP_CURRENT
-        ) {
+        (current.mode == FocusSoundMode.PLAYLIST ||
+            current.mode == FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let { _ ->
             player.pause()
         }
         _state.value = current.copy(
@@ -178,7 +178,7 @@ class FocusController @Inject constructor(
 
     fun resume() {
         val current = _state.value
-        if (!current.running || !current.paused) return
+        (!current.running || !current.paused).takeIf { it }?.let { _ -> return }
         segmentStartElapsedMs = SystemClock.elapsedRealtime()
         _state.value = current.copy(paused = false)
         persistActive()
@@ -194,7 +194,7 @@ class FocusController @Inject constructor(
 
     /** 提前结束：实际专注时长照记（不抹掉），不算完成 */
     fun cancel() {
-        if (!_state.value.running) return
+        _state.value.running.takeUnless { it }?.let { _ -> return }
         finish(completed = false, restoredAfterDeath = false)
     }
 
@@ -213,20 +213,18 @@ class FocusController @Inject constructor(
         records?.let { editor.putString(KEY_RECORDS, FocusLogic.encode(it)) }
         editor.apply()
         val current = _state.value
+        // 运行中锁定表：下标 = running asBit（0 可编辑 / 1 保持当前）
+        val editableMinutes = minutes
+            ?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
+            ?: current.plannedMinutes
+        val runningBit = current.running.asBit()
         _state.value = current.copy(
-            plannedMinutes = if (current.running) {
-                current.plannedMinutes
-            } else {
-                minutes?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
-                    ?: current.plannedMinutes
-            },
-            remainingMs = if (current.running) {
-                current.remainingMs
-            } else {
-                (minutes?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
-                    ?: current.plannedMinutes) * 60_000L
-            },
-            mode = if (current.running) current.mode else mode ?: current.mode,
+            plannedMinutes = listOf(editableMinutes, current.plannedMinutes)[runningBit],
+            remainingMs = listOf(
+                editableMinutes * 60_000L,
+                current.remainingMs,
+            )[runningBit],
+            mode = listOf(mode ?: current.mode, current.mode)[runningBit],
             records = records ?: current.records,
         )
     }
@@ -237,8 +235,7 @@ class FocusController @Inject constructor(
 
     private fun focusedMsNow(): Long {
         val current = _state.value
-        if (!current.running) return accumulatedMs
-        if (current.paused) return accumulatedMs
+        (!current.running || current.paused).takeIf { it }?.let { _ -> return accumulatedMs }
         val segment = SystemClock.elapsedRealtime() - segmentStartElapsedMs
         return (accumulatedMs + segment).coerceIn(0L, plannedMs)
     }
@@ -261,12 +258,11 @@ class FocusController @Inject constructor(
 
     private fun finish(completed: Boolean, restoredAfterDeath: Boolean) {
         val current = _state.value
-        val focused = if (completed) plannedMs else focusedMsNow()
+        val focused = plannedMs.takeIf { completed } ?: focusedMsNow()
         tickJob?.cancel()
         stopSound()
-        if (current.mode == FocusSoundMode.PLAYLIST ||
-            current.mode == FocusSoundMode.KEEP_CURRENT
-        ) {
+        (current.mode == FocusSoundMode.PLAYLIST ||
+            current.mode == FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let { _ ->
             player.pause()
         }
         clearActive()
@@ -279,11 +275,9 @@ class FocusController @Inject constructor(
             completed = completed,
             endedAtMs = nowWallMs,
         )
-        val records = if (focused > 0L) {
-            FocusLogic.sanitize(current.records + record)
-        } else {
-            current.records
-        }
+        val records = focused.takeIf { it > 0L }
+            ?.let { FocusLogic.sanitize(current.records + record) }
+            ?: current.records
         prefs.edit().putString(KEY_RECORDS, FocusLogic.encode(records)).apply()
 
         val message = when {
@@ -299,7 +293,7 @@ class FocusController @Inject constructor(
             records = records,
             lastMessage = message,
         )
-        if (completed) {
+        completed.takeIf { it }?.let { _ ->
             notifyFinished(current.plannedMinutes)
             vibratePattern()
         }
@@ -314,18 +308,13 @@ class FocusController @Inject constructor(
         resumePlayback: Boolean,
     ) {
         when (mode) {
-            FocusSoundMode.PLAYLIST -> {
-                if (!songs.isNullOrEmpty()) {
-                    // setQueue 本身即起播；再 play(首曲) 在同曲时会 toggle 成暂停
-                    player.setQueue(songs, 0)
-                } else if (resumePlayback) {
-                    // 进程恢复：队列还在就续播，没有就只计时（界面文案已说明）
-                    player.resume()
-                }
-            }
-            FocusSoundMode.KEEP_CURRENT -> {
-                if (resumePlayback) player.resume()
-            }
+            FocusSoundMode.PLAYLIST ->
+                // setQueue 本身即起播；再 play(首曲) 在同曲时会 toggle 成暂停。
+                // 进程恢复无歌单时队列还在就续播，没有就只计时（界面文案已说明）
+                songs?.takeIf { it.isNotEmpty() }?.let { player.setQueue(it, 0) }
+                    ?: resumePlayback.takeIf { it }?.let { player.resume() }
+            FocusSoundMode.KEEP_CURRENT ->
+                resumePlayback.takeIf { it }?.let { player.resume() }
             FocusSoundMode.WHITE_NOISE,
             FocusSoundMode.PINK_NOISE,
             FocusSoundMode.BROWN_NOISE -> {
@@ -369,9 +358,8 @@ class FocusController @Inject constructor(
                     .build(),
             )
             .setOnAudioFocusChangeListener { change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS ||
-                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                ) {
+                (change == AudioManager.AUDIOFOCUS_LOSS ||
+                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT).takeIf { it }?.let { _ ->
                     // 别的 App 抢走声音：专注暂停，不和它对响
                     scope.launch { pause() }
                 }
@@ -393,7 +381,7 @@ class FocusController @Inject constructor(
         runCatching {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as? NotificationManager ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O).takeIf { it }?.let { _ ->
                 manager.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_ID,
@@ -482,7 +470,7 @@ private class NoisePlayer(private val mode: FocusSoundMode) {
     private var track: AudioTrack? = null
 
     fun start() {
-        if (running) return
+        running.takeIf { it }?.let { _ -> return }
         running = true
         thread = Thread({ runLoop() }, "focus-noise").apply {
             isDaemon = true
@@ -575,9 +563,8 @@ private class NoisePlayer(private val mode: FocusSoundMode) {
                         }
                         else -> white * 0.6
                     }
-                    if (gain < targetGain) {
-                        gain = minOf(targetGain, gain + targetGain / (sampleRate * 1.5))
-                    }
+                    // gain 只经此式爬升且封顶 targetGain，无条件 minOf 同义
+                    gain = minOf(targetGain, gain + targetGain / (sampleRate * 1.5))
                     chunk[i] = (sample * gain * Short.MAX_VALUE)
                         .roundToInt()
                         .coerceIn(-32_768, 32_767)
@@ -593,7 +580,7 @@ private class NoisePlayer(private val mode: FocusSoundMode) {
         } finally {
             runCatching { audioTrack.stop() }
             runCatching { audioTrack.release() }
-            if (track === audioTrack) track = null
+            (track === audioTrack).takeIf { it }?.let { _ -> track = null }
         }
     }
 }

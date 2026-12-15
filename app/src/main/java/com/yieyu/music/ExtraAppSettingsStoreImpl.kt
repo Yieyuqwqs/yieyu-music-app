@@ -139,22 +139,23 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         var totalBytes = 0L
         var skipped = 0
         val lines = mutableListOf<String>()
-        for (entry in com.yieyu.core.player.IrLibraryStore.list(context)) {
-            val bytes = com.yieyu.core.player.IrLibraryStore
+        com.yieyu.core.player.IrLibraryStore.list(context)
+            .forEach { entry ->
+            com.yieyu.core.player.IrLibraryStore
                 .read(context, entry.id)
-            if (bytes == null ||
-                bytes.size > ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH ||
-                totalBytes + bytes.size >
-                ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL
-            ) {
-                skipped++
-                continue
-            }
-            totalBytes += bytes.size
-            val name = entry.name.replace('\t', ' ').replace('\n', ' ')
-            val base64 = java.util.Base64.getEncoder()
-                .encodeToString(bytes)
-            lines += "${entry.id}\t$name\t$base64"
+                ?.takeIf { bytes ->
+                    bytes.size <=
+                        ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH &&
+                        totalBytes + bytes.size <=
+                        ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL
+                }?.let { bytes ->
+                    totalBytes += bytes.size
+                    val name = entry.name.replace('\t', ' ')
+                        .replace('\n', ' ')
+                    val base64 = java.util.Base64.getEncoder()
+                        .encodeToString(bytes)
+                    lines += "${entry.id}\t$name\t$base64"
+                } ?: skipped++
         }
         return lines.takeIf { it.isNotEmpty() }
             ?.joinToString("\n") to skipped
@@ -162,7 +163,7 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
 
     /** 闹钟指定单曲快照文本；没选单曲返回 null（字段缺席） */
     private fun alarmSongText(alarm: MusicAlarmSettings): String? {
-        if (alarm.sourceSongId.isBlank()) return null
+        alarm.sourceSongId.isBlank().takeIf { it }?.let { _ -> return null }
         fun clean(value: String) =
             value.replace('\t', ' ').replace('\n', ' ')
         return listOf(
@@ -271,9 +272,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         settings.noiseMixText?.let { noiseMix.importText(it) }
         // D 线：专注设置+记录 / 流量聚合 / 敲击 / 空间声场，
         // 旧备份字段为 null 时整项不动本机现值
-        if (settings.focusMinutes != null || settings.focusSoundMode != null ||
-            settings.focusRecordsText != null
-        ) {
+        listOf(
+            settings.focusMinutes,
+            settings.focusSoundMode,
+            settings.focusRecordsText,
+        ).any { it != null }.takeIf { it }?.let { _ ->
             focusController.applyBackup(
                 minutes = settings.focusMinutes,
                 mode = settings.focusSoundMode
@@ -293,9 +296,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                     TapSensitivity.entries.firstOrNull { it.name == name }
                 },
         )
-        if (settings.spatialEnabled != null || settings.spatialX != null ||
-            settings.spatialY != null
-        ) {
+        listOf(
+            settings.spatialEnabled,
+            settings.spatialX,
+            settings.spatialY,
+        ).any { it != null }.takeIf { it }?.let { _ ->
             val current = player.state.value
             player.setSpatialPlacement(
                 enabled = settings.spatialEnabled ?: current.spatialEnabled,
@@ -313,7 +318,7 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             // 脏行/坏文件逐个跳过，不拖垮整份恢复
             text.lineSequence().forEach { line ->
                 val parts = line.split('\t')
-                if (parts.size < 3) return@forEach
+                (parts.size < 3).takeIf { it }?.let { _ -> return@forEach }
                 val bytes = runCatching {
                     java.util.Base64.getDecoder().decode(parts[2])
                 }.getOrNull() ?: return@forEach
@@ -322,11 +327,12 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 )
             }
         }
-        if (settings.smartCacheEnabled != null ||
-            settings.smartCacheLimitMb != null ||
-            settings.smartCacheNetworkPolicy != null ||
-            settings.smartCacheQuality != null
-        ) {
+        listOf(
+            settings.smartCacheEnabled,
+            settings.smartCacheLimitMb,
+            settings.smartCacheNetworkPolicy,
+            settings.smartCacheQuality,
+        ).any { it != null }.takeIf { it }?.let { _ ->
             smartCache.updateSettings { current ->
                 com.yieyu.core.domain.model.SmartCacheSettings.sanitize(
                     current.copy(
@@ -349,10 +355,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 )
             }
         }
-        if (settings.musicAlarmEnabled != null ||
-            settings.musicAlarmHour != null ||
-            settings.musicAlarmSourceKind != null
-        ) {
+        listOf(
+            settings.musicAlarmEnabled,
+            settings.musicAlarmHour,
+            settings.musicAlarmSourceKind,
+        ).any { it != null }.takeIf { it }?.let { _ ->
             val songParts = settings.musicAlarmSongText?.split('\t')
             MusicAlarmStore.update(context) { current ->
                 current.copy(

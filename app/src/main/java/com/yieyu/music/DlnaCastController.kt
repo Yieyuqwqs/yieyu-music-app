@@ -71,7 +71,8 @@ class DlnaCastController @Inject constructor(
         scope.launch {
             player.state.collect { local ->
                 val casting = _state.value.isCasting
-                if (casting && local.isPlaying && !warnedLocalPlaying) {
+                val warnNow = casting && local.isPlaying
+                (warnNow && !warnedLocalPlaying).takeIf { it }?.let { _ ->
                     warnedLocalPlaying = true
                     _state.update {
                         it.copy(
@@ -79,7 +80,8 @@ class DlnaCastController @Inject constructor(
                                 "需要时暂停本机或停止投屏",
                         )
                     }
-                } else if (!casting || !local.isPlaying) {
+                }
+                warnNow.takeUnless { it }?.let { _ ->
                     warnedLocalPlaying = false
                 }
             }
@@ -88,10 +90,9 @@ class DlnaCastController @Inject constructor(
 
     /** 把当前队列投到渲染器（从当前曲开始），成功后暂停本机并开始续播轮询 */
     fun cast(renderer: DlnaProtocol.Renderer) {
-        if (_state.value.busy) return
+        _state.value.busy.takeIf { it }?.let { _ -> return }
         val local = player.state.value
-        val song = local.currentSong
-        if (song == null) {
+        val song = local.currentSong ?: run {
             _state.update { it.copy(error = "当前没有歌曲，先播放一首再投屏") }
             return
         }
@@ -105,7 +106,7 @@ class DlnaCastController @Inject constructor(
         player.pause()
         scope.launch {
             val ok = castTrack(gen, renderer, queue, index)
-            if (!ok && gen == generation && wasPlaying) {
+            (!ok && gen == generation && wasPlaying).takeIf { it }?.let { _ ->
                 // 投屏没成：本机恢复原播放意图，不因失败把音乐停掉
                 player.resume()
             }
@@ -116,7 +117,7 @@ class DlnaCastController @Inject constructor(
     fun castQueueIndex(index: Int) {
         val current = _state.value
         val renderer = current.renderer ?: return
-        if (current.busy || index !in current.queue.indices) return
+        (current.busy || index !in current.queue.indices).takeIf { it }?.let { _ -> return }
         val gen = ++generation
         pollJob?.cancel()
         _state.update { it.copy(busy = true, error = null) }
@@ -132,7 +133,7 @@ class DlnaCastController @Inject constructor(
     fun stopCast() {
         val current = _state.value
         val renderer = current.renderer ?: return
-        if (current.busy) return
+        current.busy.takeIf { it }?.let { _ -> return }
         val gen = ++generation
         pollJob?.cancel()
         _state.update { it.copy(busy = true, error = null) }
@@ -142,42 +143,33 @@ class DlnaCastController @Inject constructor(
                 runCatching { client.transportInfo(renderer) }.getOrNull()
             val positionMs = fresh?.positionMs?.takeIf { it >= 0L }
                 ?: current.remotePositionMs
-            val sampleAgeMs = if (fresh != null) {
-                0L
-            } else {
-                (SystemClock.elapsedRealtime() - lastSampleElapsedMs)
+            val sampleAgeMs = fresh?.let { 0L }
+                ?: (SystemClock.elapsedRealtime() - lastSampleElapsedMs)
                     .coerceAtLeast(0L)
-            }
             val remotePlaying = (freshTransport?.state ?: current.remoteState) ==
                 DlnaProtocol.TransportState.PLAYING
             val stopError = runCatching { client.stop(renderer) }
                 .exceptionOrNull()?.message
-            if (gen != generation) return@launch
-            val song = current.currentSong
-            val note = if (song != null) {
+            (gen != generation).takeIf { it }?.let { _ -> return@launch }
+            val note = current.currentSong?.let { song ->
                 player.playAtPosition(
                     song,
                     current.queue,
                     positionMs.coerceAtLeast(0L),
                 )
-                if (!remotePlaying) player.pause()
+                remotePlaying.takeUnless { it }?.let { player.pause() }
                 DlnaQueueLogic.handoffNote(
                     title = song.title,
                     positionMs = positionMs,
                     sampleAgeMs = sampleAgeMs,
                     resumeLocal = remotePlaying,
                 )
-            } else {
-                "已停止投屏"
-            }
+            } ?: "已停止投屏"
             _state.value = DlnaCastState(
                 volumePercent = current.volumePercent,
-                message = note + if (stopError != null) {
-                    "；但渲染器停止指令失败（$stopError），" +
-                        "电视可能还在响，请用遥控器停"
-                } else {
-                    ""
-                },
+                message = note + stopError?.let {
+                    "；但渲染器停止指令失败（$it），电视可能还在响，请用遥控器停"
+                }.orEmpty(),
             )
         }
     }
@@ -213,7 +205,8 @@ class DlnaCastController @Inject constructor(
         successMessage: String,
         action: suspend (DlnaClient) -> Unit,
     ) {
-        if (_state.value.renderer == null || _state.value.busy) return
+        (_state.value.renderer == null || _state.value.busy)
+            .takeIf { it }?.let { _ -> return }
         _state.update { it.copy(busy = true, error = null) }
         scope.launch {
             runCatching { action(client) }
@@ -243,7 +236,7 @@ class DlnaCastController @Inject constructor(
         var lastError: String? = null
         var index = startIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         repeat(queue.size.coerceAtLeast(1)) {
-            if (gen != generation) return false
+            (gen != generation).takeIf { it }?.let { _ -> return false }
             val song = queue.getOrNull(index) ?: return false
             val result = runCatching {
                 val resolved = playUrlProvider.resolve(
@@ -266,9 +259,9 @@ class DlnaCastController @Inject constructor(
                 )
                 warning.caution
             }
-            if (gen != generation) return false
+            (gen != generation).takeIf { it }?.let { _ -> return false }
             val caution = result.getOrNull()
-            if (result.isSuccess) {
+            result.isSuccess.takeIf { it }?.let { _ ->
                 endDetector.reset()
                 trackStartedElapsedMs = SystemClock.elapsedRealtime()
                 lastSampleElapsedMs = trackStartedElapsedMs
@@ -287,9 +280,9 @@ class DlnaCastController @Inject constructor(
                         message = buildString {
                             append("正在投屏到「${renderer.name}」：《${song.title}》")
                             append("（队列 ${index + 1}/${queue.size}，播完自动下一首）")
-                            if (skipped.isNotEmpty()) {
+                            skipped.takeIf { it.isNotEmpty() }?.let { titles ->
                                 append("；跳过了无法投屏的")
-                                append(skipped.joinToString("、") { "《$it》" })
+                                append(titles.joinToString("、") { "《$it》" })
                             }
                             caution?.let { append("。注意：$it") }
                         },
@@ -302,16 +295,13 @@ class DlnaCastController @Inject constructor(
             skipped += song.title
             index = (index + 1) % queue.size
         }
-        if (gen == generation) {
+        (gen == generation).takeIf { it }?.let { _ ->
             _state.update {
                 it.copy(
                     busy = false,
                     error = "投屏失败：${lastError ?: "队列里没有能投的歌曲"}" +
-                        if (skipped.size > 1) {
-                            "（已试 ${skipped.size} 首）"
-                        } else {
-                            ""
-                        },
+                        "（已试 ${skipped.size} 首）".takeIf { skipped.size > 1 }
+                            .orEmpty(),
                 )
             }
             // 重投全失败但旧会话还留在电视上（点播/续播/换渲染器失败）：旧轮询已被代次作废，不恢复的话远程状态冻结、
@@ -334,13 +324,10 @@ class DlnaCastController @Inject constructor(
             currentIndex = current.index,
             queueSize = current.queue.size,
             mode = mode,
-            shuffleCandidate = if (current.queue.isEmpty()) {
-                -1
-            } else {
-                Random.nextInt(current.queue.size)
-            },
+            shuffleCandidate = current.queue.size.takeIf { it > 0 }
+                ?.let { Random.nextInt(it) } ?: -1,
         )
-        if (next == null) {
+        val nextIndex = next ?: run {
             _state.update {
                 it.copy(
                     remoteState = DlnaProtocol.TransportState.STOPPED,
@@ -352,7 +339,7 @@ class DlnaCastController @Inject constructor(
         }
         val nextGen = ++generation
         _state.update { it.copy(busy = true) }
-        scope.launch { castTrack(nextGen, renderer, current.queue, next) }
+        scope.launch { castTrack(nextGen, renderer, current.queue, nextIndex) }
     }
 
     /** 续播轮询：间隔由 [DlnaQueueLogic.pollIntervalMs] 节流（离播完远查得稀、暂停最稀），
@@ -363,17 +350,14 @@ class DlnaCastController @Inject constructor(
             var failures = 0
             while (gen == generation && _state.value.isCasting) {
                 val snapshot = _state.value
-                val interval = if (
-                    failures >= DlnaQueueLogic.POLL_FAILURE_NOTICE_THRESHOLD
-                ) {
-                    DlnaQueueLogic.POLL_FAILURE_BACKOFF_MS
-                } else {
-                    DlnaQueueLogic.pollIntervalMs(
+                val interval = failures
+                    .takeIf { it >= DlnaQueueLogic.POLL_FAILURE_NOTICE_THRESHOLD }
+                    ?.let { DlnaQueueLogic.POLL_FAILURE_BACKOFF_MS }
+                    ?: DlnaQueueLogic.pollIntervalMs(
                         snapshot.remoteState,
                         snapshot.remotePositionMs,
                         snapshot.remoteDurationMs,
                     )
-                }
                 delay(interval)
                 if (gen != generation) break
                 val renderer = _state.value.renderer ?: break
@@ -387,12 +371,9 @@ class DlnaCastController @Inject constructor(
                     _state.update {
                         it.copy(
                             pollFailures = failures,
-                            error = if (notice) {
-                                "连续轮询渲染器失败，电视可能已关机/断网；" +
-                                    "投屏状态保留，可手动停止投屏回本机"
-                            } else {
-                                it.error
-                            },
+                            error = ("连续轮询渲染器失败，电视可能已关机/断网；" +
+                                "投屏状态保留，可手动停止投屏回本机")
+                                .takeIf { notice } ?: it.error,
                         )
                     }
                     continue
@@ -407,13 +388,13 @@ class DlnaCastController @Inject constructor(
                 val positionMs = position?.positionMs ?: -1L
                 val durationMs = position?.durationMs?.takeIf { it > 0L }
                     ?: _state.value.remoteDurationMs
-                _state.update {
-                    it.copy(
+                _state.update { state ->
+                    state.copy(
                         remoteState = transport.state,
                         remotePositionMs = positionMs,
                         remoteDurationMs = durationMs,
                         pollFailures = 0,
-                        error = if (it.pollFailures > 0) null else it.error,
+                        error = state.error.takeUnless { state.pollFailures > 0 },
                     )
                 }
                 val decision = endDetector.onSample(

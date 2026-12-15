@@ -63,7 +63,7 @@ object AppPrefs {
     /** 幂等初始化：MusicApp 启动时调，界面层也可兜底调 */
     @Synchronized
     fun init(context: Context) {
-        if (prefs != null) return
+        prefs?.let { _ -> return }
         val p = context.applicationContext
             .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
         prefs = p

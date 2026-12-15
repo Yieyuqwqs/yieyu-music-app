@@ -122,7 +122,7 @@ fun LibraryRoute(
     // 系统分享文本先落本地再消费上游流，免得清流后导入页还没组合就丢文本
     var pendingSharedText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(sharedImportText) {
-        if (!sharedImportText.isNullOrBlank()) {
+        sharedImportText.isNullOrBlank().takeUnless { it }?.let { _ ->
             pendingSharedText = sharedImportText
             extraPage = LibraryExtraPage.IMPORT.name
             onSharedImportConsumed()
@@ -162,7 +162,7 @@ fun LibraryRoute(
 
     Box(Modifier.fillMaxSize()) {
     val currentExtraPage = LibraryExtraPage.entries.firstOrNull { it.name == extraPage }
-    if (showFavoritesPage) {
+    showFavoritesPage.takeIf { it }?.let { _ ->
         FavoritesPage(
             library = library,
             stats = stats,
@@ -173,9 +173,9 @@ fun LibraryRoute(
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum,
         )
-    } else if (currentExtraPage != null) {
+    } ?: currentExtraPage?.let { page ->
         LibraryExtraHost(
-            page = currentExtraPage,
+            page = page,
             viewModel = extrasViewModel,
             onClose = { extraPage = null },
             onMessage = { showMessage(it) },
@@ -185,7 +185,7 @@ fun LibraryRoute(
             onOpenPlaylist = onOpenPlaylist,
             onOpenArtistByRef = onOpenArtistByRef,
         )
-    } else {
+    } ?: run {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp),
@@ -220,7 +220,7 @@ fun LibraryRoute(
                             " · ${appPrefs.favoriteSortMode.label}",
                         modifier = Modifier.weight(1f),
                     )
-                    if (library.favorites.isNotEmpty()) {
+                    library.favorites.isNotEmpty().takeIf { it }?.let { _ ->
                         TextButton(onClick = { showFavoritesPage = true }) {
                             Text("排序 / 多选")
                         }
@@ -228,9 +228,9 @@ fun LibraryRoute(
                 }
             }
             item {
-                if (library.favorites.isEmpty()) {
+                library.favorites.isEmpty().takeIf { it }?.let { _ ->
                     EmptyHint("还没有收藏，播放页点红心即可")
-                } else {
+                } ?: run {
                     LazyRow(
                         state = rememberRetainedLazyListState(
                             "library:favorites",
@@ -304,18 +304,18 @@ fun LibraryRoute(
                         "最近播放 · ${library.recents.size} 首",
                         modifier = Modifier.weight(1f),
                     )
-                    if (library.recents.isNotEmpty()) {
+                    library.recents.isNotEmpty().takeIf { it }?.let { _ ->
                         TextButton(onClick = { showClearRecentsConfirm = true }) {
                             Text("清空")
                         }
                     }
                 }
             }
-            if (library.recents.isEmpty()) {
+            library.recents.isEmpty().takeIf { it }?.let { _ ->
                 item {
                     EmptyHint("还没有播放记录，去搜索页点一首；听过的歌会出现在这里，左滑或长按可以移除")
                 }
-            } else {
+            } ?: run {
                 val recentSongs = library.recents.map { it.song }
                 // key 用复合身份键（平台+id）：左滑删除的状态绑在行上，
                 // 用下标作 key 时删掉一行，下一行会继承已滑走的状态跟着消失
@@ -327,11 +327,10 @@ fun LibraryRoute(
                     val song = record.song
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
-                            if (value == SwipeToDismissBoxValue.EndToStart) {
-                                removeRecentWithUndo(record)
-                                true
-                            } else {
-                                false
+                            (value == SwipeToDismissBoxValue.EndToStart).also { dismiss ->
+                                dismiss.takeIf { it }?.let { _ ->
+                                    removeRecentWithUndo(record)
+                                }
                             }
                         },
                     )
@@ -417,7 +416,7 @@ fun LibraryRoute(
         removeLabel = "从最近播放移除",
     )
 
-    if (showClearRecentsConfirm) {
+    showClearRecentsConfirm.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { showClearRecentsConfirm = false },
             title = { Text("清空最近播放？") },
@@ -437,7 +436,7 @@ fun LibraryRoute(
         )
     }
 
-    if (showCreateDialog) {
+    showCreateDialog.takeIf { it }?.let { _ ->
         NameInputDialog(
             title = "新建歌单",
             initial = "",
@@ -446,11 +445,9 @@ fun LibraryRoute(
             onConfirm = { name ->
                 showCreateDialog = false
                 showMessage(
-                    if (viewModel.createPlaylist(name)) {
-                        "已创建「${name.trim()}」"
-                    } else {
-                        "创建失败：名字不能为空或歌单数量已达上限"
-                    },
+                    "已创建「${name.trim()}」"
+                        .takeIf { viewModel.createPlaylist(name) }
+                        ?: "创建失败：名字不能为空或歌单数量已达上限",
                 )
             },
         )
@@ -463,28 +460,25 @@ fun LibraryRoute(
                 playlist.songs.firstOrNull { "${it.source.name}:${it.id}" == key }
             }
     }
-    if (target != null) {
+    target?.let { song ->
         AddToPlaylistDialog(
-            song = target,
+            song = song,
             playlists = library.playlists,
             onDismiss = { songForPlaylistKey = null },
             onPick = { playlist ->
                 songForPlaylistKey = null
-                val ok = viewModel.addToPlaylist(playlist.id, target)
+                val ok = viewModel.addToPlaylist(playlist.id, song)
                 showMessage(
-                    if (ok) "已加入「${playlist.name}」" else "这首已经在「${playlist.name}」里了",
+                    "已加入「${playlist.name}」".takeIf { ok } ?: "这首已经在「${playlist.name}」里了",
                 )
             },
             onCreate = { name ->
                 // 真的建了并加入才提示成功（以前只建不加，歌静默丢失）
-                val ok = viewModel.createPlaylistAndAdd(name, target)
+                val ok = viewModel.createPlaylistAndAdd(name, song)
                 songForPlaylistKey = null
                 showMessage(
-                    if (ok) {
-                        "已新建并加入「${name.trim()}」"
-                    } else {
-                        "创建失败：名字不能为空或歌单数量已达上限"
-                    },
+                    "已新建并加入「${name.trim()}」".takeIf { ok }
+                        ?: "创建失败：名字不能为空或歌单数量已达上限",
                 )
             },
         )
@@ -526,7 +520,7 @@ private fun FavoriteChip(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.84f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f.takeIf { highlighted } ?: 0.84f),
         modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(14.dp),
             onClick = onClick,
             onLongClick = onLongClick?.let { longClick ->
@@ -552,14 +546,12 @@ private fun FavoriteChip(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (highlighted) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = MaterialTheme.colorScheme.primary
+                        .takeIf { highlighted }
+                        ?: MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (highlighted) Modifier.basicMarquee() else Modifier,
+                    modifier = Modifier.basicMarquee().takeIf { highlighted } ?: Modifier,
                 )
                 com.yieyu.core.ui.ArtistAlbumText(
                     song = song,
@@ -666,7 +658,7 @@ internal fun NameInputDialog(
                 modifier = Modifier.focusRequester(focusRequester),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
-                    onDone = { if (text.isNotBlank()) onConfirm(text) },
+                    onDone = { text.isNotBlank().takeIf { it }?.let { _ -> onConfirm(text) } },
                 ),
             )
         },
@@ -709,7 +701,7 @@ private fun AddToPlaylistDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
-                if (playlists.isEmpty() && !creating) {
+                (playlists.isEmpty() && !creating).takeIf { it }?.let { _ ->
                     Text(
                         text = "还没有歌单，先建一个",
                         style = MaterialTheme.typography.bodySmall,
@@ -722,7 +714,7 @@ private fun AddToPlaylistDialog(
                         Text("${playlist.name} · ${playlist.songs.size} 首")
                     }
                 }
-                if (creating) {
+                creating.takeIf { it }?.let { _ ->
                     val focusRequester = remember { FocusRequester() }
                     LaunchedEffect(Unit) { focusRequester.requestFocus() }
                     OutlinedTextField(
@@ -733,21 +725,19 @@ private fun AddToPlaylistDialog(
                         modifier = Modifier.focusRequester(focusRequester),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(
-                            onDone = { if (newName.isNotBlank()) onCreate(newName) },
+                            onDone = { newName.isNotBlank().takeIf { it }?.let { _ -> onCreate(newName) } },
                         ),
                     )
                 }
             }
         },
         confirmButton = {
-            if (creating) {
+            creating.takeIf { it }?.let { _ ->
                 TextButton(
                     onClick = { onCreate(newName) },
                     enabled = newName.isNotBlank(),
                 ) { Text("创建并加入") }
-            } else {
-                TextButton(onClick = { creating = true }) { Text("新建歌单") }
-            }
+            } ?: TextButton(onClick = { creating = true }) { Text("新建歌单") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

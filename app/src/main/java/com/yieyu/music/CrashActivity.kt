@@ -62,7 +62,7 @@ class CrashActivity : ComponentActivity() {
             }
         }
 
-        if (rendered.isFailure) {
+        rendered.isFailure.takeIf { it }?.let { _ ->
             showFallback(trace, rendered.exceptionOrNull())
         }
     }

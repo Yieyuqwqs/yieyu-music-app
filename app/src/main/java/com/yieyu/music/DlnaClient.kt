@@ -44,9 +44,8 @@ class DlnaClient(context: Context) {
                     var resent = false
                     val buffer = ByteArray(4096)
                     while (System.currentTimeMillis() < deadline) {
-                        if (!resent &&
-                            System.currentTimeMillis() > deadline - timeoutMs / 2
-                        ) {
+                        (!resent &&
+                            System.currentTimeMillis() > deadline - timeoutMs / 2).takeIf { it }?.let { _ ->
                             resent = true
                             runCatching { socket.send(packet) }
                         }
@@ -210,7 +209,7 @@ class DlnaClient(context: Context) {
         }
         try {
             val code = connection.responseCode
-            if (code !in 200..299) throw IOException("设备描述拉取失败（HTTP $code）")
+            (code !in 200..299).takeIf { it }?.let { _ -> throw IOException("设备描述拉取失败（HTTP $code）") }
             return connection.inputStream.bufferedReader(Charsets.UTF_8).readText()
         } finally {
             connection.disconnect()
@@ -240,14 +239,11 @@ class DlnaClient(context: Context) {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             val responseText = runCatching {
-                val stream = if (code in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream
-                }
+                val stream = connection.takeIf { code in 200..299 }
+                    ?.inputStream ?: connection.errorStream
                 stream?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
             }.getOrDefault("")
-            if (code !in 200..299) {
+            (code !in 200..299).takeIf { it }?.let { _ ->
                 val fault = DlnaProtocol.parseSoapFault(responseText)
                 throw IOException(
                     "渲染器拒绝了 $action（HTTP $code）" +

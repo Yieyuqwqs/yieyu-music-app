@@ -333,12 +333,12 @@ fun CrashLogSection() {
                             val ok = withContext(Dispatchers.IO) {
                                 CrashLogs.share(context, log)
                             }
-                            if (!ok) message = "没能打开分享（日志可能已被清理）"
+                            ok.takeUnless { it }?.let { _ -> message = "没能打开分享（日志可能已被清理）" }
                         }
                     }) { Text("分享") }
                 }
             }
-            if (current.size > 5) {
+            (current.size > 5).takeIf { it }?.let { _ ->
                 SettingsNote("只列最近 5 份，旧的会自动轮替删除（每处保留 10 份）。")
             }
             TextButton(onClick = { confirmClear = true }) {
@@ -378,7 +378,7 @@ fun CrashLogSection() {
         )
     }
 
-    if (confirmClear) {
+    confirmClear.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清空崩溃日志？") },

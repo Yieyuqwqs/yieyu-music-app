@@ -82,7 +82,7 @@ class ArtistViewModel @Inject constructor(
                 it.copy(
                     loading = false,
                     artist = artist,
-                    error = if (artist == null) "歌手加载失败" else null,
+                    error = "歌手加载失败".takeIf { artist == null },
                     favoriteKeys = artist?.hotSongs.orEmpty()
                         .filter { favorites.isFavorite(it) }
                         .map { "${it.source.name}:${it.id}" }.toSet(),
@@ -101,18 +101,16 @@ class ArtistViewModel @Inject constructor(
         _state.update { state ->
             val key = "${song.source.name}:${song.id}"
             state.copy(
-                favoriteKeys = if (favorites.isFavorite(song)) {
-                    state.favoriteKeys + key
-                } else {
-                    state.favoriteKeys - key
-                },
+                favoriteKeys = (state.favoriteKeys + key)
+                    .takeIf { favorites.isFavorite(song) }
+                    ?: (state.favoriteKeys - key),
             )
         }
     }
 
     fun play(song: Song) {
         val songs = _state.value.artist?.hotSongs.orEmpty()
-        if (songs.isEmpty()) return
+        songs.isEmpty().takeIf { it }?.let { _ -> return }
         player.play(song, songs)
     }
 
@@ -135,7 +133,9 @@ class ArtistViewModel @Inject constructor(
 
     /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
     fun consumeMessage(seq: Long) {
-        _state.update { if (it.messageSeq == seq) it.copy(message = null) else it }
+        _state.update { state ->
+            state.takeIf { it.messageSeq == seq }?.copy(message = null) ?: state
+        }
     }
 
 

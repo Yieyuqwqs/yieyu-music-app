@@ -203,7 +203,7 @@ class CreativeToolsViewModel @Inject constructor(
             val ok = withContext(Dispatchers.IO) {
                 shareImageBitmap(context, bitmap, baseName, "分享图片")
             }
-            if (!ok) showMessage("拉起分享失败，请改用保存到相册")
+            ok.takeUnless { it }?.let { showMessage("拉起分享失败，请改用保存到相册") }
         }
     }
 
@@ -218,10 +218,10 @@ class CreativeToolsViewModel @Inject constructor(
             downloads.tasks.value
                 .filter { it.state == DownloadState.DONE }
                 .mapNotNull { task ->
-                    val info = infos[task.id] ?: return@mapNotNull null
+                    val info = infos[task.id]?.takeIf { it.exists }
+                        ?: return@mapNotNull null
                     val uri = info.documentUri?.let(Uri::parse)
                         ?: return@mapNotNull null
-                    if (!info.exists) return@mapNotNull null
                     CreativeSourceFile(
                         uri = uri,
                         displayName = info.fileName
@@ -249,16 +249,16 @@ class CreativeToolsViewModel @Inject constructor(
         clip: ClipPlan?,
         thenInstallRingtone: Boolean,
     ) {
-        if (job?.isActive == true) {
+        (job?.isActive == true).takeIf { it }?.let { _ ->
             showMessage("已有任务在处理，先等它完成或取消")
             return
         }
-        val label = if (clip != null) "正在剪辑铃声…" else "正在转码…"
+        val label = clip?.let { "正在剪辑铃声…" } ?: "正在转码…"
         job = viewModelScope.launch {
             _state.update { it.copy(busyLabel = label, progress = 0f) }
             val outDir = File(context.cacheDir, "creative").apply { mkdirs() }
             val baseName = AudioFileNames.stripExtension(source.displayName)
-            val suffix = if (clip != null) "（铃声）" else "（转码）"
+            val suffix = clip?.let { "（铃声）" } ?: "（转码）"
             val suggestedName = AudioFileNames.sanitize(
                 baseName + suffix, target.extension,
             )
@@ -279,17 +279,15 @@ class CreativeToolsViewModel @Inject constructor(
                         },
                     )
                 }
-                val notes = buildList {
-                    if (outcome.resampled) {
-                        add("采样率已重采样到 ${outcome.sampleRate}Hz")
-                    }
-                    if (outcome.droppedChannels) {
-                        add("多声道只保留了左右声道")
-                    }
-                }
-                if (thenInstallRingtone) {
-                    installRingtone(outFile, baseName)
-                } else {
+                val notes = listOfNotNull(
+                    outcome.resampled.takeIf { it }
+                        ?.let { "采样率已重采样到 ${outcome.sampleRate}Hz" },
+                    outcome.droppedChannels.takeIf { it }
+                        ?.let { "多声道只保留了左右声道" },
+                )
+                thenInstallRingtone.takeIf { it }
+                    ?.let { installRingtone(outFile, baseName) }
+                    ?: run {
                     _state.update {
                         it.copy(
                             pendingExport = PendingExport(
@@ -301,7 +299,10 @@ class CreativeToolsViewModel @Inject constructor(
                     }
                     showMessage(
                         "处理完成（${formatBytesUi(outcome.bytes)}）" +
-                            notes.joinToString("；", prefix = if (notes.isEmpty()) "" else "，") +
+                            notes.joinToString(
+                                "；",
+                                prefix = "，".takeIf { notes.isNotEmpty() }.orEmpty(),
+                            ) +
                             "，请选择保存位置",
                     )
                 }
@@ -391,7 +392,7 @@ class CreativeToolsViewModel @Inject constructor(
         cover: AudioTagCodec.CoverAction,
         writeBack: Boolean,
     ) {
-        if (job?.isActive == true) {
+        (job?.isActive == true).takeIf { it }?.let { _ ->
             showMessage("已有任务在处理，先等它完成或取消")
             return
         }
@@ -416,7 +417,7 @@ class CreativeToolsViewModel @Inject constructor(
                     writeTaggedFile(session, newHeader, tempFile)
                     verifyTaggedFile(tempFile, tags.cleaned())
                 }
-                if (!writeBack) {
+                writeBack.takeUnless { it }?.let { _ ->
                     _state.update {
                         it.copy(
                             pendingExport = PendingExport(
@@ -489,7 +490,7 @@ class CreativeToolsViewModel @Inject constructor(
             while (true) {
                 while (read < buffer.size) {
                     val count = stream.read(buffer, read, buffer.size - read)
-                    if (count < 0) return@use buffer.copyOf(read)
+                    (count < 0).takeIf { it }?.let { _ -> return@use buffer.copyOf(read) }
                     read += count
                 }
                 val inspection = AudioTagCodec.inspect(
@@ -515,7 +516,7 @@ class CreativeToolsViewModel @Inject constructor(
                     }
                     else -> false
                 }
-                if (!needsMore || buffer.size >= AudioTagCodec.MAX_HEADER_BYTES) {
+                (!needsMore || buffer.size >= AudioTagCodec.MAX_HEADER_BYTES).takeIf { it }?.let { _ ->
                     return@use buffer.copyOf(read)
                 }
                 buffer = buffer.copyOf(
@@ -543,7 +544,7 @@ class CreativeToolsViewModel @Inject constructor(
                 while (remainingSkip > 0L) {
                     val toRead = minOf(remainingSkip, skipBuffer.size.toLong()).toInt()
                     val count = stream.read(skipBuffer, 0, toRead)
-                    if (count < 0) {
+                    (count < 0).takeIf { it }?.let { _ ->
                         throw IllegalStateException(
                             "原文件比标签头声明的还短，文件可能已损坏，未做任何修改",
                         )
@@ -565,15 +566,13 @@ class CreativeToolsViewModel @Inject constructor(
                 ).toInt().coerceAtLeast(1),
             )
             var read = 0
-            while (read < buffer.size) {
-                val count = input.read(buffer, read, buffer.size - read)
-                if (count < 0) break
-                read += count
-            }
+            generateSequence { input.read(buffer, read, buffer.size - read) }
+                .takeWhile { it >= 0 }
+                .forEach { read += it }
             buffer.copyOf(read)
         }
         val inspection = AudioTagCodec.inspect(header, tempFile.length())
-        if (!inspection.writable || inspection.tags.title != expected.title) {
+        (!inspection.writable || inspection.tags.title != expected.title).takeIf { it }?.let { _ ->
             throw IllegalStateException("写入后校验未通过，已中止（原文件未动）")
         }
     }
@@ -601,7 +600,7 @@ class CreativeToolsViewModel @Inject constructor(
     }
 
     private fun runBusy(label: String, block: suspend () -> Unit) {
-        if (job?.isActive == true) {
+        (job?.isActive == true).takeIf { it }?.let { _ ->
             showMessage("已有任务在处理，先等它完成或取消")
             return
         }
