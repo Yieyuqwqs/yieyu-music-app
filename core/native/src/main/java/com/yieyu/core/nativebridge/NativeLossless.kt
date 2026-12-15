@@ -109,6 +109,7 @@ class NativeLossless(
     private external fun nativeReport(handle: Long, out: FloatArray): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         @JvmStatic
         private external fun nativeDestroy(handle: Long)
     }

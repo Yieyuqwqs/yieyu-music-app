@@ -82,6 +82,7 @@ class NativeHeadphoneEq(
     data class Profile(val id: Int, val name: String, val source: String)
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** 内置型号目录。顺序 = dsp/headphone_profiles.h 的 kProfiles，
          * 只许往后追加。没有数据的型号不列——宁缺毋滥，不编曲线。 */
         val PROFILES: List<Profile> = listOf(

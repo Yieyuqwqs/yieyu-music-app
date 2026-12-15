@@ -97,3 +97,34 @@ android {
 
 tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") || it.name.startsWith("ksp") }
     .configureEach { dependsOn(generateNativeKeyShare) }
+
+// JNI 动态注册表生成（RegisterNatives）：类名不进 .so，bridge 类可自由改名。
+val jniGenDir = layout.buildDirectory.dir("generated/obfuscation/jni")
+val generateJniRegister by tasks.registering(Exec::class) {
+    inputs.dir("src/main/java/com/yieyu/core/nativebridge")
+    inputs.file(rootProject.file("scripts/gen_jni_register.py"))
+    outputs.dir(jniGenDir)
+    commandLine(
+        "python3", rootProject.file("scripts/gen_jni_register.py").absolutePath,
+        jniGenDir.get().asFile.absolutePath,
+    )
+}
+android {
+    sourceSets {
+        getByName("main") {
+            java.srcDir(jniGenDir)
+        }
+    }
+    defaultConfig {
+        externalNativeBuild {
+            cmake {
+                arguments += "-DYIEYU_JNI_GEN_DIR=" +
+                    jniGenDir.get().asFile.absolutePath
+            }
+        }
+    }
+}
+tasks.matching {
+    it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") ||
+        it.name.startsWith("ksp") || it.name.contains("lint", ignoreCase = true)
+}.configureEach { dependsOn(generateJniRegister) }

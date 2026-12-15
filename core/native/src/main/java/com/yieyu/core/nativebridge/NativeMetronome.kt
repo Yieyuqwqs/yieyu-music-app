@@ -65,6 +65,7 @@ class NativeMetronome(
     private external fun nativeBeatState(handle: Long, out: FloatArray)
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val MIN_BPM = 30f
         const val MAX_BPM = 300f
 

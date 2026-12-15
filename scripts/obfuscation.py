@@ -288,6 +288,10 @@ object SensitiveStrings {{
     @Volatile
     private var nativeHalf: ByteArray? = null
 
+    // native 半边由 app 层启动时注入（域层零 native 依赖、无反射类名）。
+    @Volatile
+    var keyShareProvider: (() -> ByteArray)? = null
+
 {accessors}
 
 {chr(10).join(functions)}
@@ -322,17 +326,12 @@ object SensitiveStrings {{
         return plain.decodeToString()
     }}
 
-    // 域层零 Android/native 依赖：反射取 native 半边（类名由 keep 规则钉死）。
     // JVM 单测无 .so：Gradle 以系统属性注入半边（不进 APK，真机无此属性）。
     private fun keyShare(): ByteArray = nativeHalf ?: synchronized(this) {{
         nativeHalf ?: run {{
-            val share = runCatching {{
-                val cls = Class.forName("com.yieyu.core.nativebridge.NativeSecurity")
-                val instance = cls.getField("INSTANCE").get(null)
-                cls.getMethod("keyShare").invoke(instance) as ByteArray
-            }}.getOrElse {{
+            val share = keyShareProvider?.invoke() ?: run {{
                 val hex = System.getProperty("yieyu.keyshare.hex")
-                    ?: throw IllegalStateException("密钥半边不可用", it)
+                    ?: throw IllegalStateException("密钥半边不可用")
                 ByteArray(hex.length / 2) {{
                     hex.substring(it * 2, it * 2 + 2).toInt(16).toByte()
                 }}
@@ -471,6 +470,8 @@ internal object NativeKeyShare {{
 
 // 生成文件：release 密钥半边只在 .so 里（勿手改）。
 internal object NativeKeyShare {
+    init { NativeBindTable.ensure() }
+
     fun share(): ByteArray = nativeShare()
 
     private external fun nativeShare(): ByteArray

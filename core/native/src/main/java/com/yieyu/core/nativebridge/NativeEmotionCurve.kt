@@ -2,6 +2,7 @@ package com.yieyu.core.nativebridge
 
 /** 歌词情绪曲线融合（内核 dsp/emotion_curve.h） */
 object NativeEmotionCurve {
+    init { NativeBindTable.ensure() }
 
     data class Climax(val startSegment: Int, val endSegment: Int, val peakSegment: Int)
 

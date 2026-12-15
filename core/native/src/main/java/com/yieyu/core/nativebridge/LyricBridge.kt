@@ -3,6 +3,7 @@ package com.yieyu.core.nativebridge
 /** LRC / yrc 解析的 JNI 出口（C 实现：core/native/src/main/cpp/lrc
  * _parser.c）。 */
 object LyricBridge {
+    init { NativeBindTable.ensure() }
 
     private const val LIBRARY_NAME = "yieyu_native"
     private const val SEPARATOR = '\u0001'

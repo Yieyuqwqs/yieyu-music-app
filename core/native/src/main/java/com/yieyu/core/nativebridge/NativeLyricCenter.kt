@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.LyricCenterReference
 /** 歌词居中纯数学的 JNI 出口（C++ 本体：lyric_center.h）。夜雨拍板：
  * 居中/弹簧用 C++ 纯数学算。 */
 object NativeLyricCenter {
+    init { NativeBindTable.ensure() }
 
     // 探活到符号级：只 loadLibrary 成功不算可用——老 so 缺 lyric_center 符号时
     // isAvailable=true。

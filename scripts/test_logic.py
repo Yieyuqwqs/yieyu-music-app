@@ -1641,10 +1641,15 @@ class BridgeAndR8GuardTest(unittest.TestCase):
     def test_proguard_keep_list(self):
         src = src_of(ROOT / "app/proguard-rules.pro")
         # kotlin.Unit keep 由 SandboxSecurityTest 守两份 rules，此处不重复
-        for rule in ("-keep class com.dokar.quickjs.** { *; }",
-                     "-keep class com.yieyu.core.nativebridge.** { *; }",
-                     "-keep class io.github.proify.lyricon.** { *; }"):
+        for rule in ("-keepclasseswithmembernames class com.dokar.quickjs.**",
+                     "-keep class com.yieyu.core.nativebridge.NativeBind { *; }",
+                     "-keep class io.github.proify.lyricon.provider.ProviderInfo { *; }"):
             self.assertIn(rule, src)
+        for broad in ("-keep class com.dokar.quickjs.** { *; }",
+                      "-keep class com.yieyu.core.nativebridge.** { *; }",
+                      "-keep class io.github.proify.lyricon.** { *; }",
+                      "-keep @kotlinx.serialization.Serializable class com.yieyu.**"):
+            self.assertNotIn(broad, src)
         self.assertNotIn("-keep class io.github.dokar3", src)  # groupId 写错防复发
 
     def test_signing_keystore_key_same_both_jobs(self):
@@ -2372,8 +2377,8 @@ class R8WebpSizeRedLineTest(unittest.TestCase):
         # keep 只许逐项对应真实入口；条数暴涨 = 有人开始全保，先红再说
         src = src_of(ROOT / "app/proguard-rules.pro")
         keeps = sum(1 for line in src.splitlines() if line.startswith("-keep"))
-        self.assertLessEqual(keeps, 40)
-        self.assertGreaterEqual(keeps, 20)
+        self.assertLessEqual(keeps, 24)
+        self.assertGreaterEqual(keeps, 15)
 
 
 class E2eScenarioDepthTest(unittest.TestCase):
@@ -5586,7 +5591,7 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         for keep in ("com.dokar.quickjs", "io.github.proify.lyricon",
                      "com.yieyu.core.nativebridge", "kotlinx.serialization",
                      "valueOf", "CREATOR", "androidx.lifecycle.ViewModel",
-                     "NativeSecurity"):
+                     "NativeBind"):
             self.assertIn(keep, rules)
         app_build = src_of(APP_BUILD_KTS)
         self.assertIn("generateObfuscationRules", app_build)
@@ -5640,9 +5645,13 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertEqual(plains, [e["value"] for e in entries])
         # 全清单解密预算 100ms（实际只懒解用到的几条，启动零负担）
         self.assertLess(elapsed_ms, 100)
-        for rel in ("app/src/main/java/com/yieyu/music/MusicApp.kt",
-                    "app/src/main/java/com/yieyu/music/MainActivity.kt"):
-            self.assertNotIn("SensitiveStrings", src_of(ROOT / rel))
+        # 启动路径只许注入 provider（不解密），不许读敏感访问器
+        music_app = src_of(ROOT / "app/src/main/java/com/yieyu/music/MusicApp.kt")
+        self.assertIn("SensitiveStrings.keyShareProvider =", music_app)
+        self.assertEqual(music_app.count("SensitiveStrings."), 1)
+        self.assertNotIn(
+            "SensitiveStrings",
+            src_of(ROOT / "app/src/main/java/com/yieyu/music/MainActivity.kt"))
 
 
 
@@ -5689,6 +5698,30 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             self.assertNotIn(chr(34) + entry["value"] + chr(34), decoy)
         rules = src_of(ROOT / "app/proguard-rules.pro")
         self.assertIn("LegacyApiEndpoints", rules)
+
+
+
+    def test_jni_dynamic_registration_table_complete(self):
+        import tempfile
+        gen = self._mod("gen_jni_register")
+        classes = gen.bridge_classes()
+        self.assertGreaterEqual(len(classes), 25)
+        total = sum(len(m) for _, m in classes)
+        self.assertGreaterEqual(total, 180)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            gen.write_cpp(classes, out)
+            cpp = (out / "jni_register.cpp").read_text()
+            gen.write_kotlin(classes, out)
+            kotlin = (out / "NativeBindTable.kt").read_text()
+        self.assertIn("RegisterNatives", cpp)
+        self.assertIn("JNI_OnLoad", cpp)
+        # 方法名异或存储：明文 native 方法名不进生成表
+        self.assertNotIn('"nativeCreate"', cpp)
+        self.assertIn("NativeBind.nativeBind", kotlin)
+        exports = src_of(ROOT / "core/native/src/main/cpp/exports.map")
+        self.assertIn("NativeBind_nativeBind", exports)
+        self.assertIn("local:", exports)
 
 
 

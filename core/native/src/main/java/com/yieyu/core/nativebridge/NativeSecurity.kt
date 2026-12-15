@@ -5,6 +5,7 @@ import java.io.File
 
 /** 防泄露的 native 出口（C++：cpp/security_jni.cpp）。 */
 object NativeSecurity {
+    init { NativeBindTable.ensure() }
 
     /** maps 特征位：Frida（frida/gum-js） */
     const val INJECT_FRIDA = 1

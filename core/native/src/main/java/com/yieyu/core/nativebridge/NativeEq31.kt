@@ -74,6 +74,7 @@ class NativeEq31(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         // @JvmStatic 让方法落在 NativeEq31 类上，JNI 符号与原实例方法一致；
         // 同时 destroy 引用不捕获实例，兜底回收才能真正触发
         @JvmStatic

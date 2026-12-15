@@ -85,6 +85,7 @@ class NativeWaveform(
     ): Float
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val DEFAULT_BUCKET_COUNT = 240
         const val MAX_BUCKET_COUNT = 8192
 

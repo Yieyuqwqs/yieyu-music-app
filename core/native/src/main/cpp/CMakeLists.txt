@@ -6,6 +6,9 @@ project(yieyu_native LANGUAGES C CXX)
 if(NOT DEFINED YIEYU_GENERATED_DIR OR NOT EXISTS "${YIEYU_GENERATED_DIR}/key_share.h")
     message(FATAL_ERROR "缺生成密钥头 key_share.h：先跑 Gradle generateNativeKeyShare")
 endif()
+if(NOT DEFINED YIEYU_JNI_GEN_DIR OR NOT EXISTS "${YIEYU_JNI_GEN_DIR}/jni_register.cpp")
+    message(FATAL_ERROR "缺生成 JNI 注册表：先跑 Gradle generateJniRegister")
+endif()
 include_directories(BEFORE ${YIEYU_GENERATED_DIR})
 
 set(CMAKE_C_STANDARD 11)
@@ -63,6 +66,7 @@ add_library(yieyu_native SHARED
         native_bridge.cpp
         lyric_center_jni.cpp
         security_jni.cpp
+        ${YIEYU_JNI_GEN_DIR}/jni_register.cpp
 )
 
 target_include_directories(yieyu_native PRIVATE
@@ -144,3 +148,8 @@ if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
             "LINKER:-z,max-page-size=16384"
             "LINKER:-z,common-page-size=16384")
 endif()
+
+# 只导出 JNI_OnLoad + 动态绑定入口：Java_ 原始符号全部隐藏，
+# 类名/方法名不进 .so dynsym（RegisterNatives 运行时绑定）。
+target_link_options(yieyu_native PRIVATE
+        -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)

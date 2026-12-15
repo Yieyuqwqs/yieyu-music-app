@@ -5,6 +5,7 @@ import kotlin.math.sin
 
 /** DJ 双碟混音数学（等功率推子律 + BPM 同步，内核 dsp/dj_mix.h） */
 object NativeDjMix {
+    init { NativeBindTable.ensure() }
 
     data class Gains(val gainA: Float, val gainB: Float)
 

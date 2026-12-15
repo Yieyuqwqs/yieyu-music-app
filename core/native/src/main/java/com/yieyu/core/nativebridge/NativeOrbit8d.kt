@@ -57,6 +57,7 @@ class NativeOrbit8d(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val MIN_SPEED_HZ = 0.02f
         const val MAX_SPEED_HZ = 0.5f
         const val DEFAULT_SPEED_HZ = 0.08f

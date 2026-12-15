@@ -188,6 +188,7 @@ class NativeTempoKey(
     ): Boolean
 
     companion object {
+        init { NativeBindTable.ensure() }
         @JvmStatic
         private external fun nativeDestroy(handle: Long)
     }

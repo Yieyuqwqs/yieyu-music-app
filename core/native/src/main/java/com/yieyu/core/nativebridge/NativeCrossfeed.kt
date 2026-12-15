@@ -73,6 +73,7 @@ class NativeCrossfeed(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** 弱/中/强三档强度（UI 芯片映射；内核接受 0..1 连续值） */
         const val STRENGTH_WEAK = 0.35f
         const val STRENGTH_MEDIUM = 0.65f

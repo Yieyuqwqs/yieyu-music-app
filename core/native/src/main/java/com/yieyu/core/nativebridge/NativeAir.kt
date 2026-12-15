@@ -75,6 +75,7 @@ class NativeAir(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** 默认强度（与内核 kDefaultAmount 同值，跨层守卫钉住） */
         const val DEFAULT_AMOUNT = 0.5f
 

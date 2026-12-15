@@ -2,6 +2,7 @@ package com.yieyu.core.nativebridge
 
 /** 调音器音高检测（YIN，内核 dsp/tuner.h）；无音高 hz=0 如实报 */
 object NativeTuner {
+    init { NativeBindTable.ensure() }
 
     data class Pitch(val hz: Float, val clarity: Float, val rms: Float) {
         val voiced: Boolean get() = hz > 0f

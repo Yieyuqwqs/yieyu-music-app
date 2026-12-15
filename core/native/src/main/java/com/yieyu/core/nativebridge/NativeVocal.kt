@@ -85,6 +85,7 @@ class NativeVocal(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val MODE_ORIGINAL = 0
         const val MODE_ACCOMPANIMENT = 1
         const val MODE_ENHANCE = 2

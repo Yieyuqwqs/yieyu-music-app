@@ -87,6 +87,7 @@ class NativeHires(
     private external fun nativeOutRate(handle: Long): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** 与 native HiresCore.configure 的范围一致，Kotlin 侧先挡 */
         internal fun validParams(inRate: Int, channels: Int, outRate: Int): Boolean =
             inRate in 8_000..384_000 &&

@@ -100,6 +100,7 @@ class NativeLoudness(
     ): Boolean
 
     companion object {
+        init { NativeBindTable.ensure() }
         // @JvmStatic 让 destroy 落在 NativeLoudness 类上，JNI 符号与实例方法一致；
         // 且引用不捕获实例，兜底回收才能真正触发（同 NativeEq31）
         @JvmStatic

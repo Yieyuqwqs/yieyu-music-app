@@ -109,6 +109,7 @@ class NativeMultiband(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val BANDS = 4
         const val PRESET_FLAT = 0
         const val PRESET_BASS = 1

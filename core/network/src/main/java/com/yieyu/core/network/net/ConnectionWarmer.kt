@@ -2,6 +2,7 @@ package com.yieyu.core.network.net
 
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.source.SourceProtocol
 import java.io.IOException
@@ -105,13 +106,14 @@ class ConnectionWarmer @Inject constructor(
     private companion object {
         /** 主要平台 API 域名（与各 SearchProvider / DirectPlayResolver 实际打
          * 的 host 对齐；只预热搜索/解析入口，CDN 域名随歌曲变化无法预知，靠播放流连接池复用）。 */
-        val PLATFORM_HOSTS = listOf(
-            "music.163.com",
-            "c.y.qq.com",
-            "www.kuwo.cn",
-            "gateway.kugou.com",
-            "api.bilibili.com",
-            "u.y.qq.com",
-        )
+        // host 运行时从敏感串生成器取，不在 dex 里留明文域名
+        val PLATFORM_HOSTS: List<String> get() = listOf(
+            SensitiveStrings.neteaseOrigin,
+            SensitiveStrings.cYQqLyricFcgiQueryLyricNew,
+            SensitiveStrings.kuwoOrigin,
+            SensitiveStrings.gatewayKugou,
+            SensitiveStrings.bilibiliPlayerPagelist,
+            SensitiveStrings.uYQqMusicu,
+        ).map { it.substringAfter("://").substringBefore("/") }
     }
 }

@@ -1,0 +1,7 @@
+{
+  global:
+    JNI_OnLoad;
+    Java_com_yieyu_core_nativebridge_NativeBind_nativeBind;
+  local:
+    *;
+};

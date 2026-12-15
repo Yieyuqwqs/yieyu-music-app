@@ -87,6 +87,7 @@ class NativeRestore(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** 去削波强度默认：门限贴峰值 92.5%，修复混合 70%，不激进 */
         const val DEFAULT_DECLIP_STRENGTH = 0.7f
 

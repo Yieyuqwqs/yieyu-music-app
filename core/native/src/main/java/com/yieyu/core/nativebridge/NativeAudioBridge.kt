@@ -3,6 +3,7 @@ package com.yieyu.core.nativebridge
 /** JNI 桥：唯一持有 libyieyu_native 的地方。加载失败不会崩溃，
  * 所有方法都会优雅降级（返回空/原样）。 */
 object NativeAudioBridge {
+    init { NativeBindTable.ensure() }
 
     /** FFT 点数：1024 点时约 43ms 一帧（44.1kHz） */
     const val FFT_SIZE = 1024

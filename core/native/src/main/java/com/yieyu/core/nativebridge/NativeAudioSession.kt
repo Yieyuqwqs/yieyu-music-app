@@ -522,6 +522,7 @@ class NativeAudioSession(
     private external fun nativeHrtfDebug(handle: Long, out: IntArray)
 
     companion object {
+        init { NativeBindTable.ensure() }
         /** FFT 点数必须是 256..16384 的 2 的幂（native 会 round，Kotlin 先挡脏值） */
         internal fun validFftSize(fftSize: Int): Boolean =
             fftSize in 256..16_384 && (fftSize and (fftSize - 1)) == 0

@@ -1,5 +1,5 @@
-# JNI 符号查找依赖 包名 + 类名 + 方法名，混淆后必然 UnsatisfiedLinkError。
--keep class com.yieyu.core.nativebridge.** { *; }
--keepclasseswithmembernames,includedescriptorclasses class * {
+# JNI 动态绑定（RegisterNatives）：只钉唯一符号入口，其余类名可漂移。
+-keep class com.yieyu.core.nativebridge.NativeBind { *; }
+-keepclassmembers class * {
     native <methods>;
 }

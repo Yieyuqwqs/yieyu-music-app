@@ -63,6 +63,7 @@ class NativeStem(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val CHANNELS = 2
         const val FRAMES_PER_CHUNK = 512
         const val BINS = 1024

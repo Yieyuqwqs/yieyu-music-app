@@ -110,6 +110,7 @@ class NativeSilence(
     private external fun nativeSnapshot(handle: Long, outFrames: LongArray): Float
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val DEFAULT_THRESHOLD_DBFS = -50f
         const val DEFAULT_MIN_SILENCE_MS = 700
         const val DEFAULT_CONFIRM_MS = 50

@@ -109,6 +109,7 @@ class NativeVocoder(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val MIN_SPEED = 0.5f
         const val MAX_SPEED = 2.0f
         /** ±6 半音 */

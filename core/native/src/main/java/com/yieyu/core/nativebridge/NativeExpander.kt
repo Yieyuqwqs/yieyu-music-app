@@ -119,6 +119,7 @@ class NativeExpander(
     ): Int
 
     companion object {
+        init { NativeBindTable.ensure() }
         const val MODE_DOWNWARD = 0
         const val MODE_UPWARD = 1
         const val MIN_THRESHOLD_DB = -60f

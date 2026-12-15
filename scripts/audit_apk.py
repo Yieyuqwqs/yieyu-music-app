@@ -122,12 +122,38 @@ def so_audit(apk, values):
             ]
             if name.endswith("libyieyu_native.so") and b".symtab" in data:
                 report["own_so_has_symtab"] = True
+            if name.endswith("libyieyu_native.so"):
+                report.setdefault("so_jni_symbol_leaks", [])
+                for marker in ("Java_com_yieyu_core_nativebridge_Native",
+                               "Java_com_yieyu_core_nativebridge_Lyric"):
+                    at = text.find(marker)
+                    while at >= 0:
+                        symbol = text[at:at + 80].split("\x00")[0]
+                        if "NativeBind_nativeBind" not in symbol:
+                            report["so_jni_symbol_leaks"].append(symbol)
+                        at = text.find(marker, at + 1)
     return report
 
 
 # 误杀/启动门禁阈值（1000 绿口径）：密文总量与壳特征钉死，超了不发包。
 MAX_CIPHER_TOTAL_CHARS = 16384
 MAX_STATIC_CIPHER_CANDIDATES = 16
+MAX_KEPT_CLASSES = 300
+# 原始 com/yieyu 描述符白名单：manifest 入口 + JNI 绑定入口，其余必须漂移
+ALLOWED_ORIGINAL_DESCRIPTORS = {
+    "Lcom/yieyu/music/MusicApp;",
+    "Lcom/yieyu/music/MainActivity;",
+    "Lcom/yieyu/music/CrashActivity;",
+    "Lcom/yieyu/music/MusicAlarmActivity;",
+    "Lcom/yieyu/music/DesktopLyricService;",
+    "Lcom/yieyu/music/MusicAlarmService;",
+    "Lcom/yieyu/music/MusicAlarmReceiver;",
+    "Lcom/yieyu/music/MusicAlarmBootReceiver;",
+    "Lcom/yieyu/music/TimeCapsuleReceiver;",
+    "Lcom/yieyu/music/TimeCapsuleBootReceiver;",
+    "Lcom/yieyu/music/widget/NowPlayingWidgetProvider;",
+    "Lcom/yieyu/core/nativebridge/NativeBind;",
+}
 SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
 
 
@@ -172,6 +198,13 @@ def check(apk, mapping):
         "repackage_ratio": len(repackaged) / len(renamed) if renamed else 0.0,
         "original_yieyu_descriptors_in_dex": len(original_names),
         "original_yieyu_sample": original_names[:20],
+        "unexpected_original_descriptors": sorted(
+            set(original_names) - ALLOWED_ORIGINAL_DESCRIPTORS)[:20],
+        "so_jni_symbol_leaks": so.get("so_jni_symbol_leaks", []),
+        "decoy_class_renamed": pairs.get(
+            "com.yieyu.core.domain.util.LegacyApiEndpoints",
+            "com.yieyu.core.domain.util.LegacyApiEndpoints")
+            != "com.yieyu.core.domain.util.LegacyApiEndpoints",
     }
     print(json.dumps(report, ensure_ascii=False, indent=1))
     ok = (
@@ -184,6 +217,10 @@ def check(apk, mapping):
         and report["decoy_present"]
         and all(report["decoy_realism"].values())
         and not report["decoy_label_leaks"]
+        and len(kept) <= MAX_KEPT_CLASSES
+        and not report["unexpected_original_descriptors"]
+        and not report["so_jni_symbol_leaks"]
+        and report["decoy_class_renamed"]
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
     )
