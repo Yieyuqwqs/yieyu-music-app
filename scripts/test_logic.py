@@ -5674,7 +5674,22 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         # 表达式真值往返：生成器算出的字节等于密文
         cipher = bytes.fromhex(obf.encrypt_value("s", "c", "https://c.wwwweb.top"))
         exprs = obf.polymorphic_exprs("s", "c", "gatewayDefault", cipher)
-        values = [eval(e.replace(" xor ", " ^ ")) & 0xFF for e in exprs]
+        def mba_value(expr):
+            # 手写变换 Kotlin MBA 表达式为 Python 求值（无正则口径）。
+            out, i = [], 0
+            while i < len(expr):
+                if expr.startswith(".inv()", i):
+                    digits = []
+                    while out and out[-1].isdigit():
+                        digits.append(out.pop())
+                    out.append("(~" + "".join(reversed(digits)) + ")")
+                    i += len(".inv()")
+                else:
+                    out.append(expr[i])
+                    i += 1
+            text = "".join(out).replace(" xor ", " ^ ")
+            return eval(text.replace(" and ", " & ").replace(" or ", " | ")) & 0xFF
+        values = [mba_value(e) for e in exprs]
         self.assertEqual(bytes(values), cipher)
 
 
@@ -5743,6 +5758,38 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         gen = self._mod("gen_jni_register")
         all_names = {m for _, ms in gen.bridge_classes() for m, _ in ms}
         self.assertEqual(audit.native_methods_missing(all_names), [])
+
+    def test_math_obfuscation_mba_gf_opaque(self):
+        # 数学混淆三批（2026-12-15 夜雨拍板）：MBA 表达式全字节真值、
+        # GF(2^8) 分片往返、不透明谓词恒偶穷举、native 拼装接线。
+        import tempfile
+        obf = self._mod("obfuscation")
+        data = bytes(range(256))
+        exprs = obf.polymorphic_exprs("seed-a", "c1", "t", data)
+        self.assertNotEqual(exprs, obf.polymorphic_exprs("seed-b", "c1", "t", data))
+        joined = " ".join(exprs)
+        for token in (" and ", " or ", ".inv()", " * "):
+            self.assertIn(token, joined)
+        for s in range(20):
+            secret = obf.derive(f"s{s}", "c", "x", 16)
+            shares = obf.gf_shares(f"s{s}", "c", secret)
+            self.assertEqual(obf.gf_reconstruct(shares), secret)
+            self.assertTrue(all(sh != secret for sh in shares))
+        self.assertTrue(all(((x * (x + 1)) & 1) == 0 for x in range(256)))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            obf.write_native_share(out, "seed-a", "c1")
+            header = (out / "key_share.h").read_text()
+            obf.write_native_share(out, "seed-b", "c1")
+            other = (out / "key_share.h").read_text()
+        self.assertIn("kYieyuGfShares", header)
+        self.assertIn("kYieyuGfBasis", header)
+        self.assertNotEqual(header, other)
+        jni = src_of(ROOT / "core/native/src/main/cpp/security_jni.cpp")
+        self.assertIn("gf_mul", jni)
+        self.assertIn("kYieyuGfBasis", jni)
+        self.assertIn("x * (x + 1)", jni)
+        self.assertNotIn("kYieyuKeyShareMasked", jni)
 
 
 

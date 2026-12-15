@@ -135,12 +135,39 @@ Java_com_yieyu_core_nativebridge_NativeSecurity_nativeInjectionMask(
     return mask;
 }
 
+namespace {
+
+// GF(2^8) 乘法（约化多项式 0x11b），掩码选择无数据相关分支。
+unsigned char gf_mul(unsigned char a, unsigned char b) {
+    unsigned int out = 0;
+    unsigned int x = a;
+    for (int i = 0; i < 8; ++i) {
+        out ^= x & (0u - ((b >> i) & 1u));
+        x = ((x << 1) ^ (0x1Bu & (0u - (x >> 7)))) & 0xFFu;
+    }
+    return static_cast<unsigned char>(out);
+}
+
+}  // namespace
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_yieyu_core_nativebridge_NativeKeyShare_nativeShare(
         JNIEnv *env, jobject /*thiz*/) {
+    // 多项式分片拼装：前三片拉格朗日基组合还原半边，第四片作诱饵路数据。
     jbyte share[16];
     for (int i = 0; i < 16; ++i) {
-        share[i] = static_cast<jbyte>(kYieyuKeyShareMasked[i] ^ (0xA5 + i));
+        const unsigned char y0 = kYieyuGfShares[0][i] ^ kYieyuGfMasks[0][i];
+        const unsigned char y1 = kYieyuGfShares[1][i] ^ kYieyuGfMasks[1][i];
+        const unsigned char y2 = kYieyuGfShares[2][i] ^ kYieyuGfMasks[2][i];
+        const unsigned char decoy = kYieyuGfShares[3][i] ^ kYieyuGfMasks[3][i];
+        const unsigned char real = static_cast<unsigned char>(
+                gf_mul(y0, kYieyuGfBasis[0]) ^ gf_mul(y1, kYieyuGfBasis[1])
+                ^ gf_mul(y2, kYieyuGfBasis[2]));
+        // 不透明谓词：x(x+1) 恒偶，掩码恒 0，无分支选择真值；
+        // 静态分析看似可能走诱饵路，正常运行永不触发。
+        const unsigned int x = real ^ decoy;
+        const unsigned int mask = 0u - ((x * (x + 1)) & 1u);
+        share[i] = static_cast<jbyte>(real ^ (mask & (real ^ decoy)));
     }
     jbyteArray out = env->NewByteArray(16);
     if (out != nullptr) env->SetByteArrayRegion(out, 0, 16, share);

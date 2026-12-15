@@ -191,20 +191,92 @@ def env_seed_commit():
     return seed, commit
 
 
+def _odd_inverse(k):
+    """奇数在模 256 下的乘法逆（非线性 MBA 用）。"""
+    return next(i for i in range(1, 256, 2) if (k * i) & 0xFF == 1)
+
+
 def polymorphic_exprs(seed, commit, purpose, data):
-    """运行时多态生成：密文字节拆成随机算术表达式，dex 里无静态密文常量。
-    每包掩码/运算符/顺序全漂移，反编译只见生成器不见真值。"""
-    stream = derive(seed, commit, "poly:" + purpose, len(data) * 4)
+    """MBA 混合布尔算术生成（数学混淆第一批）：密文字节拆成等价的
+    布尔/算术混合表达式树，dex 里无静态密文常量，每包掩码/形式全漂移。
+    恒等式：a+c=(a^c)+2(a&c)=(a|c)+(a&c)；a-c=(a^c)-2(~a&c)；
+    非线性：奇数乘法模 256 可逆。构建期逐字节自验真值。"""
+    stream = derive(seed, commit, "mba:" + purpose, len(data) * 6)
     exprs = []
     for i, byte in enumerate(data):
-        mask, op, extra = stream[i * 4], stream[i * 4 + 1] % 3, stream[i * 4 + 2]
+        s = stream[i * 6:(i + 1) * 6]
+        a, form, extra = s[0], s[1] % 5, s[2]
+        c = (byte - a) & 0xFF
+        d = (a - byte) & 0xFF
+        k = s[3] | 1
+        v = (byte * k) & 0xFF
         forms = [
-            f"({byte ^ mask} xor {mask})",
-            f"({(byte - mask) & 0xFF} + {mask})",
-            f"({(byte + mask) & 0xFF} - {mask})",
+            (f"(({a} xor {c}) + 2 * ({a} and {c}))", (a ^ c) + 2 * (a & c)),
+            (f"(({a} or {c}) + ({a} and {c}))", (a | c) + (a & c)),
+            (f"(({a} xor {d}) - 2 * ({a}.inv() and {d}))",
+             (a ^ d) - 2 * ((~a) & d)),
+            (f"({v} * {_odd_inverse(k)} xor {extra} xor {extra})",
+             v * _odd_inverse(k) ^ extra ^ extra),
+            (f"((({a} xor {c}) + 2 * ({a} and {c})) xor {extra} xor {extra})",
+             ((a ^ c) + 2 * (a & c)) ^ extra ^ extra),
         ]
-        exprs.append(forms[op] + (f" xor {extra} xor {extra}" if stream[i * 4 + 3] % 4 == 0 else ""))
+        text, value = forms[form]
+        assert value & 0xFF == byte, (purpose, i, text, byte)
+        exprs.append(text)
     return exprs
+
+
+# GF(2^8) 多项式分片（数学混淆第二批）：native 半边拆成次数 2 多项式
+# 在 x=2,3,5,9 的点值，任三片拉格朗日插值拼装，单片无信息。
+GF_POINTS = (2, 3, 5, 9)
+
+
+def gf_mul(a, b):
+    out = 0
+    while b:
+        out ^= a * (b & 1)
+        a = ((a << 1) ^ (0x1B * (a >> 7))) & 0xFF
+        b >>= 1
+    return out
+
+
+def gf_inv(a):
+    return next(i for i in range(1, 256) if gf_mul(a, i) == 1)
+
+
+def gf_shares(seed, commit, secret):
+    """每字节独立多项式 secret + c1*x + c2*x^2（GF 运算），系数种子漂移。"""
+    coeffs = derive(seed, commit, "gf-coeffs", len(secret) * 2)
+    shares = []
+    for x in GF_POINTS:
+        shares.append(bytes(
+            secret[i] ^ gf_mul(coeffs[i * 2], x)
+            ^ gf_mul(coeffs[i * 2 + 1], gf_mul(x, x))
+            for i in range(len(secret))
+        ))
+    return shares
+
+
+def gf_basis():
+    """x=0 处前三点的拉格朗日基（特征 2，减法即异或）。"""
+    basis = []
+    for i, xi in enumerate(GF_POINTS[:3]):
+        num = den = 1
+        for j, xj in enumerate(GF_POINTS[:3]):
+            if i != j:
+                num = gf_mul(num, xj)
+                den = gf_mul(den, xi ^ xj)
+        basis.append(gf_mul(num, gf_inv(den)))
+    return basis
+
+
+def gf_reconstruct(shares):
+    basis = gf_basis()
+    return bytes(
+        gf_mul(shares[0][i], basis[0]) ^ gf_mul(shares[1][i], basis[1])
+        ^ gf_mul(shares[2][i], basis[2])
+        for i in range(len(shares[0]))
+    )
 
 
 def shuffled_order(seed, commit, purpose, count):
@@ -484,10 +556,28 @@ object NativeSecurity {{
     fun keyShare(): ByteArray = byteArrayOf({signed})
 }}
 ''')
-    masked = ", ".join(str(b ^ (0xA5 + i) & 0xFF) for i, b in enumerate(native_half))
-    (out_dir / "key_share.h").write_text(f'''// 生成文件：native 密钥半边（掩码存储，勿手改）。
+    shares = gf_shares(seed, commit, native_half)
+    assert gf_reconstruct(shares) == native_half
+    masks = derive(seed, commit, "gf-masks", 64)
+    rows = []
+    for row, share in enumerate(shares):
+        cells = ", ".join(
+            str(b ^ masks[row * 16 + i]) for i, b in enumerate(share))
+        rows.append("    {" + cells + "}")
+    mask_rows = []
+    for row in range(4):
+        cells = ", ".join(str(masks[row * 16 + i]) for i in range(16))
+        mask_rows.append("    {" + cells + "}")
+    basis = ", ".join(str(b) for b in gf_basis())
+    (out_dir / "key_share.h").write_text(f'''// 生成文件：native 半边 GF(2^8) 多项式分片（掩码存储，勿手改）。
 #pragma once
-static const unsigned char kYieyuKeyShareMasked[16] = {{{masked}}};
+static const unsigned char kYieyuGfShares[4][16] = {{
+{",".join(chr(10) + r for r in rows)}
+}};
+static const unsigned char kYieyuGfMasks[4][16] = {{
+{",".join(chr(10) + r for r in mask_rows)}
+}};
+static const unsigned char kYieyuGfBasis[3] = {{{basis}}};
 ''')
 
 
