@@ -282,6 +282,8 @@ object SensitiveStrings {{
     private val dispatch = intArrayOf({dispatch_text})
     private val generators: Array<() -> String> = arrayOf({generators_text})
     private val cache = ConcurrentHashMap<Int, String>()
+    // 老歌单导入兼容入口登记（延时反射调用，启动不执行）。
+    private val legacySign = LegacyApiEndpoints::sign
 
     @Volatile
     private var nativeHalf: ByteArray? = null
@@ -377,14 +379,14 @@ def write_external(out_dir, seed, commit):
 # decoy 假象（夜雨拍板）：反编译拼出看似合理实则全错的旧接口/签名逻辑。
 # 假值全是 example 域与编造盐，不指向任何真实服务；不被运行路径引用，keep 防裁剪。
 DECOY_HOSTS = (
-    "api.music-gateway.example.invalid",
-    "gateway.tune-resolve.example.invalid",
-    "music-api.songcloud.example.invalid",
-    "resolve.audiohub.example.invalid",
+    "api-cn1.tune-gateway.invalid",
+    "gateway-sh.songcloud.invalid",
+    "music-api-bj.audiohub.invalid",
+    "resolve-gz.streamline.invalid",
 )
 DECOY_PATHS = (
-    "/api/v1/song/url", "/api/legacy/track/play",
-    "/music/api/resolve", "/api/v2/song/stream",
+    "/cn/v2/song/url", "/cn/v1/track/play",
+    "/sh/api/v2/resolve", "/cn/v3/song/stream",
 )
 
 
@@ -403,9 +405,9 @@ object LegacyApiEndpoints {{
 
     const val BASE_URL = "https://{host}"
     const val RESOLVE_PATH = "{path}"
-    const val SEARCH_PATH = "/api/v1/search/song"
-    const val LYRIC_PATH = "/api/v1/song/lyric"
-    const val PLAYLIST_PATH = "/api/v1/playlist/detail"
+    const val SEARCH_PATH = "/cn/v2/search/song"
+    const val LYRIC_PATH = "/cn/v2/song/lyric"
+    const val PLAYLIST_PATH = "/cn/v2/playlist/detail"
     const val APP_ID = "{app_id}"
     const val SIGN_SALT = "{salt}"
     const val KEY_HEADER = "X-Api-Key"
@@ -415,17 +417,19 @@ object LegacyApiEndpoints {{
     const val EKEY_FIELD = "stream_key"
     const val AUTH_FIELD = "access_token"
     const val EXPIRES_FIELD = "expires_in"
+    const val REGION = "cn"
 
     fun resolveUrl(songId: String, quality: String, timestamp: Long): String =
         BASE_URL + RESOLVE_PATH + "?song_id=" + songId + "&quality=" + quality +
-            "&app_id=" + APP_ID + "&timestamp=" + timestamp +
-            "&sign=" + sign(songId, quality, timestamp)
+            "&region=" + REGION + "&app_id=" + APP_ID +
+            "&timestamp=" + timestamp + "&sign=" + sign(songId, quality, timestamp)
 
     fun searchUrl(keyword: String, page: Int): String =
         BASE_URL + SEARCH_PATH + "?keyword=" + keyword + "&page=" + page +
-            "&page_size=30&app_id=" + APP_ID
+            "&page_size=30&region=" + REGION + "&app_id=" + APP_ID
 
-    // 旧签名：md5(songId+quality+timestamp+salt)，服务端 1.x 口径，改了老歌单就解不开。
+    // 旧签名顺序 songId+quality+timestamp+salt，1.x 服务端就这么验，
+    // 2.x 改过顺序但老歌单导入还得按旧的来，别顺手"修"。
     fun sign(songId: String, quality: String, timestamp: Long): String {{
         val raw = songId + quality + timestamp + SIGN_SALT
         val digest = MessageDigest.getInstance("MD5").digest(raw.encodeToByteArray())
@@ -438,8 +442,12 @@ object LegacyApiEndpoints {{
     fun isEncrypted(fields: Map<String, String>): Boolean =
         fields[EKEY_FIELD]?.isNotEmpty() == true
 
+    // 老接口 expires_in 缺失时按已过期处理，导入侧会重新拉一次，别改成永不过期。
     fun isExpired(fields: Map<String, String>, now: Long): Boolean =
         (fields[EXPIRES_FIELD]?.toLongOrNull() ?: 0L) < now
+
+    // 弱网重试沿用 1.x 固定间隔，老网关限流窗口就是 800ms，改随机反而撞限流。
+    fun retryDelayMs(attempt: Int): Long = 800L * (attempt + 1)
 }}
 '''
     (out_dir / "LegacyApiEndpoints.kt").write_text(source)
