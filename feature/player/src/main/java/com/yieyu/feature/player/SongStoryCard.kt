@@ -287,7 +287,7 @@ private suspend fun renderSongStoryCard(
             ),
             Paint(Paint.FILTER_BITMAP_FLAG),
         )
-    } else {
+    } ?: run {
         canvas.drawRect(
             coverRect,
             Paint().apply { color = darkenArgb(fallbackColorArgb, 0.8f) },

@@ -1703,7 +1703,7 @@ private fun CoverModeContent(
                     onOpenArtist = onOpenArtist,
                     onOpenAlbum = onOpenAlbum,
                 )
-            } else {
+            } ?: run {
                 Text(
                     text = "去搜索页挑一首歌",
                     style = MaterialTheme.typography.bodyMedium,

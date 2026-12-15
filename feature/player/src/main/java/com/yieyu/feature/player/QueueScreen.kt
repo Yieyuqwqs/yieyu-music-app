@@ -246,7 +246,7 @@ fun QueueScreen(
                             val from = draggingIndex
                             val to = (from + stepCount)
                                 .coerceIn(0, currentState.queue.lastIndex)
-                            to.takeIf { it != from }?.let {
+                            to.takeIf { it != from }?.also {
                                 currentOnIntent(QueueIntent.Move(from, to))
                                 draggingIndex = to
                                 // 位移回收一个行高，视觉上手指与行不脱节
@@ -254,7 +254,7 @@ fun QueueScreen(
                                 haptic.performHapticFeedback(
                                     HapticFeedbackType.TextHandleMove,
                                 )
-                            } else {
+                            } ?: run {
                                 dragOffsetY = dragOffsetY.coerceIn(
                                     -itemHeightPx / 2f,
                                     itemHeightPx / 2f,

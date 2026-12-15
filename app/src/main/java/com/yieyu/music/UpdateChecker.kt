@@ -89,7 +89,7 @@ object UpdateChecker {
                         downloadUrl = asset?.downloadUrl,
                         assetName = asset?.name,
                     )
-                } else {
+                } ?: run {
                     UpdateCheckResult.UpToDate(tag)
                 }
             } catch (e: CancellationException) {

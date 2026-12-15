@@ -536,7 +536,7 @@ private suspend fun renderVideoStaticLayer(
             ),
             Paint(Paint.FILTER_BITMAP_FLAG),
         )
-    } else {
+    } ?: run {
         canvas.drawRect(
             coverRect,
             Paint().apply { color = darkenArgb(fallbackColorArgb, 0.8f) },
@@ -637,7 +637,7 @@ private class LyricVideoFrameRenderer(
     fun draw(canvas: Canvas, offsetMs: Long) {
         val active = segment.activeLineIndexAt(offsetMs)
         val centerY = VIDEO_HEIGHT * 0.62f
-        active.takeIf { it >= 0 }?.let {
+        active.takeIf { it >= 0 }?.also {
             // 换行入场：300ms 内从下方 24px 升到位置（只动 translate，不重排版）
             val sinceLineMs = offsetMs - segment.lines[active].timeMs
             val rise = (1f - (sinceLineMs / 300f).coerceIn(0f, 1f)) * 24f
@@ -659,7 +659,7 @@ private class LyricVideoFrameRenderer(
                 next.draw(canvas)
                 canvas.restore()
             }
-        } else {
+        } ?: run {
             // 前奏：第一行弱显预告
             sideLayouts.firstOrNull()?.let { first ->
                 canvas.save()
