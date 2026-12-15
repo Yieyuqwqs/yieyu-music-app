@@ -1,5 +1,6 @@
 package com.yieyu.core.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.exponentialDecay
@@ -115,6 +116,32 @@ fun lyricRippleDelayMs(
     else -> 0L
 }
 
+/** ripple 出发门：deadline 按跟随行钉死，effect 被 targetY 抖动重启
+ * 只等剩余延迟，交错延迟不被重启吃掉；开关关掉延迟清零立刻出发。 */
+class LyricRippleGate {
+    private var follow = Int.MIN_VALUE
+    private var startMs = 0L
+    private var delayMs = 0L
+
+    fun remainingMs(follow: Int, delayMs: Long, nowMs: Long): Long {
+        when {
+            follow != this.follow -> {
+                this.follow = follow
+                startMs = nowMs
+                this.delayMs = delayMs
+            }
+            else -> this.delayMs = delayMs
+        }
+        return (startMs + this.delayMs - nowMs).coerceAtLeast(0L)
+    }
+
+    fun reset(follow: Int) {
+        this.follow = follow
+        startMs = 0L
+        delayMs = 0L
+    }
+}
+
 /** 锚点歌词列。 */
 @Composable
 fun LyricAnchorColumn(
@@ -209,7 +236,9 @@ fun LyricAnchorColumn(
         }
     }
     LaunchedEffect(browsing) { onManualScrollingChanged(browsing) }
-    LaunchedEffect(safeFollow, animateFollow) {
+    LaunchedEffect(
+        safeFollow, animateFollow, staggerEnabled, staggerDelayMs, scrollDurationMs,
+    ) {
         when {
             animateFollow -> {
                 programmatic = true
@@ -285,25 +314,28 @@ fun LyricAnchorColumn(
                 // 每行一个 Animatable（坤音法核心）：初值即目标，
                 // 入窗行不飞入；换行各行独立 animateTo + ripple 延迟
                 val anim = remember(linesKey, slot) { Animatable(targetY) }
-                val lastFollow = remember(linesKey, slot) {
-                    mutableIntStateOf(safeFollow)
-                }
-                LaunchedEffect(targetY, animateFollow) {
-                    val followChanged = lastFollow.intValue != safeFollow
-                    lastFollow.intValue = safeFollow
+                val rippleGate = remember(linesKey, slot) { LyricRippleGate() }
+                // 动效参数作 key：开关/延迟/时长拨动立刻吃新值，不等下一行
+                LaunchedEffect(
+                    targetY, animateFollow, staggerEnabled, staggerDelayMs, scrollDurationMs,
+                ) {
                     when {
-                        !animateFollow -> anim.snapTo(targetY)
+                        !animateFollow -> {
+                            rippleGate.reset(safeFollow)
+                            anim.snapTo(targetY)
+                        }
                         else -> {
-                            when {
-                                followChanged -> delay(
-                                    lyricRippleDelayMs(
+                            delay(
+                                rippleGate.remainingMs(
+                                    follow = safeFollow,
+                                    delayMs = lyricRippleDelayMs(
                                         distance = slot - safeFollow,
                                         staggerDelayMs = staggerDelayMs,
                                         enabled = staggerEnabled,
                                     ),
-                                )
-                                else -> Unit
-                            }
+                                    nowMs = SystemClock.uptimeMillis(),
+                                ),
+                            )
                             anim.animateTo(
                                 targetValue = targetY,
                                 animationSpec = tween(

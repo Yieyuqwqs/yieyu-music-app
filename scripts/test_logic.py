@@ -5435,6 +5435,102 @@ class WallpaperFrameBurdenGuardTest(unittest.TestCase):
             self.assertIn(token, theme, token)
 
 
+
+class LyricMotionSwitchGuardTest(unittest.TestCase):
+    """上下滚动开关生效（2026-12-15 夜雨实证：打开跟没打开一样）。
+
+    三查钉死：入口绑定/落盘编解码/渲染读取全通，且 effect 必须把
+    stagger/时长作 key、ripple 延迟不被 targetY 抖动重启吃掉。"""
+
+    def _src(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def test_entry_and_persist_wired(self):
+        page = self._src("app/src/main/java/com/yieyu/music/"
+                         "LyricAppearanceSettings.kt")
+        for token in ("val motionOn = settings.lyricAnimationEnabled",
+                      "checked = motionOn",
+                      "onChange = viewModel::setAnimationEnabled",
+                      "checked = settings.lyricStaggerScrollEnabled",
+                      "onChange = viewModel::setStaggerScrollEnabled",
+                      "it.copy(lyricAnimationEnabled = enabled)",
+                      "it.copy(lyricStaggerScrollEnabled = enabled)"):
+            self.assertIn(token, page, token)
+        codec = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                          "domain/codec/ThemeSettingsCodec.kt")
+        for token in ('"lyricAnimationEnabled=${s.lyricAnimationEnabled}"',
+                      '"lyricStaggerScrollEnabled='
+                      '${s.lyricStaggerScrollEnabled}"',
+                      '"lyricAnimationEnabled" ->',
+                      '"lyricStaggerScrollEnabled" ->'):
+            self.assertIn(token, codec, token)
+
+    def test_preview_commit_never_overwrites_switches(self):
+        page = self._src("app/src/main/java/com/yieyu/music/"
+                         "LyricAppearanceSettings.kt")
+        commit = page[page.index("fun commitPreview()"):]
+        commit = commit[:commit.index("override fun onCleared()")]
+        # 预览只提交滑杆字段：开关字段进 commit 就会被旧预览快照覆盖
+        self.assertNotIn("lyricAnimationEnabled", commit)
+        self.assertNotIn("lyricStaggerScrollEnabled", commit)
+        update = page[page.index("private fun update("):]
+        self.assertLess(update.index("commitPreview()"),
+                        update.index("repository.update(transform)"))
+
+    def test_render_reads_switches_both_surfaces(self):
+        for rel in ("core/ui/src/main/java/com/yieyu/core/ui/"
+                    "ImmersiveLyrics.kt",
+                    "feature/player/src/main/java/com/yieyu/feature/player/"
+                    "LyricWindow.kt"):
+            src = self._src(rel)
+            for token in ("animationEnabled = settings.lyricAnimationEnabled",
+                          "staggerEnabled = settings.lyricStaggerScrollEnabled",
+                          "scrollDurationMs = settings.lyricScrollDurationMs",
+                          "staggerDelayMs = settings.lyricStaggerDelayMs"):
+                self.assertIn(token, src, f"{rel} {token}")
+
+    def test_effect_keys_include_motion_params(self):
+        center = self._src("core/ui/src/main/java/com/yieyu/core/ui/"
+                           "LyricCenter.kt")
+        # 开关/时长不作 key：拨动后 in-flight 与下一次触发都吃旧闭包值
+        self.assertIn(
+            "targetY, animateFollow, staggerEnabled, staggerDelayMs, "
+            "scrollDurationMs", center)
+        self.assertIn(
+            "safeFollow, animateFollow, staggerEnabled, staggerDelayMs, "
+            "scrollDurationMs", center)
+        # 旧口径 lastFollow 在 delay 前就消费：targetY 一抖重启，ripple 没了
+        self.assertNotIn("lastFollow", center)
+        self.assertIn("LyricRippleGate", center)
+        focus = self._src("core/ui/src/main/java/com/yieyu/core/ui/"
+                          "LyricAnimation.kt")
+        self.assertIn(
+            "distance, settings.lyricStaggerScrollEnabled, "
+            "settings.lyricStaggerDelayMs", focus)
+
+    def test_ripple_gate_deadline_survives_restarts(self):
+        # 真数镜像 LyricRippleGate：距离 3 行 × 50ms = 150ms ripple，
+        # effect 在 30/80ms 被 targetY 抖动重启，总出发点仍是 150ms
+        gate = {"follow": None, "start": 0, "delay": 0}
+
+        def remaining(follow, delay_ms, now_ms):
+            if follow != gate["follow"]:
+                gate.update(follow=follow, start=now_ms, delay=delay_ms)
+            else:
+                gate["delay"] = delay_ms
+            return max(gate["start"] + gate["delay"] - now_ms, 0)
+
+        self.assertEqual(remaining(10, 150, 1000), 150)
+        self.assertEqual(remaining(10, 150, 1030), 120)
+        self.assertEqual(remaining(10, 150, 1080), 70)
+        self.assertEqual(remaining(10, 150, 1150), 0)
+        # 交错关掉：同一 follow 延迟清零，立刻出发（开关真生效）
+        self.assertEqual(remaining(11, 150, 2000), 150)
+        self.assertEqual(remaining(11, 0, 2040), 0)
+        # 下一行重新武装，不串上一行的 deadline
+        self.assertEqual(remaining(12, 100, 3000), 100)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

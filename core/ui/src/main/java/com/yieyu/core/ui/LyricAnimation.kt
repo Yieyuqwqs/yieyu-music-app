@@ -356,7 +356,10 @@ fun Modifier.lyricFocusLayer(
     val target = quantizeBlurTier(effectiveTarget)
     // 首次出现直接落在目标半径（入场动画负责淡入），之后换行才对焦过渡
     val radius = remember { Animatable(target) }
-    LaunchedEffect(target, holdRadius, instantRadius, settings.lyricAnimationIntensity) {
+    LaunchedEffect(
+        target, holdRadius, instantRadius, settings.lyricAnimationIntensity,
+        distance, settings.lyricStaggerScrollEnabled, settings.lyricStaggerDelayMs,
+    ) {
         when {
             // 手动滚动中快速落到目标档（清零或保持梯度）；停稳后 tween 回去
             holdRadius -> radius.animateTo(

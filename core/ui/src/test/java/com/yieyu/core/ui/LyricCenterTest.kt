@@ -41,4 +41,25 @@ class LyricCenterTest {
         assertEquals(250L, lyricRippleDelayMs(99, 50, enabled = true))
         assertEquals(0L, lyricRippleDelayMs(3, 50, enabled = false))
     }
+
+    @Test
+    fun rippleGate_deadlineSurvivesEffectRestarts() {
+        val gate = LyricRippleGate()
+        // 距离 3 行 × 50ms：30/80ms 处 effect 重启只剩剩余延迟
+        assertEquals(150L, gate.remainingMs(10, 150L, nowMs = 1_000L))
+        assertEquals(120L, gate.remainingMs(10, 150L, nowMs = 1_030L))
+        assertEquals(70L, gate.remainingMs(10, 150L, nowMs = 1_080L))
+        assertEquals(0L, gate.remainingMs(10, 150L, nowMs = 1_150L))
+    }
+
+    @Test
+    fun rippleGate_staggerOffZeroesAndNextLineRearms() {
+        val gate = LyricRippleGate()
+        assertEquals(150L, gate.remainingMs(11, 150L, nowMs = 2_000L))
+        // 交错开关关掉：延迟清零立刻出发
+        assertEquals(0L, gate.remainingMs(11, 0L, nowMs = 2_040L))
+        assertEquals(100L, gate.remainingMs(12, 100L, nowMs = 3_000L))
+        gate.reset(12)
+        assertEquals(0L, gate.remainingMs(12, 100L, nowMs = 3_010L))
+    }
 }
