@@ -171,11 +171,11 @@ else
 fi
 # QuickJS 的 R8 keep 必须写真实包名 com.dokar.quickjs（沙箱文件的 import），
 # 不是 Maven groupId io.github.dokar3。
-if grep -q '^-keep class com\.dokar\.quickjs\.\*\*' app/proguard-rules.pro \
-   && grep -q '^-keep class com\.dokar\.quickjs\.\*\*' core/customsource/consumer-rules.pro; then
+if grep -q '^-keepclasseswithmembernames class com\.dokar\.quickjs\.\*\*' app/proguard-rules.pro \
+   && grep -q '^-keepclasseswithmembernames class com\.dokar\.quickjs\.\*\*' core/customsource/consumer-rules.pro; then
   ok "QuickJS keep 包名与 import 一致（com.dokar.quickjs）"
 else
-  fail "QuickJS keep 包名写错：app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须 keep com.dokar.quickjs.**（不是 groupId io.github.dokar3）"
+  fail "QuickJS keep 包名写错：app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须窄 keep com.dokar.quickjs.** 的 native 类名（不是 groupId io.github.dokar3）"
 fi
 # alpha13 native 转换层唯独对 Unit 靠类名字符串 strcmp("kotlin.Unit"
 # ) 识别（其余走 IsInstanceOf 平台类）。

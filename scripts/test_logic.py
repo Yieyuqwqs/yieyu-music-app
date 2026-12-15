@@ -5715,7 +5715,9 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             gen.write_kotlin(classes, out)
             kotlin = (out / "NativeBindTable.kt").read_text()
         self.assertIn("RegisterNatives", cpp)
-        self.assertIn("JNI_OnLoad", cpp)
+        bind = src_of(ROOT / "core/native/src/main/cpp/jni_bind.cpp")
+        self.assertIn("JNI_OnLoad", bind)
+        self.assertIn("NativeBind_nativeBind", bind)
         # 方法名异或存储：明文 native 方法名不进生成表
         self.assertNotIn('"nativeCreate"', cpp)
         self.assertIn("NativeBind.nativeBind", kotlin)

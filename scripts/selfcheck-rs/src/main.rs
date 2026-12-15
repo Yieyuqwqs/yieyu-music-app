@@ -1500,6 +1500,11 @@ fn checkCmakeSources() -> Vec<Problem> {
     // 注意顺序：cpp 必须在 c 前面，否则 ".cpp" 会被当成 ".c" 匹配成 fft_spectrum.c
     for m in regex(r"([A-Za-z0-9_/]+\.(?:cpp|c))(?-u:\b)").captures_iter(block.as_str()) {
         let rel = &m[1];
+        // 构建期生成源（${..._GEN_DIR}/x.cpp）不在仓库里，Gradle 任务产出
+        let before = &block.as_str()[..m.get(1).map(|g| g.start()).unwrap_or(0)];
+        if before.ends_with('}') || before.contains("_GEN_DIR") && rel.starts_with('/') {
+            continue;
+        }
         if !exists_sync(&format!("{}/{}", dir, rel)) {
             problems.push(problem(
                 "cmake-sources",
@@ -4490,18 +4495,15 @@ fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
         (
             "app/proguard-rules.pro",
             &[
-                "-keep class com.yieyu.core.nativebridge.** { *; }",
-                "-keepclasseswithmembernames,includedescriptorclasses class *",
-                "-keepclassmembers enum com.yieyu.**",
-                "-keep class com.yieyu.music.CrashActivity { *; }",
-                "-keep class io.github.proify.lyricon.** { *; }",
-                "-keep class com.dokar.quickjs.** { *; }",
+                "-keep class com.yieyu.core.nativebridge.NativeBind { *; }",
+                "-keepclassmembers class * {\n    native <methods>;",
+                "-keepclassmembers enum *",
+                "-keep class io.github.proify.lyricon.provider.ProviderInfo { *; }",
+                "-keepclasseswithmembernames class com.dokar.quickjs.**",
                 "-keep class kotlin.Unit { *; }",
-                "-keep interface androidx.media3.session.** { *; }",
                 "public static final ** CREATOR;",
-                "-keep class **$Stub { *; }",
-                "-keep class * extends androidx.lifecycle.ViewModel",
-                "-keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }",
+                "-keepclassmembers class * extends androidx.lifecycle.ViewModel",
+                "-keepclassmembers class com.yieyu.core.domain.util.LegacyApiEndpoints { *; }",
                 "-assumenosideeffects class android.util.Log",
                 "-keepattributes LineNumberTable",
             ],
@@ -4509,16 +4511,15 @@ fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
         (
             "core/native/proguard-rules.pro",
             &[
-                "-keep class com.yieyu.core.nativebridge.** { *; }",
-                "-keepclasseswithmembernames,includedescriptorclasses class *",
+                "-keep class com.yieyu.core.nativebridge.NativeBind { *; }",
+                "native <methods>;",
             ],
         ),
         (
             "core/customsource/consumer-rules.pro",
             &[
                 "-keep class kotlin.Unit { *; }",
-                "-keepclasseswithmembernames,includedescriptorclasses class *",
-                "-keep class com.dokar.quickjs.** { *; }",
+                "-keepclasseswithmembernames class com.dokar.quickjs.**",
             ],
         ),
     ];
@@ -4552,6 +4553,22 @@ fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
                     &src.path,
                     0,
                     format!("{banned} 等于关掉 R8：体积与防泄露一起没"),
+                ));
+            }
+        }
+        for broad in [
+            "-keep class com.yieyu.core.nativebridge.** { *; }",
+            "-keep class io.github.proify.lyricon.** { *; }",
+            "-keep class com.dokar.quickjs.** { *; }",
+            "-keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }",
+            "-keep interface androidx.media3.session.** { *; }",
+        ] {
+            if src.text.contains(broad) {
+                problems.push(problem(
+                    "r8-keep-wall",
+                    &src.path,
+                    0,
+                    format!("整包 keep 回潮：{broad}（只许 keep 真入口，类名须漂移）"),
                 ));
             }
         }

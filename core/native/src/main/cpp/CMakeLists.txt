@@ -66,6 +66,7 @@ add_library(yieyu_native SHARED
         native_bridge.cpp
         lyric_center_jni.cpp
         security_jni.cpp
+        jni_bind.cpp
         ${YIEYU_JNI_GEN_DIR}/jni_register.cpp
 )
 
