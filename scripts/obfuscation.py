@@ -283,11 +283,20 @@ object SensitiveStrings {{
     }}
 
     // 域层零 Android/native 依赖：反射取 native 半边（类名由 keep 规则钉死）。
+    // JVM 单测无 .so：Gradle 以系统属性注入半边（不进 APK，真机无此属性）。
     private fun keyShare(): ByteArray = nativeHalf ?: synchronized(this) {{
         nativeHalf ?: run {{
-            val cls = Class.forName("com.yieyu.core.nativebridge.NativeSecurity")
-            val instance = cls.getField("INSTANCE").get(null)
-            val share = cls.getMethod("keyShare").invoke(instance) as ByteArray
+            val share = runCatching {{
+                val cls = Class.forName("com.yieyu.core.nativebridge.NativeSecurity")
+                val instance = cls.getField("INSTANCE").get(null)
+                cls.getMethod("keyShare").invoke(instance) as ByteArray
+            }}.getOrElse {{
+                val hex = System.getProperty("yieyu.keyshare.hex")
+                    ?: throw IllegalStateException("密钥半边不可用", it)
+                ByteArray(hex.length / 2) {{
+                    hex.substring(it * 2, it * 2 + 2).toInt(16).toByte()
+                }}
+            }}
             nativeHalf = share
             share
         }}
@@ -338,6 +347,9 @@ static const unsigned char kYieyuKeyShareMasked[16] = {{{masked}}};
 def main(argv):
     mode = argv[1]
     seed, commit = env_seed_commit()
+    if mode == "share-hex":
+        print(key_shares(seed, commit)[1].hex())
+        return 0
     if mode == "encrypt":
         print(encrypt_value(seed, commit, os.environ.get("OBF_VALUE", "")))
         return 0

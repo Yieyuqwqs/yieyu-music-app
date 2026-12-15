@@ -713,8 +713,7 @@ fun PlayerScreen(
                                             PagerDirection.HORIZONTAL -> {
                                                 locked = true
                                                 lockDx = lockThreshold *
-                                                    listOf(-1f, 1f)
-                                                        [(dx > 0f).compareTo(false)]
+                                                    listOf(-1f, 1f)[(dx > 0f).compareTo(false)]
                                                 pageTransitioningState.value = true
                                             }
                                             PagerDirection.UNDECIDED -> Unit
@@ -2562,7 +2561,7 @@ private fun CrossSourceSheet(
         SheetHeader(title = "换源", onClose = onDismiss)
         Text(
             text = "「${song.title}」原平台 ${song.source.label}" +
-                (actualSource?.takeIf { it != currentSong.source }
+                (actualSource?.takeIf { it != song.source }
                     ?.let { "，当前实际来源 ${it.label}" } ?: "") +
                 "。点选后以该平台版本继续播，进度保留。",
             style = MaterialTheme.typography.bodySmall,

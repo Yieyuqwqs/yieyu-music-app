@@ -47,3 +47,22 @@ kover {
         }
     }
 }
+
+// JVM 单测无 .so：敏感常量密钥半边以系统属性注入测试进程（不进 APK）。
+val testKeyShareHex: String = run {
+    val commit = System.getenv("OBFUSCATION_COMMIT") ?: System.getenv("GITHUB_SHA")
+        ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
+            .start().inputStream.bufferedReader().readText().trim().ifBlank { "local" }
+    val process = ProcessBuilder(
+        "python3", rootProject.file("scripts/obfuscation.py").absolutePath, "share-hex",
+    ).directory(rootProject.projectDir).apply {
+        environment()["OBFUSCATION_SEED"] = System.getenv("OBFUSCATION_SEED") ?: ""
+        environment()["OBFUSCATION_COMMIT"] = commit
+    }.start()
+    process.inputStream.bufferedReader().readText().trim()
+}
+subprojects {
+    tasks.withType<Test>().configureEach {
+        systemProperty("yieyu.keyshare.hex", testKeyShareHex)
+    }
+}

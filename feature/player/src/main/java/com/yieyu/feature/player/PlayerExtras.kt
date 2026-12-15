@@ -266,8 +266,7 @@ internal fun AudioSection(
         Text(
             text = "混响（C 层处理）" +
                 state.reverbPreset.takeIf { it != 0 }?.let {
-                    listOf(" · 算法内核（没取到 IR）", " · 真实 IR")
-                        [state.reverbIrReady.compareTo(false)]
+                    listOf(" · 算法内核（没取到 IR）", " · 真实 IR")[state.reverbIrReady.compareTo(false)]
                 }.orEmpty(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

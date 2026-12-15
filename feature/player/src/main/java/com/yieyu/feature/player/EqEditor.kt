@@ -683,8 +683,7 @@ private fun EqDrawCanvas(
             val plotHdp = maxHeight - EQ_PAD_TOP - EQ_PAD_BOTTOM
             val valueY = EQ_PAD_TOP + plotHdp * (0.5f - gains[band].coerceIn(EQ_MIN_DB, EQ_MAX_DB) / 24f)
             val bubbleX = (centerX - 38.dp).coerceIn(0.dp, maxWidth - 76.dp)
-            val bubbleY = listOf(valueY + 22.dp, valueY - 46.dp)
-                [(valueY > 58.dp).compareTo(false)]
+            val bubbleY = listOf(valueY + 22.dp, valueY - 46.dp)[(valueY > 58.dp).compareTo(false)]
             Surface(
                 shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.primary,
