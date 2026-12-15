@@ -102,5 +102,5 @@ android {
 }
 tasks.matching {
     it.name.startsWith("compile") || it.name.startsWith("ksp") ||
-        it.name.contains("LintVital")
+        it.name.contains("lint", ignoreCase = true)
 }.configureEach { dependsOn(generateExternalStrings) }

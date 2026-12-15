@@ -78,7 +78,7 @@ val generateObfuscationRules by tasks.registering(Exec::class) {
         "dict", obfuscationGenDir.get().asFile.absolutePath,
     )
 }
-tasks.matching { it.name == "minifyReleaseWithR8" || it.name.contains("LintVital") }
+tasks.matching { it.name == "minifyReleaseWithR8" || it.name.contains("lint", ignoreCase = true) }
     .configureEach { dependsOn(generateObfuscationRules) }
 
 android {
