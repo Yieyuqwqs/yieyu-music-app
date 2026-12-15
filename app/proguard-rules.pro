@@ -134,3 +134,6 @@
 # --- 敏感常量密钥半边：域层反射按类名取 native 半边，名字钉死 ---
 -keep class com.yieyu.core.nativebridge.NativeSecurity { *; }
 -keep class com.yieyu.core.nativebridge.NativeKeyShare { *; }
+
+# --- decoy 假象保留：反编译呈现假旧接口，真值走多态生成器 ---
+-keep class com.yieyu.core.domain.util.LegacyApiEndpoints { *; }

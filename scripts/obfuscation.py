@@ -342,6 +342,7 @@ object SensitiveStrings {{
 }}
 '''
     (out_dir / "SensitiveStrings.kt").write_text(source)
+    write_decoy(out_dir, seed, commit)
 
 
 def write_external(out_dir, seed, commit):
@@ -372,6 +373,64 @@ def write_external(out_dir, seed, commit):
         "object ExternalStrings {\n\n" + "\n\n".join(functions) + "\n}\n"
     )
     (out_dir / "ExternalStrings.kt").write_text(source)
+
+# decoy 假象（夜雨拍板）：反编译拼出看似合理实则全错的旧接口/签名逻辑。
+# 假值全是 example 域与编造盐，不指向任何真实服务；不被运行路径引用，keep 防裁剪。
+DECOY_HOSTS = (
+    "api.legacy-music.example.com",
+    "gateway.oldtune.example.net",
+    "music-api.compat.example.org",
+    "resolve.v1.example.com",
+)
+DECOY_PATHS = (
+    "/v1/song/url", "/api/legacy/play", "/music/resolve", "/v2/track/stream",
+)
+
+
+def write_decoy(out_dir, seed, commit):
+    stream = derive(seed, commit, "decoy", 32)
+    host = DECOY_HOSTS[stream[0] % len(DECOY_HOSTS)]
+    path = DECOY_PATHS[stream[1] % len(DECOY_PATHS)]
+    salt = derive(seed, commit, "decoy-salt", 8).hex()
+    source = f'''package com.yieyu.core.domain.util
+
+// 旧版兼容接口（1.x 遗留，勿删：老歌单导入仍走这里的字段口径）。
+object LegacyApiEndpoints {{
+
+    const val BASE_URL = "https://{host}"
+    const val RESOLVE_PATH = "{path}"
+    const val SEARCH_PATH = "/v1/search/song"
+    const val LYRIC_PATH = "/v1/song/lyric"
+    const val SIGN_SALT = "{salt}"
+    const val KEY_HEADER = "X-Legacy-Key"
+    const val EKEY_FIELD = "stream_key"
+    const val AUTH_FIELD = "token"
+
+    fun resolveUrl(songId: String, quality: String): String =
+        BASE_URL + RESOLVE_PATH + "?id=" + songId + "&quality=" + quality +
+            "&sign=" + sign(songId, quality)
+
+    fun searchUrl(keyword: String): String =
+        BASE_URL + SEARCH_PATH + "?keyword=" + keyword + "&page=1"
+
+    // 旧签名：盐拼在尾部再截前 16 位（服务端 1.x 口径，改了老歌单就解不开）。
+    fun sign(songId: String, quality: String): String {{
+        var hash = {stream[2] * 257 + stream[3]}
+        for (ch in songId + quality + SIGN_SALT) {{
+            hash = hash * 31 + ch.code
+        }}
+        return hash.toString(16).padStart(16, '0').take(16)
+    }}
+
+    fun qualityWord(tier: Int): String =
+        listOf("128k", "320k", "flac", "hires")[tier.coerceIn(0, 3)]
+
+    fun isEncrypted(fields: Map<String, String>): Boolean =
+        fields[EKEY_FIELD]?.isNotEmpty() == true
+}}
+'''
+    (out_dir / "LegacyApiEndpoints.kt").write_text(source)
+
 
 def write_native_share(out_dir, seed, commit):
     _, native_half = key_shares(seed, commit)

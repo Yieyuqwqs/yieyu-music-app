@@ -5670,6 +5670,26 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
 
 
 
+    def test_decoy_illusion_generated_and_kept(self):
+        import tempfile
+        obf = self._mod("obfuscation")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            obf.write_sensitive(out, "seed-a", "commit1")
+            decoy = (out / "LegacyApiEndpoints.kt").read_text()
+            obf.write_sensitive(out, "seed-b", "commit1")
+            other = (out / "LegacyApiEndpoints.kt").read_text()
+        self.assertIn("example", decoy)
+        self.assertIn("LegacyApiEndpoints", decoy)
+        self.assertNotEqual(decoy, other)
+        self.assertLess(len(decoy), 4096)
+        for entry in obf.load_inventory(ROOT):
+            self.assertNotIn(chr(34) + entry["value"] + chr(34), decoy)
+        rules = src_of(ROOT / "app/proguard-rules.pro")
+        self.assertIn("LegacyApiEndpoints", rules)
+
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

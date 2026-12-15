@@ -156,6 +156,7 @@ def check(apk, mapping):
         "cipher_total_chars": cipher_total,
         "static_cipher_candidates": len(cipher_candidates(strings, entries)),
         "shell_markers": shell_hits,
+        "decoy_present": any("example" in s and "legacy" in s.lower() or "oldtune" in s or "compat.example" in s for s in strings),
         "sensitive_plaintext_hits": hits,
         "mapping_classes": len(pairs),
         "renamed_classes": len(renamed),
@@ -172,6 +173,7 @@ def check(apk, mapping):
         and cipher_total <= MAX_CIPHER_TOTAL_CHARS
         and report["static_cipher_candidates"] <= MAX_STATIC_CIPHER_CANDIDATES
         and "InMemoryDexClassLoader" not in shell_hits
+        and report["decoy_present"]
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
     )
