@@ -118,8 +118,9 @@ android {
             // R8：混淆 + 代码裁剪 + 资源压缩（规则见 proguard-rules.pro）
             isMinifyEnabled = true
             isShrinkResources = true
+            // 不用默认 proguard-android-optimize.txt：它整包 keep native 类名，
+            // 与 RegisterNatives 动态绑定冲突；需要的默认项已逐项写进 proguard-rules.pro。
             proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
                 obfuscationGenDir.get().file("rules.pro").asFile,
             )
