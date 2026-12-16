@@ -14,7 +14,6 @@ object LogRedactor {
     const val PLAYBACK_LOG_TAG = "yieyu-playback"
 
     fun redact(text: String): String {
-        if (text.isEmpty()) return text
         var out = maskCookieLines(text)
         out = maskKeyValues(out)
         out = maskBearer(out)
@@ -31,7 +30,7 @@ object LogRedactor {
     private fun maskCookieLines(text: String): String {
         val out = StringBuilder(text.length)
         var lineStart = 0
-        while (lineStart <= text.length) {
+        while (lineStart < text.length) {
             val lineEnd = TextScan.runEnd(text, lineStart) { !TextScan.isLineTerminator(it) }
             val terminatorEnd = when {
                 lineEnd >= text.length -> lineEnd
@@ -43,7 +42,6 @@ object LogRedactor {
             out.append(text, lineStart, groupEnd.takeIf { it >= 0 } ?: lineEnd)
             groupEnd.takeIf { it >= 0 }?.let { out.append(MASK) }
             out.append(text, lineEnd, terminatorEnd)
-            if (terminatorEnd >= text.length) break
             lineStart = terminatorEnd
         }
         return out.toString()
@@ -58,7 +56,10 @@ object LogRedactor {
             else -> return -1
         }
         index = TextScan.runEnd(text, index) { it == ' ' || it == '\t' }
-        if (index >= lineEnd || (text[index] != ':' && text[index] != '=')) return -1
+        // index 至多停在行尾终止符处，终止符不是分隔符，查字符本身即可
+        text.getOrNull(index)
+            ?.let { listOf(it).filter { c -> c == ':' || c == '=' }.firstOrNull() }
+            ?: return -1
         val afterSeparator = index + 1
         val valueStart = TextScan.runEnd(text, afterSeparator) { it == ' ' || it == '\t' }
         return when {
@@ -184,16 +185,12 @@ object LogRedactor {
     }
 
     /** 键值的值结束下标：止于空白/引号/逗号/分号/右括号，或 &参数名= 之前 */
-    private fun keyValueEnd(text: String, valueStart: Int): Int {
-        var index = valueStart
-        while (index < text.length) {
+    private fun keyValueEnd(text: String, valueStart: Int): Int =
+        (valueStart until text.length).firstOrNull { index ->
             val char = text[index]
-            if (TextScan.isSpace(char) || char in "\"',;}]") break
-            if (char == '&' && isAmpParamAhead(text, index)) break
-            index++
-        }
-        return index
-    }
+            TextScan.isSpace(char) || char in "\"',;}]" ||
+                (char == '&' && isAmpParamAhead(text, index))
+        } ?: text.length
 
     /** [ampIndex] 处的 & 是否带出下一个参数（&参数名=），是则值在此之前收尾 */
     private fun isAmpParamAhead(text: String, ampIndex: Int): Boolean {

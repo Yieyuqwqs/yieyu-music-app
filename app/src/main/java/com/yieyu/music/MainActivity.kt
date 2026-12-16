@@ -671,33 +671,35 @@ private fun MusicAppRoot(
                                 // 设置页：先收键盘清焦点，点搜索主页才真跳回去
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
-                                if (selectedTabRoute == tab.route) {
-                                    // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；设置子页是内部状态、当前路由恒为设置模板，弹栈条件永远不成立，
-                                    // 改发回列表信号
-                                    appPrefs.retapTabToRoot.takeIf { it }?.let { _ ->
-                                        when {
-                                            tab.route == AppRoute.Settings.route &&
-                                                currentRoute == tab.route ->
-                                                settingsResetTick++
-                                            currentRoute != tab.route ->
-                                                navController.popBackStack(
-                                                    tab.route, false,
-                                                )
+                                when {
+                                    selectedTabRoute == tab.route -> {
+                                        // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；设置子页是内部状态、当前路由恒为设置模板，弹栈条件永远不成立，
+                                        // 改发回列表信号
+                                        appPrefs.retapTabToRoot.takeIf { it }?.let { _ ->
+                                            when {
+                                                tab.route == AppRoute.Settings.route &&
+                                                    currentRoute == tab.route ->
+                                                    settingsResetTick++
+                                                currentRoute != tab.route ->
+                                                    navController.popBackStack(
+                                                        tab.route, false,
+                                                    )
+                                            }
                                         }
                                     }
-                                } else if (tab.route == AppRoute.Search.route) {
-                                    // 主页就是起始目的地：直接弹回栈底保证落点，不走 navigate+restoreState（恢复已保存的设置栈时可能原地不动、
-                                    // 点了没反应）
-                                    val popped = navController.popBackStack(
-                                        AppRoute.Search.route, false,
-                                    )
-                                    popped.takeUnless { it }?.let { _ ->
-                                        navController.navigate(tab.navigateRoute) {
-                                            launchSingleTop = true
+                                    tab.route == AppRoute.Search.route -> {
+                                        // 主页就是起始目的地：直接弹回栈底保证落点，不走 navigate+restoreState（恢复已保存的设置栈时可能原地不动、
+                                        // 点了没反应）
+                                        val popped = navController.popBackStack(
+                                            AppRoute.Search.route, false,
+                                        )
+                                        popped.takeUnless { it }?.let { _ ->
+                                            navController.navigate(tab.navigateRoute) {
+                                                launchSingleTop = true
+                                            }
                                         }
                                     }
-                                } else {
-                                    navController.navigate(tab.navigateRoute) {
+                                    else -> navController.navigate(tab.navigateRoute) {
                                         popUpTo(AppRoute.Search.route) { saveState = true }
                                         launchSingleTop = true
                                         restoreState = true
@@ -710,16 +712,15 @@ private fun MusicAppRoot(
                                     contentDescription = tr(tab.labelZh, tab.labelEn),
                                 )
                             },
-                            label = if (appPrefs.bottomBarLabels) {
+                            label = listOf<(@Composable () -> Unit)?>(
+                                null,
                                 {
                                     Text(
                                         tr(tab.labelZh, tab.labelEn),
                                         style = MaterialTheme.typography.labelSmall,
                                     )
-                                }
-                            } else {
-                                null
-                            },
+                                },
+                            )[appPrefs.bottomBarLabels.compareTo(false)],
                             colors = NavigationBarItemDefaults.colors(
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             ),

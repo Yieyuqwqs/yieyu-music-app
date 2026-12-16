@@ -747,21 +747,24 @@ class PlatformLoginClient @Inject constructor(
         // 收藏的收藏夹：collected/list 分页（ps=20，has_more 推进，上限 10 页防死循环）
         runCatching {
             var pn = 1
-            while (pn <= 10) {
+            var morePages = true
+            while (morePages && pn <= 10) {
                 val collected = getJson(
                     SensitiveStrings.bilibiliFavFolderCollectedList +
                         "?pn=$pn&ps=20&up_mid=$mid&platform=web",
                     MusicPlatform.BILIBILI,
                     headers = headers,
                 )
-                if ((collected?.int("code") ?: 0) != 0) break
-                val page = parseBilibiliCollectedFolders(collected)
-                if (page.isEmpty()) break
+                val codeOk = (collected?.int("code") ?: 0) == 0
+                // code 非 0 的页按空页处理不入列，与原 break 口径一致
+                val page = parseBilibiliCollectedFolders(
+                    collected?.takeIf { codeOk },
+                )
                 playlists += page
                 val hasMore = ((collected?.get("data") as? JsonObject)
                     ?.get("has_more") as? kotlinx.serialization.json.JsonPrimitive)
                     ?.content == "true"
-                if (!hasMore) break
+                morePages = codeOk && page.isNotEmpty() && hasMore
                 pn++
             }
         }.onFailure { e ->
@@ -871,14 +874,13 @@ class PlatformLoginClient @Inject constructor(
             .header("User-Agent", PlatformHttp.USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
         headers.forEach { (k, v) -> builder.header(k, v) }
-        if (method == "POST") {
-            builder.post(
+        when (method) {
+            "POST" -> builder.post(
                 (body ?: "").toRequestBody(
                     (contentType ?: "application/x-www-form-urlencoded").toMediaType(),
                 ),
             )
-        } else {
-            builder.get()
+            else -> builder.get()
         }
         try {
             client.newCall(builder.build()).execute().use { response ->

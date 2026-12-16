@@ -30,25 +30,20 @@ object PinyinAnnotator {
     /** 整行注音：汉字逐字拼音以空格分隔，非汉字原样保留在原位；表外汉字保留原字（看得出没注上，
      * 而不是给一个错音）。整行没有可注的汉字时返回 null，UI 不占一行。 */
     fun annotateLine(text: String): String? {
-        var annotated = false
-        val parts = ArrayList<String>(text.length)
-        for (char in text) {
-            val pinyin = table[char]
-            when {
-                pinyin != null -> { parts += pinyin; annotated = true }
-                char.isWhitespace() -> Unit
-                else -> parts += char.toString()
-            }
+        val parts = text.mapNotNull { char ->
+            table[char] ?: char.toString().takeUnless { char.isWhitespace() }
         }
-        return if (annotated) parts.joinToString(" ") else null
+        // 整行没有可注的汉字时不占一行
+        return listOf(parts.joinToString(" "))
+            .filter { text.any { char -> table.containsKey(char) } }
+            .firstOrNull()
     }
 
     /** 覆盖率 0..1：行内汉字有多大比例在表内（UI/测试如实标注用） */
-    fun coverage(text: String): Float {
-        val han = text.filter(::isHan)
-        if (han.isEmpty()) return 1f
-        return han.count { table.containsKey(it) }.toFloat() / han.length
-    }
+    fun coverage(text: String): Float =
+        listOf(text.filter(::isHan)).filter { it.isNotEmpty() }.firstOrNull()
+            ?.let { han -> han.count { table.containsKey(it) }.toFloat() / han.length }
+            ?: 1f
 
     private val SYLLABLES = listOf(
         "a ba biàn bié biān biāo biē biǎn biǎo bo bà bài bàn bàng bào bá bái báo bèi bèn bèng béng bì bìn bìng bí bó bù bā bāi bān bāng bāo bēi bēn bēng běi běn běng bī bīn bīng bō bǎ bǎi bǎn bǎng bǎo bǐ bǐng bǒ bǔ chuài chuàn chuàng chuán chuáng chuí chuò chuāi chuān chuāng chuī chuō chuǎn chuǎng chà chàn chàng chá chái chán cháng cháo chè chèn chèng chén chéng chì chí chòu chóng chóu chù chú chún chā chāi chāng chāo chē chēn chēng chě chěng chī chōng chōu chū chūn chǎn chǎng chǎo chǐ chǒng chǒu chǔ chǔn cuàn cuì cuò cuī cuō cuǐ cài càn cái cán cáng cáo cè céng cì cí còu cóng cù cùn cún cā cāi cān cāng cāo cī cōng cū cūn cǎi cǎn cǎo cǐ da de diàn diào dié diān diāo diē diū diǎn diǎo duàn duì duò duó duān duī duō duǎn duǒ dà dài dàn dàng dào dá dèng dé dì dìng dí dòng dòu dù dùn dú dā dāi dān dāng dāo dēng děng dī dīng dōng dōu dū dūn dǎ dǎi dǎn dǎng dǎo dǐ dǐng dǒng dǒu dǔ fà fàn fàng fá fán fáng fèi fèn fèng féi fén féng fù fú fā fān fāng fēi fēn fēng fěi fěn fěng fū fǎ fǎn fǎng fǒu fǔ guà guài guàn guàng guì guò guó guā guāi guān guāng guī guō guǎ guǎi guǎn guǎng guǐ guǒ gà gài gàn gàng gào gá gè gèn gèng gé gòng gòu gù gùn gā gāi gān gāng gāo gē gēn gēng gěi gěng gōng gōu gū gǎi gǎn gǎn",

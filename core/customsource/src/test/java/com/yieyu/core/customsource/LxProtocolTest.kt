@@ -61,6 +61,10 @@ class LxProtocolTest {
         assertEquals("abc123", info["hash"]?.toString()?.trim('"'))
         assertEquals("03:05", info["interval"]?.toString()?.trim('"'))
         assertEquals("歌", info["name"]?.toString()?.trim('"'))
+        // 老落雪宿主字段形态对齐：types/_types/typeUrl 必须存在
+        assertTrue(info.containsKey("types"))
+        assertTrue(info.containsKey("_types"))
+        assertTrue(info.containsKey("typeUrl"))
     }
 
     @Test

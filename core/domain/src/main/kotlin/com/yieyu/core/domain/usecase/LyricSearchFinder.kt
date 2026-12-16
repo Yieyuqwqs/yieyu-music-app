@@ -48,12 +48,10 @@ class LyricSearchFinder(
         val failed = perPlatform.filter { it.second == null }.map { it.first }
         // 逐首取词校验并行做；每平台只校验前 VERIFY_PER_PLATFORM 首，
         // 封顶请求数（歌词接口一首一次请求，不能无限打）
-        val verifiedByPlatform = mutableListOf<List<LyricSearchHit>>()
         val unverified = mutableListOf<LyricSearchHit>()
-        for ((platform, songs) in perPlatform) {
-            if (songs.isNullOrEmpty()) continue
+        val verifiedByPlatform = perPlatform.map { (platform, songs) ->
             val checked = coroutineScope {
-                songs.take(VERIFY_PER_PLATFORM).map { song ->
+                songs.orEmpty().take(VERIFY_PER_PLATFORM).map { song ->
                     async {
                         val lyric = try {
                             lyricOf(song)
@@ -76,15 +74,16 @@ class LyricSearchFinder(
                     // 有歌词但片段不在里面：不是这首，丢弃
                     lyric != null && lyric.lines.isNotEmpty() -> Unit
                     // 没取到歌词：没法校验，如实进未校验区（每平台封顶防刷屏）
-                    else -> if (unverified.count { it.song.source == platform } <
-                        MAX_UNVERIFIED_PER_PLATFORM
-                    ) {
-                        unverified += LyricSearchHit(song, null)
-                    }
+                    else -> unverified += listOf(LyricSearchHit(song, null))
+                        .take(
+                            (MAX_UNVERIFIED_PER_PLATFORM -
+                                unverified.count { it.song.source == platform })
+                                .coerceAtLeast(0),
+                        )
                 }
             }
-            if (hits.isNotEmpty()) verifiedByPlatform += hits
-        }
+            hits
+        }.filter { it.isNotEmpty() }
         return Result(
             verified = interleave(verifiedByPlatform)
                 .distinctBy { it.song.source.name to it.song.id },
@@ -119,21 +118,9 @@ class LyricSearchFinder(
         /** 各平台结果轮转合并：第 1 名们先、各平台内部顺序不变，不让一家刷满首屏 */
         internal fun interleave(
             groups: List<List<LyricSearchHit>>,
-        ): List<LyricSearchHit> {
-            val out = mutableListOf<LyricSearchHit>()
-            var index = 0
-            while (true) {
-                var added = false
-                for (group in groups) {
-                    group.getOrNull(index)?.let {
-                        out += it
-                        added = true
-                    }
-                }
-                if (!added) break
-                index++
+        ): List<LyricSearchHit> =
+            (0 until (groups.maxOfOrNull { it.size } ?: 0)).flatMap { index ->
+                groups.mapNotNull { it.getOrNull(index) }
             }
-            return out
-        }
     }
 }

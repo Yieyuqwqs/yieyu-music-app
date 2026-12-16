@@ -109,17 +109,17 @@ object AnnualReportLogic {
         daysInYear: List<DayPlayStat>,
         yearDayStartsMs: List<Long>,
     ): Int {
-        if (daysInYear.isEmpty()) return 0
-        if (yearDayStartsMs.isEmpty()) return 1
         val indexByDayStart = HashMap<Long, Int>(yearDayStartsMs.size)
         yearDayStartsMs.forEachIndexed { index, start -> indexByDayStart[start] = index }
         val activeIndices = daysInYear
             .mapNotNull { indexByDayStart[it.dayStartMs] }
             .sorted()
-        // 状态折叠：(上一活跃下标, 当前连续, 历史最长)；无活跃下标落 0 再抬到 1
-        return activeIndices.fold(Triple(Int.MIN_VALUE, 0, 0)) { (prev, current, longest), index ->
+        // 状态折叠：(上一活跃下标, 当前连续, 历史最长)；无活跃下标落 0 再抬到 1，
+        // 无记录天时再被天数封顶到 0
+        val streak = activeIndices.fold(Triple(Int.MIN_VALUE, 0, 0)) { (prev, current, longest), index ->
             val run = (current + 1).takeIf { index == prev + 1 } ?: 1
             Triple(index, run, maxOf(longest, run))
         }.third.coerceAtLeast(1)
+        return minOf(daysInYear.size, streak)
     }
 }

@@ -220,10 +220,13 @@ class CatalogRepositoryImpl @Inject constructor(
     private suspend fun searchSongs(platform: MusicPlatform, keyword: String): List<Song> {
         val provider = providers[platform] ?: return emptyList()
         val songs = mutableListOf<Song>()
-        for (page in 1..2) {
+        var page = 1
+        var fullPage = true
+        while (fullPage && page <= 2) {
             val result = provider.search(keyword, page, 50)
             songs += result.songs.map { it.toDomain(platform) }
-            if (result.songs.size < 50) break
+            fullPage = result.songs.size >= 50
+            page++
         }
         return songs.distinctBy { it.id }
     }

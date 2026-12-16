@@ -22,13 +22,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.yieyu.core.domain.model.EqCurves
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
@@ -38,6 +41,84 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.ReverbIr
+
+/** 滑杆行规格：标签+值+范围+回调一表声明，visible 决定入不入列（原各小节条件滑杆的显隐时机与布局不变，
+ * topPadding/steps 逐行带）。 */
+private data class SliderRowSpec(
+    val id: String,
+    val visible: Boolean,
+    val label: String,
+    val value: Float,
+    val range: ClosedFloatingPointRange<Float>,
+    val steps: Int = 0,
+    val topPadding: Dp = 6.dp,
+    val onChange: (Float) -> Unit,
+)
+
+@Composable
+private fun SliderRows(rows: List<SliderRowSpec>) {
+    rows.filter { it.visible }.forEach { row ->
+        key(row.id) {
+            Text(
+                text = row.label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = row.topPadding),
+            )
+            CapsuleSlider(
+                value = row.value,
+                onValueChange = row.onChange,
+                valueRange = row.range,
+                steps = row.steps,
+            )
+        }
+    }
+}
+
+/** 音质提示行规格：切换中带转圈行 / 省流量纯文本行，形态由 spinning 入表 */
+private data class QualityNoticeSpec(
+    val id: String,
+    val visible: Boolean,
+    val text: String,
+    val spinning: Boolean,
+    val color: Color,
+    val topPadding: Dp,
+)
+
+@Composable
+private fun QualityNotices(notices: List<QualityNoticeSpec>) {
+    notices.filter { it.visible }.forEach { notice ->
+        key(notice.id) {
+            listOf<@Composable () -> Unit>(
+                {
+                    Text(
+                        text = notice.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = notice.color,
+                        modifier = Modifier.padding(top = notice.topPadding),
+                    )
+                },
+                {
+                    Row(
+                        modifier = Modifier.padding(top = notice.topPadding),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        BufferingSpinner(
+                            color = MaterialTheme.colorScheme.primary,
+                            size = 16.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = notice.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = notice.color,
+                        )
+                    }
+                },
+            )[notice.spinning.compareTo(false)]()
+        }
+    }
+}
 
 /** 音质小节：档位 + 实际音质/省流量说明。原整页 TuningDialog 已拆板块：音质由次控制行 HQ 直达，
  * 播放工具进「更多 > 播放」，其余音效进「更多 > 音效」。 */
@@ -68,34 +149,29 @@ internal fun QualitySection(
                 )
             }
         }
-        if (state.isQualitySwitching) {
-            Row(
-                modifier = Modifier.padding(top = 8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                BufferingSpinner(
-                    color = MaterialTheme.colorScheme.primary,
-                    size = 16.dp,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
+        // 提示行表：切换中转圈行 + 省流量封顶说明（档位高亮仍是用户档位，
+        // 实际解析已被封顶，不说清用户会以为选了 FLAC 却在听 128k 是降档）
+        QualityNotices(
+            listOf(
+                QualityNoticeSpec(
+                    id = "quality.switching",
+                    visible = state.isQualitySwitching,
                     text = "正在切换到${state.quality.label}…",
-                    style = MaterialTheme.typography.bodySmall,
+                    spinning = true,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        // 省流量封顶中要明说：档位高亮仍是用户档位，实际解析已被封顶，
-        // 不说清楚用户会以为选了 FLAC 却在听 128k 是解析服务降档
-        if (state.dataSaverActive) {
-            Text(
-                text = "省流量模式：计费网络上音质封顶 ${state.dataSaverQuality.label}" +
-                    "（回 WiFi 自动恢复 ${state.quality.label}，当前这首不打断）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
+                    topPadding = 8.dp,
+                ),
+                QualityNoticeSpec(
+                    id = "quality.dataSaver",
+                    visible = state.dataSaverActive,
+                    text = "省流量模式：计费网络上音质封顶 ${state.dataSaverQuality.label}" +
+                        "（回 WiFi 自动恢复 ${state.quality.label}，当前这首不打断）",
+                    spinning = false,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    topPadding = 4.dp,
+                ),
+            ),
+        )
         // 实际音质以解析服务回报为准，可能低于请求档，如实显示
         state.actualQuality?.let { actual ->
             Text(
@@ -238,21 +314,20 @@ internal fun AudioSection(
                 )
             }
         }
-        if (state.vocalMode != 0) {
-            Text(
-                text = "强度 " + (state.vocalStrength * 100).toInt() + "%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.vocalStrength,
-                onValueChange = {
-                    onIntent(PlayerIntent.VocalChanged(state.vocalMode, it))
-                },
-                valueRange = 0f..1f,
-            )
-        }
+        SliderRows(
+            listOf(
+                SliderRowSpec(
+                    id = "vocal.strength",
+                    visible = state.vocalMode != 0,
+                    label = "强度 " + (state.vocalStrength * 100).toInt() + "%",
+                    value = state.vocalStrength,
+                    range = 0f..1f,
+                    onChange = {
+                        onIntent(PlayerIntent.VocalChanged(state.vocalMode, it))
+                    },
+                ),
+            ),
+        )
         Text(
             text = "中置声道软掩蔽分离，不是 AI 分轨：混响/合唱里的人声会残留，" +
                 "居中的乐器会一起被压/抬，单声道歌曲无法分离（原样播放）。" +
@@ -288,38 +363,34 @@ internal fun AudioSection(
                 )
             }
         }
-        if (state.reverbPreset != 0) {
-            Text(
-                text = "效果音量 " + (state.reverbWet * 240).toInt() + "%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.reverbWet,
-                onValueChange = {
-                    // 自定义 IR 时只调效果量，不触发内置房间重装
-                    onIntent(
-                        listOf(
-                            PlayerIntent.ReverbChanged(state.reverbPreset, it),
-                            PlayerIntent.ReverbWetChanged(it),
-                        )[(state.irSourceKind != 0).compareTo(false)],
-                    )
-                },
-                valueRange = 0f..1f,
-            )
-            Text(
-                text = "原声音量 " + (state.reverbDry * 100).toInt() + "%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.reverbDry.coerceIn(0f, 2f),
-                onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
-                valueRange = 0f..2f,
-            )
-        }
+        SliderRows(
+            listOf(
+                SliderRowSpec(
+                    id = "reverb.wet",
+                    visible = state.reverbPreset != 0,
+                    label = "效果音量 " + (state.reverbWet * 240).toInt() + "%",
+                    value = state.reverbWet,
+                    range = 0f..1f,
+                    onChange = {
+                        // 自定义 IR 时只调效果量，不触发内置房间重装
+                        onIntent(
+                            listOf(
+                                PlayerIntent.ReverbChanged(state.reverbPreset, it),
+                                PlayerIntent.ReverbWetChanged(it),
+                            )[(state.irSourceKind != 0).compareTo(false)],
+                        )
+                    },
+                ),
+                SliderRowSpec(
+                    id = "reverb.dry",
+                    visible = state.reverbPreset != 0,
+                    label = "原声音量 " + (state.reverbDry * 100).toInt() + "%",
+                    value = state.reverbDry.coerceIn(0f, 2f),
+                    range = 0f..2f,
+                    onChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
+                ),
+            ),
+        )
         if (state.irSourceKind != 0) {
             Text(
                 text = "当前 IR：" + (state.irLabel ?: "自定义") +
@@ -425,35 +496,33 @@ internal fun AudioSection(
                 )
             }
         }
-        if (state.surroundMode != 0) {
-            Text(
-                text = "强度 " + (state.surroundAmount * 100).toInt() + "%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.surroundAmount,
-                onValueChange = {
-                    onIntent(
-                        PlayerIntent.SurroundChanged(
-                            mode = state.surroundMode,
-                            amount = it,
-                            speedHz = state.surroundSpeed,
-                        ),
-                    )
-                },
-                valueRange = 0f..1f,
-            )
-            if (state.surroundMode == 3) {
-                Text(
-                    text = "速度 " + String.format(Locale.US, "%.2f", state.surroundSpeed) + " Hz",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                CapsuleSlider(
+        SliderRows(
+            listOf(
+                SliderRowSpec(
+                    id = "surround.amount",
+                    visible = state.surroundMode != 0,
+                    label = "强度 " + (state.surroundAmount * 100).toInt() + "%",
+                    value = state.surroundAmount,
+                    range = 0f..1f,
+                    onChange = {
+                        onIntent(
+                            PlayerIntent.SurroundChanged(
+                                mode = state.surroundMode,
+                                amount = it,
+                                speedHz = state.surroundSpeed,
+                            ),
+                        )
+                    },
+                ),
+                SliderRowSpec(
+                    id = "surround.speed",
+                    visible = state.surroundMode == 3,
+                    label = "速度 " +
+                        String.format(Locale.US, "%.2f", state.surroundSpeed) + " Hz",
                     value = state.surroundSpeed,
-                    onValueChange = {
+                    range = 0.02f..0.6f,
+                    topPadding = 0.dp,
+                    onChange = {
                         onIntent(
                             PlayerIntent.SurroundChanged(
                                 mode = state.surroundMode,
@@ -462,10 +531,9 @@ internal fun AudioSection(
                             ),
                         )
                     },
-                    valueRange = 0.02f..0.6f,
-                )
-            }
-        }
+                ),
+            ),
+        )
         Text(
             text = "声场只加宽侧声道（人声不塌、低频不动）；沉浸加 4.2/6.1ms 交叉延迟；" +
                 "旋转让声像按速度左右游走。单声道素材自动旁路。",
@@ -497,47 +565,45 @@ internal fun AudioSection(
                 },
             )
         }
-        if (state.orbit8dEnabled) {
-            Text(
-                text = "速度 " + String.format(Locale.US, "%.2f", state.orbit8dSpeedHz) +
-                    " Hz（一圈约 " +
-                    String.format(Locale.US, "%.0f", 1f / state.orbit8dSpeedHz) + " 秒）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.orbit8dSpeedHz,
-                onValueChange = {
-                    onIntent(
-                        PlayerIntent.Orbit8dChanged(
-                            enabled = true,
-                            speedHz = it,
-                            strength = state.orbit8dStrength,
-                        ),
-                    )
-                },
-                valueRange = 0.02f..0.5f,
-            )
-            Text(
-                text = "强度 " + (state.orbit8dStrength * 100).toInt() + "%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            CapsuleSlider(
-                value = state.orbit8dStrength,
-                onValueChange = {
-                    onIntent(
-                        PlayerIntent.Orbit8dChanged(
-                            enabled = true,
-                            speedHz = state.orbit8dSpeedHz,
-                            strength = it,
-                        ),
-                    )
-                },
-                valueRange = 0f..1f,
-            )
-        }
+        SliderRows(
+            listOf(
+                SliderRowSpec(
+                    id = "orbit.speed",
+                    visible = state.orbit8dEnabled,
+                    label = "速度 " + String.format(Locale.US, "%.2f", state.orbit8dSpeedHz) +
+                        " Hz（一圈约 " +
+                        String.format(Locale.US, "%.0f", 1f / state.orbit8dSpeedHz) + " 秒）",
+                    value = state.orbit8dSpeedHz,
+                    range = 0.02f..0.5f,
+                    onChange = {
+                        onIntent(
+                            PlayerIntent.Orbit8dChanged(
+                                enabled = true,
+                                speedHz = it,
+                                strength = state.orbit8dStrength,
+                            ),
+                        )
+                    },
+                ),
+                SliderRowSpec(
+                    id = "orbit.strength",
+                    visible = state.orbit8dEnabled,
+                    label = "强度 " + (state.orbit8dStrength * 100).toInt() + "%",
+                    value = state.orbit8dStrength,
+                    range = 0f..1f,
+                    topPadding = 0.dp,
+                    onChange = {
+                        onIntent(
+                            PlayerIntent.Orbit8dChanged(
+                                enabled = true,
+                                speedHz = state.orbit8dSpeedHz,
+                                strength = it,
+                            ),
+                        )
+                    },
+                ),
+            ),
+        )
         Text(
             text = "把声源收成一点绕头旋转：耳间电平差 + 时差 + 头影低通三条双耳线索，" +
                 "转到身后高频会被头挡住。戴耳机才听得出来；与环绕「旋转」叠加会打架，" +
@@ -810,28 +876,28 @@ internal fun LoudnessSection(
                 },
             )
         }
-        if (state.loudnessEnabled) {
-            Text(
-                text = "目标响度 " + state.loudnessTargetDb.toInt() + " LUFS" +
-                    (state.loudnessMeasuredLufs?.let {
-                        " · 实测 " + String.format(Locale.US, "%.1f LUFS", it)
-                    } ?: " · 测量中…") +
-                    (state.truePeakDbtp?.let {
-                        " · 真峰值 " + String.format(Locale.US, "%.1f dBTP", it)
-                    } ?: "") +
-                    (state.loudnessGainDb?.let {
-                        " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
-                    } ?: ""),
-                style = hintStyle, color = labelColor,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            CapsuleSlider(
-                value = state.loudnessTargetDb,
-                onValueChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
-                valueRange = -20f..-12f,
-                steps = 7,
-            )
-        }
+        SliderRows(
+            listOf(
+                SliderRowSpec(
+                    id = "loudness.target",
+                    visible = state.loudnessEnabled,
+                    label = "目标响度 " + state.loudnessTargetDb.toInt() + " LUFS" +
+                        (state.loudnessMeasuredLufs?.let {
+                            " · 实测 " + String.format(Locale.US, "%.1f LUFS", it)
+                        } ?: " · 测量中…") +
+                        (state.truePeakDbtp?.let {
+                            " · 真峰值 " + String.format(Locale.US, "%.1f dBTP", it)
+                        } ?: "") +
+                        (state.loudnessGainDb?.let {
+                            " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
+                        } ?: ""),
+                    value = state.loudnessTargetDb,
+                    range = -20f..-12f,
+                    steps = 7,
+                    onChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
+                ),
+            ),
+        )
         Text(
             text = "EBU R128 测量（Integrated LUFS + 真峰值天花板），慢速拉平（最多 ±12dB），" +
                 "静音段冻结不泵动，歌内动态不动，不是压缩器。",

@@ -147,7 +147,6 @@ object MoodRadio {
     /** 同歌手不连排：每步优先取「剩余曲目最多」的歌手（同量时取原排名最靠前者），上一首的歌手暂避一位。这是重排字符串的经典解法：
      * 只要最大歌手占比不超过一半就保证零连排；占比过半时连排不可避免，也能压到最少且不丢歌。 */
     internal fun spreadArtists(tracks: List<MoodTrack>): List<MoodTrack> {
-        if (tracks.size <= 1) return tracks
         // 按歌手分组，组内保持原排名顺序；下标用于同量时按排名取舍
         val queues = LinkedHashMap<String, ArrayDeque<Pair<Int, MoodTrack>>>()
         tracks.forEachIndexed { index, track ->
@@ -165,19 +164,15 @@ object MoodRadio {
         var lastArtist: String? = null
         while (heap.isNotEmpty()) {
             val top = heap.poll()
-            val chosen = if (top.first != lastArtist || heap.isEmpty()) {
-                top
-            } else {
-                // 剩余最多的是上一首歌手：先取次多的，把它放回堆里等下一位
-                val second = heap.poll()
-                heap.add(top)
-                second
-            }
+            // 候选前二里取第一个不是上一首歌手的；没取中的放回堆里等下一位
+            val candidates = listOfNotNull(top, heap.poll())
+            val chosen = candidates.firstOrNull { it.first != lastArtist } ?: top
+            candidates.filter { it != chosen }.forEach(heap::add)
             val queue = queues.getValue(chosen.first)
             out += queue.removeFirst().second
             lastArtist = chosen.first
-            if (queue.isNotEmpty()) {
-                heap.add(chosen.first to (queue.size to queue.first().first))
+            queue.firstOrNull()?.let { next ->
+                heap.add(chosen.first to (queue.size to next.first))
             }
         }
         return out

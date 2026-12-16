@@ -393,7 +393,7 @@ fun CustomSourceSettingsPage(
                     }
                 }
             }
-            if (sources.isEmpty()) {
+            sources.takeIf { it.isEmpty() }?.let {
                 Text(
                     "还没有自定义源。导入后，播放取链会按「解析通道排序」尝试脚本，" +
                         "失败自动回落到解析服务。",
@@ -494,9 +494,9 @@ private fun CustomSourceCard(
                     )
                     val metaLine = listOf(source.meta.version, source.meta.author)
                         .filter { it.isNotBlank() }.joinToString(" · ")
-                    if (metaLine.isNotBlank()) {
+                    metaLine.takeIf { it.isNotBlank() }?.let { line ->
                         Text(
-                            metaLine,
+                            line,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -509,8 +509,8 @@ private fun CustomSourceCard(
                     onCheckedChange = onEnabledChange,
                 )
             }
-            if (source.meta.description.isNotBlank()) {
-                Text(source.meta.description, style = MaterialTheme.typography.bodySmall)
+            source.meta.description.takeIf { it.isNotBlank() }?.let { description ->
+                Text(description, style = MaterialTheme.typography.bodySmall)
             }
             val capability = source.declaredSources
                 .filter { it.supportsMusicUrl }
@@ -519,25 +519,25 @@ private fun CustomSourceCard(
                     declared.code + qualitys.takeIf { it.isNotBlank() }
                         ?.let { "（$it）" }.orEmpty()
                 }
-            if (capability.isNotBlank()) {
+            capability.takeIf { it.isNotBlank() }?.let { supported ->
                 Text(
-                    "支持：$capability",
+                    "支持：$supported",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             source.updateAlert?.let { alert ->
-                if (alert.log.isNotBlank() || alert.updateUrl.isNotBlank()) {
-                    // 只展示脚本自报的更新信息，绝不自动下载执行新代码；
-                    // log 与地址都给出来，用户自己决定要不要去更新
-                    val detail = listOf(alert.log, alert.updateUrl)
-                        .filter { it.isNotBlank() }.joinToString("\n")
-                    Text(
-                        "脚本提示有更新（未自动下载）：$detail",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                // 只展示脚本自报的更新信息，绝不自动下载执行新代码；
+                // log 与地址都给出来，用户自己决定要不要去更新
+                listOf(alert.log, alert.updateUrl)
+                    .filter { it.isNotBlank() }.joinToString("\n")
+                    .takeIf { it.isNotBlank() }?.let { detail ->
+                        Text(
+                            "脚本提示有更新（未自动下载）：$detail",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
             }
             source.health?.let { health ->
                 Text(
@@ -560,7 +560,7 @@ private fun CustomSourceCard(
                     Text("下移")
                 }
                 TextButton(onClick = onProbe, enabled = !busy) { Text("探活") }
-                if (source.originUrl.isNotBlank()) {
+                source.originUrl.takeIf { it.isNotBlank() }?.let {
                     TextButton(onClick = onUpdate, enabled = !busy) { Text("更新") }
                 }
                 TextButton(onClick = onDelete) { Text("删除") }

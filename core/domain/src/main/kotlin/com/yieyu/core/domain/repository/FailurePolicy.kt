@@ -52,10 +52,10 @@ data class FailurePolicy(
     fun moveUp(step: FailureStep): FailurePolicy {
         val current = normalized().order.toMutableList()
         val index = current.indexOf(step)
-        // 结构边界：最前一步没有可交换的前项，排序操作恒等
-        if (index <= 0) return normalized()
-        current[index] = current[index - 1]
-        current[index - 1] = step
+        // 结构边界：最前一步的前项钳到自己，与自己交换即恒等
+        val previous = (index - 1).coerceAtLeast(0)
+        current[index] = current[previous]
+        current[previous] = step
         return copy(order = current).normalized()
     }
 
@@ -138,8 +138,7 @@ object AttemptPlan {
         policy: FailurePolicy,
         resumeAfter: ResolveAttempt? = null,
     ): List<ResolveAttempt> {
-        // 结构边界：没有可用通道就没有计划，组装层如实报未接入/全关
-        if (channels.isEmpty()) return emptyList()
+        // 没有可用通道时展开自然为空计划，组装层如实报未接入/全关
         val qualities = when {
             policy.degradeQualityActive -> requestedQuality.ladderFrom()
             else -> listOf(requestedQuality)

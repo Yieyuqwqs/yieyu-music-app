@@ -251,10 +251,8 @@ private data class OverlaySpec(
 
 @Composable
 private fun PlayerOverlayTable(specs: List<OverlaySpec>) {
-    specs.forEach { spec ->
-        key(spec.id) {
-            if (spec.visible) spec.content()
-        }
+    specs.filter { it.visible }.forEach { spec ->
+        key(spec.id) { spec.content() }
     }
 }
 
@@ -308,36 +306,34 @@ private sealed interface MoreRowSpec {
 
 @Composable
 private fun MoreRows(rows: List<MoreRowSpec>) {
-    rows.forEach { spec ->
+    rows.filter { it.visible }.forEach { spec ->
         key(spec.id) {
-            if (spec.visible) {
-                when (spec) {
-                    is MoreRowSpec.Menu -> MenuRow(
-                        icon = when {
-                            spec.useAlt -> spec.altIcon ?: spec.icon
-                            else -> spec.icon
-                        },
-                        label = when {
-                            spec.useAlt -> spec.altLabel ?: spec.label
-                            else -> spec.label
-                        },
-                        onClick = spec.onClick,
-                        sublabel = when {
-                            spec.useAlt -> spec.altSublabel
-                            else -> spec.sublabel
-                        },
-                        enabled = spec.enabled,
-                        chevron = spec.chevron,
-                    )
-                    is MoreRowSpec.Switch -> SwitchRow(
-                        label = spec.label,
-                        checked = spec.checked,
-                        onCheckedChange = spec.onCheckedChange,
-                        sublabel = spec.sublabel,
-                    )
-                    is MoreRowSpec.Gap -> Spacer(Modifier.height(spec.height))
-                    is MoreRowSpec.Custom -> spec.content()
-                }
+            when (spec) {
+                is MoreRowSpec.Menu -> MenuRow(
+                    icon = when {
+                        spec.useAlt -> spec.altIcon ?: spec.icon
+                        else -> spec.icon
+                    },
+                    label = when {
+                        spec.useAlt -> spec.altLabel ?: spec.label
+                        else -> spec.label
+                    },
+                    onClick = spec.onClick,
+                    sublabel = when {
+                        spec.useAlt -> spec.altSublabel
+                        else -> spec.sublabel
+                    },
+                    enabled = spec.enabled,
+                    chevron = spec.chevron,
+                )
+                is MoreRowSpec.Switch -> SwitchRow(
+                    label = spec.label,
+                    checked = spec.checked,
+                    onCheckedChange = spec.onCheckedChange,
+                    sublabel = spec.sublabel,
+                )
+                is MoreRowSpec.Gap -> Spacer(Modifier.height(spec.height))
+                is MoreRowSpec.Custom -> spec.content()
             }
         }
     }
@@ -2461,13 +2457,17 @@ private fun MenuRow(
             alpha = alpha,
             modifier = Modifier.weight(1f),
         )
-        if (chevron) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = tokens.onBackgroundVariant,
-            )
-        }
+        // 右箭头内容表：0 无 / 1 箭头（行高由左侧内容定，不占位不变）
+        listOf<@Composable () -> Unit>(
+            {},
+            {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = tokens.onBackgroundVariant,
+                )
+            },
+        )[chevron.compareTo(false)]()
     }
 }
 

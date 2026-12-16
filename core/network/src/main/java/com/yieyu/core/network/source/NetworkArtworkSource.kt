@@ -36,9 +36,9 @@ class NetworkArtworkSource @Inject constructor(
                     ?: return@use null
                 // 边读边计数：有些不老实的服务端不给 contentLength（返回 -1）
                 val buffer = Buffer()
-                while (buffer.size < MAX_BYTES) {
-                    if (body.source().read(buffer, CHUNK) == -1L) break
-                }
+                while (buffer.size < MAX_BYTES &&
+                    body.source().read(buffer, CHUNK) != -1L
+                ) Unit
                 buffer.takeIf { it.size in 1..MAX_BYTES }
                     ?.readByteArray()
             }

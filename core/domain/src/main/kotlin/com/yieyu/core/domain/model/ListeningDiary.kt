@@ -113,25 +113,24 @@ object ListeningDiaryCodec {
             ).joinToString(FIELD.toString())
         }
 
-    fun decode(raw: String?): List<DiaryEntry> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return ListeningDiaryLogic.sanitize(
-            raw.lineSequence().mapNotNull { line ->
+    fun decode(raw: String?): List<DiaryEntry> =
+        ListeningDiaryLogic.sanitize(
+            raw.orEmpty().lineSequence().mapNotNull { line ->
                 val f = line.split(FIELD)
-                if (f.size < 4) return@mapNotNull null
+                // 前四字段缺一即坏行：第四字段取不到整行丢弃
+                val updatedRaw = f.getOrNull(3) ?: return@mapNotNull null
                 val day = f[0].toLongOrNull()?.takeIf { it > 0L } ?: return@mapNotNull null
                 DiaryEntry(
                     dayStartMs = day,
                     listenedMs = f[1].toLongOrNull() ?: 0L,
                     playCount = f[2].toIntOrNull() ?: 0,
-                    updatedAtMs = f[3].toLongOrNull() ?: 0L,
+                    updatedAtMs = updatedRaw.toLongOrNull() ?: 0L,
                     moodNote = unescape(f.getOrNull(4).orEmpty()),
                     topSongTitle = unescape(f.getOrNull(5).orEmpty()).ifBlank { null },
                     topSongArtist = unescape(f.getOrNull(6).orEmpty()).ifBlank { null },
                 )
             }.toList(),
         )
-    }
 
     private fun escape(value: String): String = TabFieldCodec.escape(value)
 

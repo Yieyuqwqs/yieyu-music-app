@@ -129,6 +129,12 @@ object LxProtocol {
             put("source", code)
             put("interval", formatInterval(song.durationMs))
             put("img", song.coverUrl.orEmpty())
+            // 老落雪宿主 toOldMusicInfo 的字段形态：脚本可能读 types/_types/typeUrl，
+            // 缺字段会让脚本判无此档/抛错。原生无逐歌音质元数据，给空形态不冒充。
+            put("types", JsonArray(emptyList()))
+            putJsonObject("_types") {}
+            putJsonObject("typeUrl") {}
+            code.takeIf { it == "tx" }?.let { put("strMediaMid", id) }
             put("id", id)
             put(SensitiveStrings.qqSongmidField, id)
             put("hash", id)

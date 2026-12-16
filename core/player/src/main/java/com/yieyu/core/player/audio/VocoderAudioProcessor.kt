@@ -135,9 +135,9 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
                 remainingFrames -= it
             }
             producedFrames += pullInto(core, output, producedFrames, channels)
-            if (consumed == 0) {
-                // push 不动且 pull 也排不出：内核状态异常，剩余输入直传保声音
-                // （速度暂时不对好过静音/卡死；下一次 flush 会清状态）
+            // push 不动且 pull 也排不出：内核状态异常，剩余输入直传保声音
+            // （速度暂时不对好过静音/卡死；下一次 flush 会清状态）
+            consumed.takeIf { it == 0 }?.let {
                 val tailBytes = remainingFrames * frameBytes
                 tailBytes.takeIf { output.remaining() >= it }?.let {
                     val limit = inputBuffer.limit()
@@ -147,7 +147,7 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
                     producedFrames += remainingFrames
                 }
                 inputBuffer.position(inputBuffer.limit())
-                break
+                remainingFrames = 0
             }
         }
         // 非整帧尾字节：契约要求消费到 limit，丢弃不足一帧的残字节
@@ -168,11 +168,12 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
         val output = replaceOutputBuffer(OUTPUT_SLACK_FRAMES * 2 * frameBytes)
             .order(ByteOrder.LITTLE_ENDIAN)
         var producedFrames = 0
-        while (!core.ended()) {
-            val pulled = pullInto(core, output, producedFrames, channels)
-            if (pulled == 0) break
+        var pulled = 1
+        while (!core.ended() && pulled > 0 &&
+            output.remaining() >= frameBytes
+        ) {
+            pulled = pullInto(core, output, producedFrames, channels)
             producedFrames += pulled
-            if (output.remaining() < frameBytes) break
         }
         output.position(producedFrames * frameBytes)
         output.flip()
@@ -198,15 +199,15 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     ): Int {
         val frameBytes = channels * 2
         var total = 0
-        while (true) {
-            val capacityFrames = output.capacity() / frameBytes - offsetFrames - total
-            if (capacityFrames <= 0) break
+        var pulled = 1
+        var capacityFrames = output.capacity() / frameBytes - offsetFrames
+        while (capacityFrames > 0 && pulled > 0) {
             output.position((offsetFrames + total) * frameBytes)
             output.limit(output.capacity())
-            val pulled = core.pull(output, capacityFrames)
+            pulled = core.pull(output, capacityFrames)
                 .coerceIn(0, capacityFrames)
-            if (pulled == 0) break
             total += pulled
+            capacityFrames = output.capacity() / frameBytes - offsetFrames - total
         }
         return total
     }

@@ -19,7 +19,6 @@ object SongSelection {
 
     /** 与现存列表取交集：列表里没了的选中项自动失效 */
     fun prune(selected: Set<String>, songs: List<Song>): Set<String> {
-        if (selected.isEmpty()) return selected
         val alive = songs.mapTo(HashSet()) { keyOf(it) }
         return selected.filterTo(LinkedHashSet()) { it in alive }
     }

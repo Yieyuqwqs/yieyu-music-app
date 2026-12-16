@@ -81,24 +81,28 @@ class SafStorage @Inject constructor(
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
         )
-        val result = mutableListOf<ChildFile>()
         val cursor = context.contentResolver.query(children, projection, null, null, null)
             ?: return null
-        cursor.use {
-            while (it.moveToNext()) {
-                val documentId = it.getString(0) ?: continue
-                val name = it.getString(1) ?: continue
-                if (it.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                val size = it.getLong(2).coerceAtLeast(0L)
-                    .takeUnless { _ -> it.isNull(2) } ?: 0L
-                result += ChildFile(
-                    name = name,
-                    uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId),
-                    sizeBytes = size,
-                )
-            }
+        cursor.use { rows ->
+            generateSequence { rows.takeIf { it.moveToNext() } }
+                .mapNotNull { row ->
+                    // 只留根下文件行：id/名缺失或子目录行滤掉
+                    listOfNotNull(row.getString(0), row.getString(1))
+                        .takeIf {
+                            it.size == 2 &&
+                                row.getString(3) !=
+                                DocumentsContract.Document.MIME_TYPE_DIR
+                        }?.let { (documentId, name) ->
+                            ChildFile(
+                                name = name,
+                                uri = DocumentsContract
+                                    .buildDocumentUriUsingTree(treeUri, documentId),
+                                sizeBytes = row.getLong(2).coerceAtLeast(0L)
+                                    .takeUnless { row.isNull(2) } ?: 0L,
+                            )
+                        }
+                }.toList()
         }
-        result
     }.getOrNull()
 
     /** 删一个文件，返回是否真的删掉了（文件本就不存在也算达成目的） */
@@ -122,14 +126,15 @@ class SafStorage @Inject constructor(
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         )
         context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val documentId = cursor.getString(0) ?: continue
-                val displayName = cursor.getString(1) ?: continue
-                if (displayName == name) {
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+            generateSequence { cursor.takeIf { it.moveToNext() } }
+                .firstNotNullOfOrNull { row ->
+                    row.getString(1)?.takeIf { it == name }?.let {
+                        row.getString(0)?.let { documentId ->
+                            DocumentsContract
+                                .buildDocumentUriUsingTree(treeUri, documentId)
+                        }
+                    }
                 }
-            }
-            null
         }
     }.getOrNull()
 }

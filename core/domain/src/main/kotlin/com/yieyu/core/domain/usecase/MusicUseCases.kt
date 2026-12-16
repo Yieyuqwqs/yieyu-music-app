@@ -21,11 +21,10 @@ class SearchMusicUseCase @Inject constructor(
         page: Int = 1,
         pageSize: Int = 30,
         platform: MusicPlatform? = null,
-    ): Result<List<Song>> {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return Result.success(emptyList())
-        return safeResult { repository.search(trimmed, page, pageSize, platform) }
-    }
+    ): Result<List<Song>> =
+        listOf(keyword.trim()).filter { it.isNotEmpty() }.firstOrNull()
+            ?.let { safeResult { repository.search(it, page, pageSize, platform) } }
+            ?: Result.success(emptyList())
 
     /** 带 hasMore（按平台总数推导）的分页版，搜索页加载更多用这个 */
     suspend fun page(
@@ -33,11 +32,10 @@ class SearchMusicUseCase @Inject constructor(
         page: Int = 1,
         pageSize: Int = 30,
         platform: MusicPlatform? = null,
-    ): Result<SongPage> {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return Result.success(SongPage())
-        return safeResult { repository.searchPage(trimmed, page, pageSize, platform) }
-    }
+    ): Result<SongPage> =
+        listOf(keyword.trim()).filter { it.isNotEmpty() }.firstOrNull()
+            ?.let { safeResult { repository.searchPage(it, page, pageSize, platform) } }
+            ?: Result.success(SongPage())
 
     fun kinds(platform: MusicPlatform): Set<SearchKind> = repository.searchKinds(platform)
 
@@ -47,13 +45,12 @@ class SearchMusicUseCase @Inject constructor(
         page: Int = 1,
         pageSize: Int = 30,
         platform: MusicPlatform? = null,
-    ): Result<CatalogSearchPage<CatalogEntry>> {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return Result.success(CatalogSearchPage())
-        return safeResult {
-            repository.searchCatalog(trimmed, kind, page, pageSize, platform)
-        }
-    }
+    ): Result<CatalogSearchPage<CatalogEntry>> =
+        listOf(keyword.trim()).filter { it.isNotEmpty() }.firstOrNull()
+            ?.let {
+                safeResult { repository.searchCatalog(it, kind, page, pageSize, platform) }
+            }
+            ?: Result.success(CatalogSearchPage())
 }
 
 class GetPlayUrlUseCase @Inject constructor(
@@ -94,17 +91,17 @@ class GetSuggestionsUseCase @Inject constructor(
     suspend operator fun invoke(
         keyword: String,
         platform: MusicPlatform? = null,
-    ): List<String> {
-        val trimmed = keyword.trim()
-        if (trimmed.length < 2) return emptyList()
-        return try {
-            repository.suggestions(trimmed, platform)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
+    ): List<String> =
+        listOf(keyword.trim()).filter { it.length >= 2 }.firstOrNull()
+            ?.let { trimmed ->
+                try {
+                    repository.suggestions(trimmed, platform)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            } ?: emptyList()
 }
 
 class GetHotKeywordsUseCase @Inject constructor(

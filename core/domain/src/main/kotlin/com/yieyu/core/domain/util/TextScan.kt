@@ -67,14 +67,9 @@ object TextScan {
             needle.indices.all { asciiEqualsIgnoreCase(text[start + it], needle[it]) }
 
     /** 从 [from] 起找 [needle] 的 ASCII 大小写不敏感首次出现，无则 -1 */
-    fun indexOfIgnoreCase(text: String, needle: String, from: Int = 0): Int {
-        var index = maxOf(from, 0)
-        while (index + needle.length <= text.length) {
-            if (startsWithIgnoreCase(text, index, needle)) return index
-            index++
-        }
-        return -1
-    }
+    fun indexOfIgnoreCase(text: String, needle: String, from: Int = 0): Int =
+        (maxOf(from, 0)..text.length - needle.length)
+            .firstOrNull { startsWithIgnoreCase(text, it, needle) } ?: -1
 
     /** 连续空白段压成单个空格（原 `\s+` → " "）；[extra] 追加的字符同样算空白段成员 */
     fun collapseSpaces(text: String, extra: (Char) -> Boolean = { false }): String =

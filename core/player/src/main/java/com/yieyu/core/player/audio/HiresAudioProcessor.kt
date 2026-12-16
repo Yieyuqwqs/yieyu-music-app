@@ -122,12 +122,12 @@ class HiresAudioProcessor : BaseAudioProcessor() {
             }
             val silence = ByteArray(1024 * frameBytes)
             var guard = 0
-            while (guard++ < 8) {
+            // 产出为空或明显少于一整块静音的等效输出，说明历史已排空
+            var chunkSize = Int.MAX_VALUE
+            while (guard++ < 8 && chunkSize >= 512 * frameBytes) {
                 val chunk = produceBytes(core, silence, 1024, frameBytes)
-                if (chunk.isEmpty()) break
-                chunks += chunk
-                // 产出明显少于一整块静音的等效输出，说明历史已排空
-                if (chunk.size < 512 * frameBytes) break
+                chunk.takeIf { it.isNotEmpty() }?.let { chunks += it }
+                chunkSize = chunk.size
             }
             val total = chunks.sumOf { it.size }
             val out = replaceOutputBuffer(total)

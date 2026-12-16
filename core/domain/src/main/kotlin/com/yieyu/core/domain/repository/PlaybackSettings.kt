@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.repository
 
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.domain.util.finiteCoerceIn
 
 import com.yieyu.core.domain.model.AudioQuality
@@ -72,14 +73,13 @@ data class PlaybackOptions(
 ) {
     /** 当前网络下真正用于解析的音质档位：省流量开且网络计费时取 min(用户档位, 省流量上限)，
      * 否则用户档位原样（WiFi 恢复即自动回用户档）。只影响之后解析的歌（下一首 / 重解析），不打断正在播的这一首。 */
-    fun effectiveQuality(userQuality: AudioQuality, meteredNetwork: Boolean): AudioQuality =
-        if (dataSaverEnabled && meteredNetwork &&
-            dataSaverQuality.ordinal < userQuality.ordinal
-        ) {
-            dataSaverQuality
-        } else {
-            userQuality
-        }
+    fun effectiveQuality(userQuality: AudioQuality, meteredNetwork: Boolean): AudioQuality {
+        // 省流量封顶只在计费网络生效，其余时候上限取最高档即不封顶
+        val cap = listOf(AudioQuality.entries.last(), dataSaverQuality)[
+            (dataSaverEnabled && meteredNetwork).asBit()
+        ]
+        return listOf(userQuality, cap).minBy { it.ordinal }
+    }
 
     /** 省流量是否正在封顶（开关开 + 计费网络 + 上限低于用户档位） */
     fun dataSaverActive(userQuality: AudioQuality, meteredNetwork: Boolean): Boolean =

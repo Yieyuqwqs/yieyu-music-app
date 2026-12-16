@@ -365,13 +365,13 @@ private fun CommentList(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (content.hot.isNotEmpty()) {
-            item(key = "hot-header") { SectionTitle("热门评论") }
-            items(content.hot, key = { "hot-${it.id}" }) { CommentRow(it) }
-        }
-        if (content.comments.isNotEmpty()) {
-            item(key = "latest-header") { SectionTitle("最新评论") }
-            items(content.comments, key = { "latest-${it.id}" }) { CommentRow(it) }
+        // 评论分区表：空分区不入列，标题与条目 key 前缀随分区走
+        listOf(
+            Triple("hot", "热门评论", content.hot),
+            Triple("latest", "最新评论", content.comments),
+        ).filter { it.third.isNotEmpty() }.forEach { (prefix, title, comments) ->
+            item(key = "$prefix-header") { SectionTitle(title) }
+            items(comments, key = { "$prefix-${it.id}" }) { CommentRow(it) }
         }
         item(key = "footer") {
             Column(

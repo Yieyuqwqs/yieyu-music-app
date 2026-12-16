@@ -207,18 +207,18 @@ class PlatformHttp(
                         val buffer = okio.Buffer()
                         var total = 0L
                         response.body?.source()?.let { source ->
-                            while (true) {
-                                val read = source.read(buffer, READ_CHUNK)
-                                if (read == -1L) break
-                                total += read
-                                total.takeIf { it > MAX_RESPONSE_BYTES }
-                                    ?.let {
-                                        throw SourceError(
-                                            502,
-                                            "$platformLabel 接口响应过大",
-                                        )
-                                    }
-                            }
+                            generateSequence { source.read(buffer, READ_CHUNK) }
+                                .takeWhile { it != -1L }
+                                .forEach { read ->
+                                    total += read
+                                    total.takeIf { it > MAX_RESPONSE_BYTES }
+                                        ?.let {
+                                            throw SourceError(
+                                                502,
+                                                "$platformLabel 接口响应过大",
+                                            )
+                                        }
+                                }
                         }
                         Body(buffer.readUtf8())
                     }

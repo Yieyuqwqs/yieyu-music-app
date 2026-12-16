@@ -78,12 +78,8 @@ object SongNoteLogic {
     private fun trim(notes: List<SongNote>): List<SongNote> {
         // 先按单首上限裁（每首保留最近编辑的），再按全量上限裁
         val perSong = notes.groupBy { it.songKey }.values.flatMap { group ->
-            if (group.size <= MAX_PER_SONG) {
-                group
-            } else {
-                group.sortedByDescending { maxOf(it.updatedAtMs, it.createdAtMs) }
-                    .take(MAX_PER_SONG)
-            }
+            group.sortedByDescending { maxOf(it.updatedAtMs, it.createdAtMs) }
+                .take(MAX_PER_SONG)
         }
         return perSong
             .sortedByDescending { maxOf(it.updatedAtMs, it.createdAtMs) }

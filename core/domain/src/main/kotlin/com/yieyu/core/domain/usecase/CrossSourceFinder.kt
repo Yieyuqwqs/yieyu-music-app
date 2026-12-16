@@ -103,11 +103,11 @@ class CrossSourceFinder(
             val artist = target.artist
                 .split('/', '、', '&', ',', '，')
                 .firstOrNull()?.trim().orEmpty()
-            return if (artist.isBlank() || artist == "未知歌手" || artist == "群星") {
-                target.title.trim()
-            } else {
-                "${target.title.trim()} $artist"
-            }
+            // 未知歌手不进搜索词：过滤掉后只剩歌名
+            val usableArtist = listOf(artist)
+                .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
+                .firstOrNull().orEmpty()
+            return "${target.title.trim()} $usableArtist".trimEnd()
         }
     }
 }

@@ -130,8 +130,9 @@ class NoiseMixController @Inject constructor(
         val chunk = ShortArray(1_024)
         var gain = 0f
         var playing = false
+        var written = 0
         try {
-            while (threadWanted || gain > 0f) {
+            while ((threadWanted || gain > 0f) && written >= 0) {
                 val target = targetGain
                 if (target <= 0f && gain <= 0f) {
                     // 音乐暂停/开关刚关但还没淡完前不会走到这：
@@ -140,8 +141,10 @@ class NoiseMixController @Inject constructor(
                         runCatching { track.pause() }
                         playing = false
                     }
-                    if (!threadWanted) break
-                    LockSupport.parkNanos(120_000_000L)
+                    // 不再想要且已静默时循环条件自然退出，只在想要时 park 等恢复
+                    threadWanted.takeIf { it }?.let {
+                        LockSupport.parkNanos(120_000_000L)
+                    }
                     continue
                 }
                 playing.takeUnless { it }?.let {
@@ -165,10 +168,9 @@ class NoiseMixController @Inject constructor(
                         .coerceIn(-32_768, 32_767)
                         .toShort()
                 }
-                val written = runCatching {
+                written = runCatching {
                     track.write(chunk, 0, chunk.size)
                 }.getOrDefault(-1)
-                if (written < 0) break
             }
         } finally {
             runCatching { track.stop() }

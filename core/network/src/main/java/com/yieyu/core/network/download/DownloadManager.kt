@@ -250,16 +250,17 @@ class DownloadManager @Inject constructor(
             task.id in wanted &&
                 (task.state == DownloadState.DONE || task.state == DownloadState.FAILED)
         }
-        if (targets.isEmpty()) return 0
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
         val deletedIds = targets.filter { task ->
             val name = task.fileName
             // 没选目录时文件在哪无从下手：保留任务，不假装删掉了
             name == null || (treeUri != null && storage.delete(treeUri, name))
         }.map { it.id }.toSet()
-        if (deletedIds.isEmpty()) return 0
-        _tasks.update { list -> list.filterNot { it.id in deletedIds } }
-        store.saveTasks(_tasks.value)
+        // 空集合自然流过：没删掉任何任务就不动列表、不落盘
+        deletedIds.takeIf { it.isNotEmpty() }?.let { ids ->
+            _tasks.update { list -> list.filterNot { it.id in ids } }
+            store.saveTasks(_tasks.value)
+        }
         return deletedIds.size
     }
 
@@ -289,8 +290,7 @@ class DownloadManager @Inject constructor(
                 lateinit var job: Job
                 job = scope.launch {
                     try {
-                        while (true) {
-                            if (!networkAllowed()) break
+                        while (networkAllowed()) {
                             val claimed = claimNext() ?: break
                             try {
                                 runTask(claimed)
@@ -480,16 +480,18 @@ class DownloadManager @Inject constructor(
             val startOffset = existing.takeIf { append } ?: 0L
 
             val mime = DownloadRules.mimeFor(fileName)
+            // 追加写不被支持：绝不能拿着 206 的后半段去截断重写（那会存出半首歌标 DONE），
+            // 必须不带 Range 重新请求全量。
             val sink = storage.open(treeUri, fileName, mime, append)
-            if (sink == null) {
-                if (append) {
-                    // 追加写不被支持：绝不能拿着 206 的后半段去截断重写（那会存出半首歌标 DONE），
-                    // 必须不带 Range 重新请求全量。
-                    return Outcome.RESTART_FROM_ZERO
-                }
-                fail(taskId, generation, DownloadRepository.MSG_CANNOT_WRITE_DOWNLOAD_DIR)
-                return Outcome.FAILED
-            }
+                ?: return append.takeIf { it }
+                    ?.let { Outcome.RESTART_FROM_ZERO }
+                    ?: run {
+                        fail(
+                            taskId, generation,
+                            DownloadRepository.MSG_CANNOT_WRITE_DOWNLOAD_DIR,
+                        )
+                        Outcome.FAILED
+                    }
             if (sink.startOffset != startOffset) {
                 sink.output.close()
                 fail(taskId, generation, "本地文件大小已变化（期望 $startOffset，实际 ${sink.startOffset}），请重试")

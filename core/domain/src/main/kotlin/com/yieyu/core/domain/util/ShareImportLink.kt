@@ -26,20 +26,19 @@ object ShareImportLinkParser {
 
     fun parse(raw: String): ShareImportLink {
         val text = raw.trim()
-        if (text.isEmpty()) return ShareImportLink.NotShareSong
-
         val (textTitle, textArtist) = parseShareText(text)
         val url = TextScan.firstHttpUrl(text)?.trimEnd('.', ',', ')', ']', '}')
             ?: return ShareImportLink.NotShareSong
         val host = PlaylistImportLinkParser.hostOf(url.lowercase()) ?: return ShareImportLink.NotShareSong
 
-        if (!isFanqieHost(host)) return ShareImportLink.NotShareSong
-
-        return ShareImportLink.FanqieSong(
-            url = url,
-            textTitle = textTitle,
-            textArtist = textArtist,
-        )
+        return listOf(host).filter(::isFanqieHost).firstOrNull()
+            ?.let {
+                ShareImportLink.FanqieSong(
+                    url = url,
+                    textTitle = textTitle,
+                    textArtist = textArtist,
+                )
+            } ?: ShareImportLink.NotShareSong
     }
 
     /**
@@ -71,7 +70,8 @@ object ShareImportLinkParser {
     /** 》之后：空白* 破折号 空白* 歌手】，成立返回歌手原文，否则 null */
     private fun artistAfterDash(text: String, start: Int): String? {
         val dash = TextScan.skipSpaces(text, start)
-        if (dash >= text.length || text[dash] !in "—-–") return null
+        text.getOrNull(dash)?.let { listOf(it).filter { c -> c in "—-–" }.firstOrNull() }
+            ?: return null
         val artistStart = TextScan.skipSpaces(text, dash + 1)
         val close = text.indexOf('】', artistStart)
         return when {

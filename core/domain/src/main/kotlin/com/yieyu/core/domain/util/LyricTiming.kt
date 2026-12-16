@@ -31,11 +31,10 @@ object LyricTiming {
         currentLineEndMs: Long?,
         nextLineStartMs: Long?,
         thresholdMs: Long = INTERLUDE_THRESHOLD_MS,
-    ): Boolean {
-        if (nextLineStartMs == null) return false
-        val gapStart = currentLineEndMs ?: return nextLineStartMs - positionMs > thresholdMs
-        return positionMs >= gapStart && nextLineStartMs - positionMs > thresholdMs
-    }
+    ): Boolean = nextLineStartMs?.let { next ->
+        next - positionMs > thresholdMs &&
+            (currentLineEndMs == null || positionMs >= currentLineEndMs)
+    } ?: false
 
     /** 逐字羽化进度 0..1：把字符的线性点亮进度按羽化宽度柔化。[widthFraction] 0 = 原样线性（硬边）；
      * 1 = 全 smoothstep 羽化（两端渐入渐出、中段顺滑），中间值按比例混合。 */

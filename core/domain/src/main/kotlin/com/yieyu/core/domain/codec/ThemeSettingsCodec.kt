@@ -115,10 +115,9 @@ object ThemeSettingsCodec {
     fun decode(raw: String?): ThemeSettings {
         if (raw.isNullOrBlank()) return ThemeSettings()
         var result = ThemeSettings()
-        var sawManualAccent = false
-        for (line in raw.lineSequence()) {
+        var manualAccent: Int? = null
+        for (line in raw.lineSequence().filter { it.indexOf('=') > 0 }) {
             val eq = line.indexOf('=')
-            if (eq <= 0) continue
             val key = line.substring(0, eq).trim()
             val value = line.substring(eq + 1).trim()
             result = when (key) {
@@ -147,7 +146,7 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(accentArgb = it) } ?: result
                 "accentMode" -> result.copy(accentMode = AccentMode.fromName(value))
                 "manualAccentArgb" -> value.toIntOrNull()
-                    ?.let { sawManualAccent = true; result.copy(manualAccentArgb = it) }
+                    ?.let { manualAccent = it; result.copy(manualAccentArgb = it) }
                     ?: result
                 "backgroundAccentArgb" -> value.toIntOrNull()
                     ?.let { result.copy(backgroundAccentArgb = it) } ?: result
@@ -298,9 +297,7 @@ object ThemeSettingsCodec {
             }
         }
         // 旧数据没有手动色记录：当时的 accentArgb 就是用户选的色，回填之
-        if (!sawManualAccent) {
-            result = result.copy(manualAccentArgb = result.accentArgb)
-        }
+        result = result.copy(manualAccentArgb = manualAccent ?: result.accentArgb)
         // v13/v14 迁移：居中三项一次性回正到屏幕正中心。
         result = when {
             result.schemaVersion < 14 -> result.copy(

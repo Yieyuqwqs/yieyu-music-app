@@ -177,14 +177,14 @@ class RemoteConfigRepository @Inject constructor(
                 val source = response.body?.source() ?: throw IOException("配置为空")
                 val buffer = okio.Buffer()
                 var total = 0L
-                while (true) {
-                    val read = source.read(buffer, READ_CHUNK)
-                    if (read == -1L) break
-                    total += read
-                    total.takeIf { it > MAX_BYTES }?.let {
-                        throw IOException("配置过大（超过 ${MAX_BYTES / 1024}KB）")
+                generateSequence { source.read(buffer, READ_CHUNK) }
+                    .takeWhile { it != -1L }
+                    .forEach { read ->
+                        total += read
+                        total.takeIf { it > MAX_BYTES }?.let {
+                            throw IOException("配置过大（超过 ${MAX_BYTES / 1024}KB）")
+                        }
                     }
-                }
                 return buffer.readUtf8().takeIf { it.isNotBlank() }
                     ?: throw IOException("配置为空")
             }

@@ -51,13 +51,11 @@ object LyricWallpaperPlan {
     ): List<String> {
         val cleaned = lines.map { cleanLine(it.text) }
         val nonEmptyIndices = cleaned.indices.filter { cleaned[it].isNotEmpty() }
-        if (nonEmptyIndices.isEmpty()) return emptyList()
         val wanted = count.coerceIn(1, MAX_LINES)
-        val startPos = nonEmptyIndices.indexOfFirst { it >= startIndex }
-            .takeIf { it >= 0 } ?: nonEmptyIndices.lastIndex
-        return nonEmptyIndices
-            .subList(startPos, minOf(startPos + wanted, nonEmptyIndices.size))
-            .map { cleaned[it] }
+        // 无非空行时 lastIndex 为 -1，钳到 0 后 drop/take 自然产出空
+        val startPos = (nonEmptyIndices.indexOfFirst { it >= startIndex }
+            .takeIf { it >= 0 } ?: nonEmptyIndices.lastIndex).coerceAtLeast(0)
+        return nonEmptyIndices.drop(startPos).take(wanted).map { cleaned[it] }
     }
 
     /** 单行清洗：全角/半角空白压成单空格，首尾空白去掉 */

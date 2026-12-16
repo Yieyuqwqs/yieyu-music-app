@@ -154,6 +154,13 @@ private fun MiniPlayer(
                 var totalX = 0f
                 var totalY = 0f
                 var thresholdFired = false
+                // 阈值震动只响一次：横滑与上滑共用同一判定，不各写一份守卫
+                fun fireThresholdOnce(reached: Boolean) {
+                    (!thresholdFired && reached).takeIf { it }?.let {
+                        thresholdFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
                 val tracker = VelocityTracker()
                 detectDragGestures(
                     onDragStart = { start ->
@@ -242,20 +249,14 @@ private fun MiniPlayer(
                             }
                             val capped = damped.coerceIn(-120.dp.toPx(), 120.dp.toPx())
                             offsetX.floatValue = capped
-                            if (!thresholdFired && abs(capped) >= swipeThreshold) {
-                                thresholdFired = true
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
+                            fireThresholdOnce(abs(capped) >= swipeThreshold)
                         }
                         2 -> {
                             // 只认上滑展开；下滑不跟手（底部条下滑无语义）
                             val damped = (totalY.coerceAtMost(0f) * 0.6f)
                                 .coerceAtLeast(-72.dp.toPx())
                             offsetY.floatValue = damped
-                            if (!thresholdFired && damped <= -openThreshold * 0.6f) {
-                                thresholdFired = true
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
+                            fireThresholdOnce(damped <= -openThreshold * 0.6f)
                         }
                     }
                     change.consume()
@@ -295,11 +296,15 @@ private fun MiniPlayer(
                             ) {
                                 val title = state.song?.title.orEmpty()
                                 val artist = state.song?.artist.orEmpty()
-                                val base = if (artist.isBlank()) title else "$title - $artist"
-                                // 已换源时标题行带实际来源，不冒充原平台
+                                // 段落表：歌手为空段不入表；已换源时带实际来源，不冒充原平台
+                                val base = listOf(
+                                    title,
+                                    artist.takeUnless { it.isBlank() },
+                                ).filterNotNull().joinToString(" - ")
                                 val switched = state.actualSource
                                     ?.takeIf { it != state.song?.source }
-                                if (switched == null) base else "$base · ${switched.label}"
+                                listOf(base, switched?.label)
+                                    .filterNotNull().joinToString(" · ")
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.onGlass,
@@ -320,23 +325,27 @@ private fun MiniPlayer(
                     Icon(
                         imageVector = Icons.Filled.SkipPrevious,
                         contentDescription = "上一首",
-                        tint = tokens.onGlass.copy(alpha = if (state.hasPrevious) 0.92f else 0.35f),
+                        tint = tokens.onGlass.copy(
+                            alpha = listOf(0.35f, 0.92f)[state.hasPrevious.compareTo(false)],
+                        ),
                     )
                 }
                 IconButton(onClick = { onIntent(MiniPlayerIntent.TogglePlay) }) {
-                    if (state.isBuffering) {
-                        BufferingSpinner(color = tokens.onGlass)
-                    } else {
-                        Icon(
-                            imageVector = if (state.playWhenReady) {
-                                Icons.Filled.Pause
-                            } else {
-                                Icons.Filled.PlayArrow
-                            },
-                            contentDescription = if (state.playWhenReady) "暂停" else "播放",
-                            tint = tokens.onGlass,
-                        )
-                    }
+                    // 内容表：0 播放/暂停图标（图标与描述成对）/ 1 缓冲转圈
+                    val playIcon = listOf(
+                        Icons.Filled.PlayArrow to "播放",
+                        Icons.Filled.Pause to "暂停",
+                    )[state.playWhenReady.compareTo(false)]
+                    listOf<@Composable () -> Unit>(
+                        {
+                            Icon(
+                                imageVector = playIcon.first,
+                                contentDescription = playIcon.second,
+                                tint = tokens.onGlass,
+                            )
+                        },
+                        { BufferingSpinner(color = tokens.onGlass) },
+                    )[state.isBuffering.compareTo(false)]()
                 }
                 IconButton(
                     onClick = { onIntent(MiniPlayerIntent.Next) },
@@ -345,7 +354,9 @@ private fun MiniPlayer(
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = "下一首",
-                        tint = tokens.onGlass.copy(alpha = if (state.hasNext) 0.92f else 0.35f),
+                        tint = tokens.onGlass.copy(
+                            alpha = listOf(0.35f, 0.92f)[state.hasNext.compareTo(false)],
+                        ),
                     )
                 }
             }
@@ -370,11 +381,9 @@ private fun MiniProgressLeaf(
 ) {
     LinearProgressIndicator(
         progress = {
-            if (durationMs > 0L) {
-                (positionState.value.toFloat() / durationMs).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
+            durationMs.takeIf { it > 0L }
+                ?.let { (positionState.value.toFloat() / it).coerceIn(0f, 1f) }
+                ?: 0f
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -398,17 +407,13 @@ private fun MiniLyricLeaf(
     val density = LocalDensity.current
     val snapshot by lyricSnapshotFlow.collectAsStateWithLifecycle()
     val lines = remember(snapshot, songKey, settings.miniPlayerLyricEnabled) {
-        if (
+        snapshot.takeIf {
             settings.miniPlayerLyricEnabled &&
-            songKey != null &&
-            snapshot.songKey == songKey &&
-            !snapshot.loading &&
-            !snapshot.failed
-        ) {
-            snapshot.lyric.lines.sortedBy { it.timeMs }
-        } else {
-            emptyList()
-        }
+                songKey != null &&
+                it.songKey == songKey &&
+                !it.loading &&
+                !it.failed
+        }?.lyric?.lines?.sortedBy { it.timeMs } ?: emptyList()
     }
     // 换行才重组：derivedStateOf 每帧二分查找，结果相等不通知
     val currentLine by remember(lines) {

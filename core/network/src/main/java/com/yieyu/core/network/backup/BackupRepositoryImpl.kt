@@ -138,9 +138,11 @@ class BackupRepositoryImpl @Inject constructor(
                 eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
                 data.eqPresets.forEach { eqPresetStore.save(it) }
                 // 首页问候开关/昵称：旧备份没有此字段（null）就不动本机现值
-                if (data.greetingEnabled != null || data.nickname != null ||
-                    data.signatureAnimation != null
-                ) {
+                listOfNotNull(
+                    data.greetingEnabled,
+                    data.nickname,
+                    data.signatureAnimation,
+                ).takeIf { it.isNotEmpty() }?.let {
                     greetingSettings.update { current ->
                         current.copy(
                             enabled = data.greetingEnabled ?: current.enabled,

@@ -48,7 +48,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         val songs = ArrayList<Song>()
         var declared = 0
         var page = 1
-        while (songs.size < MAX_TRACKS) {
+        var morePages = true
+        while (morePages && songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
                     "${SensitiveStrings.mobilecdnKugouSpecialSong}?format=json" +
@@ -61,11 +62,14 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             } catch (e: Exception) {
                 null
             }
-            val parsed = root?.let { parseKugouSpecialPage(it) } ?: break
-            declared = parsed.first
-            if (parsed.second.isEmpty()) break
-            songs += parsed.second
-            if (songs.size >= declared) break
+            val parsed = root?.let { parseKugouSpecialPage(it) }
+            parsed?.let {
+                declared = it.first
+                songs += it.second
+            }
+            // 拉取失败/空页/已拉满任一成立就停，续页状态进循环条件
+            morePages = parsed?.second?.isNotEmpty() == true &&
+                songs.size < declared
             page++
         }
         return songs.takeIf { it.isNotEmpty() }?.let {
@@ -126,7 +130,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         var cover: String? = null
         var declared = 0
         var pn = 0
-        while (songs.size < MAX_TRACKS) {
+        var morePages = true
+        while (morePages && songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
                     "${SensitiveStrings.nplserverKuwoPlSvc}?op=getlistinfo&pid=$id" +
@@ -146,9 +151,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
                 cover = page.coverUrl
                 declared = page.declaredTrackCount
             }
-            if (page.songs.isEmpty()) break
             songs += page.songs
-            if (songs.size >= declared) break
+            morePages = page.songs.isNotEmpty() && songs.size < declared
             pn++
         }
         return ImportedPlaylist(
@@ -169,7 +173,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         var cover: String? = null
         var declared = 0
         var pn = 1
-        while (songs.size < MAX_TRACKS) {
+        var morePages = true
+        while (morePages && songs.size < MAX_TRACKS) {
             val root = try {
                 http.getJsonObject(
                     SensitiveStrings.bilibiliFavResourceList +
@@ -196,9 +201,9 @@ class PlaylistImportRepositoryImpl @Inject constructor(
                 cover = page.coverUrl
                 declared = page.declaredTrackCount
             }
-            if (page.rawCount == 0) break
             songs += page.songs
-            if (pn * BILIBILI_PAGE_SIZE >= declared) break
+            morePages = page.rawCount != 0 &&
+                pn * BILIBILI_PAGE_SIZE < declared
             pn++
         }
         return ImportedPlaylist(
@@ -250,7 +255,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         var declared = 0
         val songs = ArrayList<Song>()
         var begin = 0
-        while (true) {
+        var morePages = true
+        while (morePages) {
             val url = SensitiveStrings.cYQqQzoneUccGetcdinfoByidsCp +
                 "?type=1&json=1&utf8=1&onlysong=0&new_format=1" +
                 "&${PlaylistImportLinkParser.QQ_DISSTID_PARAM}=$id" +
@@ -277,7 +283,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             songs += page.songs
             begin += page.rawSongCount
             // 拉满 / 接口不再给 / 到上限，任一满足就停；rawSongCount 为 0 防死循环
-            if (page.rawSongCount == 0 || begin >= declared || songs.size >= MAX_TRACKS) break
+            morePages = page.rawSongCount != 0 && begin < declared &&
+                songs.size < MAX_TRACKS
         }
         return ImportedPlaylist(
             platform = MusicPlatform.QQ,

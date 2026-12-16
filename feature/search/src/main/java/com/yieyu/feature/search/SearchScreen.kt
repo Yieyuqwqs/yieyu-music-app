@@ -42,6 +42,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,6 +119,13 @@ fun SearchRoute(
         onLoadCrossSource = viewModel::loadCrossSource,
     )
 }
+
+/** 搜索页顶部区规格：清单顺序即上下顺序，visible 独立求值、过滤后统一渲染 */
+private data class SearchSectionSpec(
+    val id: String,
+    val visible: Boolean,
+    val content: @Composable () -> Unit,
+)
 
 @Composable
 fun SearchScreen(
@@ -318,157 +326,172 @@ fun SearchScreen(
                 ),
             )
 
-            // 新搜索在途且旧结果还在：顶部细进度条，列表置灰保留，不清屏转圈
-            if (state.isSearching && !state.currentKindEmpty) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                )
-                Spacer(Modifier.size(8.dp))
-            }
-
-            if (state.suggestions.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // 顶部区表：顺序即上下顺序，各区 visible 独立求值
+            listOf(
+                // 新搜索在途且旧结果还在：顶部细进度条，列表置灰保留，不清屏转圈
+                SearchSectionSpec(
+                    "search.progress",
+                    state.isSearching && !state.currentKindEmpty,
                 ) {
-                    items(state.suggestions, key = { it }) { suggestion ->
-                        CapsuleChip(
-                            selected = false,
-                            onClick = {
-                                dismissKeyboard()
-                                onIntent(SearchIntent.HistoryClicked(suggestion))
-                            },
-                            label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
-            }
-
-            // 搜索类型（最小骨架，视觉待预览确认）：只展示当前平台声明
-            // 支持的类型；单类型平台不占一行
-            if (state.supportedKinds.size > 1) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(
-                        SearchKind.entries.filter { it in state.supportedKinds },
-                        key = { it.name },
-                    ) { kind ->
-                        CapsuleChip(
-                            selected = kind == state.kind,
-                            onClick = { onIntent(SearchIntent.KindChanged(kind)) },
-                            label = { Text(kind.label, maxLines = 1) },
-                        )
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
-            }
-
-            state.error?.let { message ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
                     )
-                    // 加载更多失败走页脚的手动重试，这里再给一个会变成整页重搜
-                    if (!state.loadMoreFailed) {
-                        TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text(tr("重试", "Retry")) }
-                    }
-                }
-            }
+                    Spacer(Modifier.size(8.dp))
+                },
 
-            if (state.showHistory) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                SearchSectionSpec("search.suggestions", state.suggestions.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.suggestions, key = { it }) { suggestion ->
+                            CapsuleChip(
+                                selected = false,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onIntent(SearchIntent.HistoryClicked(suggestion))
+                                },
+                                label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(8.dp))
+                },
+
+                // 搜索类型（最小骨架，视觉待预览确认）：只展示当前平台声明
+                // 支持的类型；单类型平台不占一行
+                SearchSectionSpec("search.kinds", state.supportedKinds.size > 1) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(
+                            SearchKind.entries.filter { it in state.supportedKinds },
+                            key = { it.name },
+                        ) { kind ->
+                            CapsuleChip(
+                                selected = kind == state.kind,
+                                onClick = { onIntent(SearchIntent.KindChanged(kind)) },
+                                label = { Text(kind.label, maxLines = 1) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(8.dp))
+                },
+
+                SearchSectionSpec("search.error", state.error != null) {
+                    state.error?.let { message ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            // 加载更多失败走页脚的手动重试，这里再给一个会变成整页重搜
+                            listOf<@Composable () -> Unit>(
+                                {},
+                                {
+                                    TextButton(onClick = { onIntent(SearchIntent.Retry) }) {
+                                        Text(tr("重试", "Retry"))
+                                    }
+                                },
+                            )[(!state.loadMoreFailed).compareTo(false)]()
+                        }
+                    }
+                },
+
+                SearchSectionSpec("search.history", state.showHistory) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "最近搜索",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text(tr("清空", "Clear")) }
+                    }
+                    LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "search:history",
+                            itemCount = state.history.size,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.history, key = { it }) { keyword ->
+                            CapsuleChip(
+                                selected = false,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onIntent(SearchIntent.HistoryClicked(keyword))
+                                },
+                                label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                },
+
+                SearchSectionSpec("search.hot", state.showHotKeywords) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "热搜 · 网易云",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "search:hot",
+                            itemCount = state.hotKeywords.size,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.hotKeywords, key = { it }) { keyword ->
+                            CapsuleChip(
+                                selected = false,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onIntent(SearchIntent.HistoryClicked(keyword))
+                                },
+                                label = {
+                                    Text(
+                                        keyword,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
                     Text(
-                        text = "最近搜索",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "热词来自网易云公开热搜，点按用当前平台搜索",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.padding(start = 20.dp, top = 4.dp),
                     )
-                    TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text(tr("清空", "Clear")) }
-                }
-                LazyRow(
-                    state = rememberRetainedLazyListState(
-                        "search:history",
-                        itemCount = state.history.size,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.history, key = { it }) { keyword ->
-                        CapsuleChip(
-                            selected = false,
-                            onClick = {
-                                dismissKeyboard()
-                                onIntent(SearchIntent.HistoryClicked(keyword))
-                            },
-                            label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
-            }
-
-            if (state.showHotKeywords) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "热搜 · 网易云",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                LazyRow(
-                    state = rememberRetainedLazyListState(
-                        "search:hot",
-                        itemCount = state.hotKeywords.size,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.hotKeywords, key = { it }) { keyword ->
-                        CapsuleChip(
-                            selected = false,
-                            onClick = {
-                                dismissKeyboard()
-                                onIntent(SearchIntent.HistoryClicked(keyword))
-                            },
-                            label = {
-                                Text(
-                                    keyword,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
-                Text(
-                    text = "热词来自网易云公开热搜，点按用当前平台搜索",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 20.dp, top = 4.dp),
-                )
+                },
+            ).filter { it.visible }.forEach { section ->
+                key(section.id) { section.content() }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -773,9 +796,9 @@ private fun SongCard(
                     modifier = listOf(Modifier, Modifier.basicMarquee())
                         [isActive.compareTo(false)],
                 )
-                if (song.tags.isNotEmpty()) {
+                song.tags.takeIf { it.isNotEmpty() }?.let { tags ->
                     Text(
-                        text = song.tags.joinToString(" · "),
+                        text = tags.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -787,19 +810,23 @@ private fun SongCard(
                     onOpenAlbum = onOpenAlbum,
                 )
             }
-            if (isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(8.dp))
-            } else {
-                Text(
-                    text = formatDuration(song.durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            // 右侧内容表：0 时长 / 1 缓冲转圈
+            listOf<@Composable () -> Unit>(
+                {
+                    Text(
+                        text = formatDuration(song.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                },
+            )[isBuffering.compareTo(false)]()
             IconButton(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -875,9 +902,9 @@ private fun CatalogEntryCard(entry: CatalogEntry, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (subtitle.isNotBlank()) {
+                subtitle.takeIf { it.isNotBlank() }?.let { text ->
                     Text(
-                        text = subtitle,
+                        text = text,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
