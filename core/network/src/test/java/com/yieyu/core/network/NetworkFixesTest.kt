@@ -78,6 +78,15 @@ class NetworkFixesTest {
             listOf(AudioQuality.HIGH, AudioQuality.STANDARD),
             SourceProtocol.ladder(AudioQuality.HIGH, null),
         )
+        // 梯子封顶三档（请求档→320k→128k）：双梯子×候选数放大刷屏的封口
+        assertEquals(
+            listOf(AudioQuality.MASTER, AudioQuality.HIGH, AudioQuality.STANDARD),
+            SourceProtocol.ladder(AudioQuality.MASTER, null),
+        )
+        assertEquals(
+            listOf(AudioQuality.FLAC_24BIT, AudioQuality.HIGH, AudioQuality.STANDARD),
+            SourceProtocol.ladder(AudioQuality.FLAC_24BIT, null),
+        )
         assertEquals(AudioQuality.FLAC, SourceProtocol.minQualityOf("flac"))
         assertNull(SourceProtocol.minQualityOf(""))
         assertNull(SourceProtocol.minQualityOf("nonsense"))

@@ -12,6 +12,7 @@ import com.yieyu.core.domain.repository.ResolveAttempt
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.usecase.CrossSourceFinder
+import com.yieyu.core.domain.util.CrossSourceCandidate
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.player.OfflineAudioCache
@@ -598,10 +599,15 @@ class UrlResolver @Inject constructor(
      * 不拿每一档重复打候选平台的网关请求。 */
     private val crossTailTried = mutableSetOf<String>()
 
+    /** 跨平台候选队列剩余项（songKey → 未试候选）：候选链拉流死了续试下一个，
+     * 谁能出声放谁，不再一死收尾。队列有界（MAX_AUTO_CROSS_TRIES）。 */
+    private val crossQueues = mutableMapOf<String, List<CrossSourceCandidate>>()
+
     /** 用户手动重试：允许这一首再走一遍跨平台尾部 */
     @Synchronized
     fun resetCrossTail(songKey: String) {
         crossTailTried.remove(songKey)
+        crossQueues.remove(songKey)
     }
 
     @Synchronized
@@ -638,6 +644,7 @@ class UrlResolver @Inject constructor(
         quality: AudioQuality,
         cause: Throwable?,
         claimTail: Boolean = false,
+        presetCandidates: List<CrossSourceCandidate>? = null,
     ): CachedUrl? {
         val song = song.takeUnless {
             it.isLocalFile() || it.title.isBlank()
@@ -650,7 +657,10 @@ class UrlResolver @Inject constructor(
             false -> "|manual"
         }
         val tailStartedAtMs = System.currentTimeMillis()
-        val found = cachedCrossFind(findCacheKey) ?: try {
+        // 续试队列时候选已定，不重复搜索
+        val found = presetCandidates?.let {
+            CrossSourceFinder.Result(it, emptyList(), emptyList())
+        } ?: cachedCrossFind(findCacheKey) ?: try {
             crossSourceFinder.find(song, auto = claimTail).also {
                 // 有平台搜索失败的结果不进负缓存：瞬时网络失败（断连/DNS 抖动）会被缓存成「没匹配到」毒化 10 分钟，
                 // 期间自愈链每次换源都直接放弃。全部平台都搜过且确实没候选才缓存负结果。
@@ -677,7 +687,7 @@ class UrlResolver @Inject constructor(
         // 候选串行逐个试（旧版一次一请求口径）：并行竞速时三个候选同时走通道链、各自再打网关梯子，
         // 一首歌瞬时十几个网关请求直接触发限流。串行按匹配排名试，成功即停；撞上限流立刻停手，不拿后面候选继续打网关。
         val tried = mutableListOf<String>()
-        for (candidate in auto) {
+        for ((candidateIndex, candidate) in auto.withIndex()) {
             // 尾部 60s 软截止：开新候选前检查，到点不再开新候选；
             // 在飞候选（含网关）不打断、等它自己返回/失败
             if (crossTailDeadlineExceeded(
@@ -690,7 +700,7 @@ class UrlResolver @Inject constructor(
             val resolved = try {
                 // 不套候选预算（旧版口径）：等候选通道链自己返回/
                 // 失败；调用方显式传的总预算由外层 withTimeout 封顶
-                provider.resolvePlan(candidate.song, quality, resumeAfter = null)
+                provider.resolveCandidate(candidate.song, quality)
             } catch (e: CancellationException) {
                 currentCoroutineContext().isActive.takeUnless { it }
                     ?.let { throw e }
@@ -739,8 +749,11 @@ class UrlResolver @Inject constructor(
                 quality,
                 cached.copy(sourceSwitchNote = null),
             )
-            // 回原曲键的条目 attempt 置空：候选身份不属于原曲计划，流失败不拿它去 resumeAfter 砍原计划剩余尝试；
-            // 无 attempt 的失败由播放器直接收尾判定（不重走坏链）
+            // 剩余候选入队：这条链拉流死了播放器续试下一个，谁能出声放谁
+            synchronized(this) {
+                crossQueues[songKey] = auto.drop(candidateIndex + 1)
+            }
+            // 回原曲键的条目 attempt 置空：候选身份不属于原曲计划，流失败走候选队列续试
             return cached.copy(attempt = null)
         }
         cause?.takeIf { found.searchedPlatforms.isNotEmpty() }
@@ -757,6 +770,22 @@ class UrlResolver @Inject constructor(
             throw IllegalStateException("${cause.message ?: "解析失败"}；$summary", cause)
             }
         return null
+    }
+
+    /** 候选链拉流失败续试队列下一个候选；队列空/全失败返回 null，
+     * 播放器如实收尾（不假播、不重走坏链）。成功结果写回原曲键。 */
+    suspend fun resolveNextCandidate(
+        song: Song,
+        quality: AudioQuality,
+    ): CachedUrl? {
+        val songKey = "${song.source.name}|${song.id}"
+        val remaining = synchronized(this) { crossQueues.remove(songKey) }
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        val cached = crossSourceResolve(
+            song, quality, cause = null, presetCandidates = remaining,
+        ) ?: return null
+        putWithDowngradeAlias(songKey, quality, cached)
+        return cached
     }
 
     /** 降档结果双写缓存：请求档键 + 实际档键各一份同一条目，之后按实际档请求直接命中不重打网络。只降档别名（实际
@@ -799,6 +828,7 @@ class UrlResolver @Inject constructor(
     fun clearAll() {
         clearGeneration++
         crossTailTried.clear()
+        crossQueues.clear()
         cache.clear()
         headersByUrl.clear()
         backupByUrl.clear()

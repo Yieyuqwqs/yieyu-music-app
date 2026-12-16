@@ -263,6 +263,13 @@ fun interface PlayUrlProvider {
         song: Song,
         quality: AudioQuality,
     ): ResolvedSource = resolve(song, quality)
+
+    /** 跨平台候选尝试：单通道一次（脚本优先，落雪口径谁能出声放谁），
+     * 不展开整条计划——候选数×双梯子是请求放大源头。组装层覆写。 */
+    suspend fun resolveCandidate(
+        song: Song,
+        quality: AudioQuality,
+    ): ResolvedSource = resolvePlan(song, quality, resumeAfter = null)
 }
 
 /** 波形峰值快照（独立流，仿 positionMs：塞进 PlaybackState 会让整页跟着 1Hz 波形

@@ -87,9 +87,13 @@ class LxProtocolTest {
             "master", "atmos_plus", "atmos", "hires",
             "flac24bit", "flac", "320k", "128k",
         )
-        assertEquals(declared, LxProtocol.qualityLadder(AudioQuality.MASTER, declared))
+        // 梯子封顶三档（最高声明档→320k→128k）：脚本逐档刷请求的封口
         assertEquals(
-            listOf("flac24bit", "flac", "320k", "128k"),
+            listOf("master", "320k", "128k"),
+            LxProtocol.qualityLadder(AudioQuality.MASTER, declared),
+        )
+        assertEquals(
+            listOf("flac24bit", "320k", "128k"),
             LxProtocol.qualityLadder(AudioQuality.FLAC_24BIT, declared),
         )
         assertEquals("master", LxProtocol.qualityWord(AudioQuality.MASTER))

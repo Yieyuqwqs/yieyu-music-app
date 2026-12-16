@@ -79,7 +79,9 @@ object LxProtocol {
         val unknown = declared
             .filter { normalizeQualityWord(it) == null }
             .distinct()
-        known.takeIf { it.isEmpty() }?.let { return unknown.ifEmpty { listOf(want) } }
+        known.takeIf { it.isEmpty() }?.let {
+            return unknown.ifEmpty { listOf(want) }.take(MAX_LADDER_RUNGS)
+        }
         val wantRank = QUALITY_RANK[want] ?: 2
         val usable = known
             .filter { (QUALITY_RANK[it.second] ?: -1) in 0..wantRank }
@@ -93,8 +95,18 @@ object LxProtocol {
                     ?: want,
             )
         }
-        return ladder + unknown
+        // 封顶三档（最高档→320k 档→最低档）：逐档全试是请求放大源头
+        val full = ladder + unknown
+        return listOfNotNull(
+            full.firstOrNull(),
+            full.firstOrNull {
+                (QUALITY_RANK[normalizeQualityWord(it)] ?: Int.MAX_VALUE) <= 2
+            },
+            full.lastOrNull(),
+        ).distinct().take(MAX_LADDER_RUNGS)
     }
+
+    const val MAX_LADDER_RUNGS = 3
 
     /** 组 musicInfo：id 各形态字段都填归一 id 让脚本取它认的那个，platformAltId
      * 按平台落对字段名，混填会让脚本拿错形态去请求。 */

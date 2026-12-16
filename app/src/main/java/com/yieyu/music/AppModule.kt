@@ -36,7 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 
 /** 一次解析执行的展开形态：全计划 / 单档全通道 / 基础尝试（预取） */
-private enum class ResolveExecuteMode { PLAN, CHANNELS, BASIC }
+private enum class ResolveExecuteMode { PLAN, CHANNELS, BASIC, CANDIDATE }
 
 /** 组装层：domain 的取地址能力 -> player 的 URL 解析入口。解析结果带请求头（UA/Referer 等），
  * 播放器据此防止直链 403。 */
@@ -115,6 +115,13 @@ abstract class AppModule {
             ): ResolvedSource =
                 execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.BASIC)
 
+            /** 跨平台候选：单通道一次，脚本优先（谁能出声放谁） */
+            override suspend fun resolveCandidate(
+                song: Song,
+                quality: AudioQuality,
+            ): ResolvedSource =
+                execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.CANDIDATE)
+
             private suspend fun execute(
                 song: Song,
                 quality: AudioQuality,
@@ -171,6 +178,14 @@ abstract class AppModule {
                     ResolveExecuteMode.CHANNELS ->
                         plan.channels.map { ResolveAttempt(it, quality) }
                     ResolveExecuteMode.BASIC -> AttemptPlan.basic(plan.channels, quality)
+                    // 候选单通道：脚本→直连→网关取第一个可用，不展开计划
+                    ResolveExecuteMode.CANDIDATE -> listOf(
+                        ResolveChannel.CUSTOM,
+                        ResolveChannel.DIRECT,
+                        ResolveChannel.GATEWAY,
+                    ).firstOrNull { it in plan.channels }
+                        ?.let { listOf(ResolveAttempt(it, quality)) }
+                        ?: emptyList()
                 }
                 if (attempts.isEmpty()) {
                     // 流失败续走时计划已走完：如实失败，播放器收尾跳歌/报错
@@ -245,6 +260,10 @@ abstract class AppModule {
                         }
                         if (usable != null && encryptedFallback == null) {
                             encryptedFallback = usable
+                        }
+                        // 加密链快速跳过：剪掉该通道剩余尝试，换通道/候选
+                        usable?.takeIf { it.encrypted }?.let {
+                            prunedChannels += attempt.channel
                         }
                         failures += "${attempt.channel.label}@${attempt.quality.label}：" +
                             if (usable != null) "只有加密直链" else "暂无可用解析"

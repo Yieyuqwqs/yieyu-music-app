@@ -4005,7 +4005,7 @@ class AuditFixGuardTest(unittest.TestCase):
         # 流失败不拿候选身份去砍原计划
         self.assertIn("copy(attempt = null)", cross)
         # 候选与原曲同计划语义（降质展开一致），不再单档全通道
-        self.assertIn("provider.resolvePlan(candidate.song", cross)
+        self.assertIn("provider.resolveCandidate(candidate.song", cross)
         self.assertNotIn("provider.resolve(candidate.song", cross)
 
     def test_06_rate_limit_stops_cross_tail(self):
@@ -4320,7 +4320,7 @@ class KunyinBatch1GuardTest(unittest.TestCase):
         cross = cross[:cross.index("fun invalidate(")]
         self.assertIn("crossTailDeadlineExceeded(", cross)
         self.assertLess(cross.index("crossTailDeadlineExceeded("),
-                        cross.index("provider.resolvePlan(candidate.song"))
+                        cross.index("provider.resolveCandidate(candidate.song"))
         self.assertNotIn("withTimeout(", cross)
 
     def test_direct_attempt_budget_gateway_uncapped(self):
@@ -5937,6 +5937,41 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
             for path in ROOT.rglob("*.kt")
             if "src/main" in path.as_posix() and "build" not in path.parts))
 
+
+
+class ResolveRequestBudgetGuardTest(unittest.TestCase):
+    def test_host_dispatch_total_capped(self):
+        # 谁能出声放谁 + 总量封顶：网关梯子≤3、脚本梯子≤3、脚本派发≤6、
+        # 跨平台候选≤3 且单通道。单首宿主派发上限 = 原平台(3+6+1)+候选(3×6)=28。
+        def const_of(path, name):
+            text = src_of(ROOT / path)
+            at = text.find(name + " = ")
+            self.assertGreaterEqual(at, 0, name)
+            digits = ""
+            for ch in text[at + len(name) + 3:]:
+                if not ch.isdigit():
+                    break
+                digits += ch
+            return int(digits)
+        script_dispatches = const_of(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/CustomSourceResolver.kt",
+            "MAX_SCRIPT_DISPATCHES")
+        ladder_rungs = const_of(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/LxProtocol.kt",
+            "MAX_LADDER_RUNGS")
+        cross_tries = const_of(
+            "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt",
+            "MAX_AUTO_CROSS_TRIES")
+        self.assertLessEqual(script_dispatches, 6)
+        self.assertLessEqual(ladder_rungs, 3)
+        self.assertLessEqual(cross_tries, 3)
+        total = (3 + script_dispatches + 1) + cross_tries * script_dispatches
+        self.assertLessEqual(total, 28)
+        # 候选续试入口存在：拉流死不收尾
+        resolver = src_of(
+            ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
+        self.assertIn("resolveNextCandidate", resolver)
+        self.assertIn("resolveCandidate", resolver)
 
 
 if __name__ == "__main__":

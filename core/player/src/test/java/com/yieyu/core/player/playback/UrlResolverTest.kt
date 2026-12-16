@@ -1146,4 +1146,36 @@ class UrlResolverTest {
         assertTrue(cached.encrypted)
         assertEquals(" verbatim-key ", cached.copy(attempt = null).ekey)
     }
+
+    @Test
+    fun resolveNextCandidate_streamDead_continuesQueueUntilExhausted() = runBlocking {
+        // 谁能出声放谁：跨平台候选链拉流死了不收尾，续试队列下一个候选；
+        // 队列走完如实返回 null（播放器收尾报错，不假播、不重走坏链）
+        val target = Song(
+            id = "wy1", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.NETEASE,
+        )
+        var calls = 0
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                calls++
+                if (song.source == MusicPlatform.NETEASE) {
+                    throw IllegalStateException("网易云无链")
+                }
+                ResolvedSource("https://x/${song.source.name}.mp3")
+            },
+            searchStub(),
+        )
+        val first = resolver.resolve(target, AudioQuality.HIGH)
+        assertTrue(first.actualSource != MusicPlatform.NETEASE)
+        val seen = mutableSetOf(first.url)
+        var next = resolver.resolveNextCandidate(target, AudioQuality.HIGH)
+        while (next != null) {
+            assertTrue(seen.add(next.url))
+            next = resolver.resolveNextCandidate(target, AudioQuality.HIGH)
+        }
+        // 候选队列有界：原平台 1 次 + 跨平台候选至多 MAX_AUTO_CROSS_TRIES 次
+        assertTrue(calls <= 1 + UrlResolver.MAX_AUTO_CROSS_TRIES)
+        assertTrue(seen.size >= 2)
+    }
 }

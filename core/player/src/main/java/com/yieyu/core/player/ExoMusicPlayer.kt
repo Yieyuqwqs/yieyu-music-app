@@ -3548,6 +3548,25 @@ class ExoMusicPlayer @Inject constructor(
                 return
             }
         }
+        // 跨平台候选链拉流死了续试队列下一个候选：谁能出声放谁，不一死收尾
+        failedEntry?.takeIf {
+            resolveError == null &&
+                it.actualSource != null && it.actualSource != song.source
+        }?.let {
+            urlResolver.invalidate(songKey, qualityFor(song))
+            val next = try {
+                urlResolver.resolveNextCandidate(song, qualityFor(song))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            next?.let { cached ->
+                aliveCurrent(gen, songKey) ?: return
+                rebuildCurrent(resolvedUrl = cached.url)
+                return
+            }
+        }
         aliveCurrent(gen, songKey) ?: return
         // 候选序列已走完，这里只剩收尾：全失败不假播，跳歌或报错停下
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)

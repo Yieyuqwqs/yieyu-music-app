@@ -16,6 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** 单次脚本通道解析的宿主派发上限（脚本数×音质档封口，见 resolve） */
+const val MAX_SCRIPT_DISPATCHES = 6
+
 /** 自定义源解析通道：实现 domain 的 [ChannelPlayUrlProvider] 并以 Hilt
  * @IntoSet 注册，组装层（app 的 AppModule）按用户在设置里排的解析优先级调用。 */
 class CustomSourceResolver(
@@ -35,12 +38,18 @@ class CustomSourceResolver(
         // 每个脚本的最终失败原因都留着：只报最后一个脚本的错，用户
         // 看不出排在前面的脚本为什么没出链，排查无从下手。
         val failures = mutableListOf<String>()
+        // 派发总量封顶：单通道至多 MAX_SCRIPT_DISPATCHES 次脚本派发，
+        // 脚本数×音质档不再乘出刷屏量级（脚本内部请求宿主管不到，只封宿主派发）
+        var dispatchBudget = MAX_SCRIPT_DISPATCHES
         // 序列惰性求值：每试一个脚本前查总预算，耗尽就停（List.takeWhile 会急切全查，不能用）
         for (source in candidates.asSequence()
-            .takeWhile { System.currentTimeMillis() < deadlineMs }) {
-            when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
+            .takeWhile { System.currentTimeMillis() < deadlineMs && dispatchBudget > 0 }) {
+            when (val outcome = trySource(
+                source, song, code, quality, deadlineMs, dispatchBudget,
+            )) {
                 is SourceOutcome.Success -> return outcome.playUrl(quality)
                 is SourceOutcome.Failed -> {
+                    dispatchBudget -= LxProtocol.MAX_LADDER_RUNGS
                     failures += "「${source.meta.name}」${outcome.error.message}"
                     // 总预算耗尽：再试别的脚本也没有时间，直接汇总
                     outcome.budgetExhausted.takeIf { it }?.let {
@@ -66,7 +75,9 @@ class CustomSourceResolver(
         val code = LxProtocol.codeOf(song.source)
             ?: throw CustomSourceException("${song.source.label}没有落雪平台码，脚本帮不上忙")
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
-        return when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
+        return when (val outcome = trySource(
+            source, song, code, quality, deadlineMs, Int.MAX_VALUE,
+        )) {
             is SourceOutcome.Success -> outcome.playUrl(quality)
             is SourceOutcome.Failed -> throw outcome.error
         }
@@ -104,6 +115,7 @@ class CustomSourceResolver(
         code: String,
         quality: AudioQuality,
         deadlineMs: Long,
+        maxWords: Int,
     ): SourceOutcome {
         val script = try {
             store.readScript(source.id)
@@ -130,6 +142,7 @@ class CustomSourceResolver(
         // 梯子永不为空：没声明 qualitys 按请求档试，声明了
         // 宿主不认识的自有词（如 999k）原样派发它自己的词。
         val ladder = LxProtocol.qualityLadder(quality, declared?.qualitys ?: emptyList())
+            .take(maxWords.coerceAtLeast(1))
         var sourceError: CustomSourceException? = null
         for (word in ladder) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
