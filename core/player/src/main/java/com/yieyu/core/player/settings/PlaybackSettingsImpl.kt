@@ -33,7 +33,7 @@ class PlaybackSettingsImpl @Inject constructor(
         hqStretch = prefs.getBoolean(KEY_HQ_STRETCH, false),
         crossfadeMs = prefs.getInt(KEY_CROSSFADE, 0),
         // 默认关（旧版口径）：预解析下一首会多打解析请求；用户在设置里开了才预解析
-        gaplessEnabled = prefs.getBoolean(KEY_GAPLESS, false),
+        gaplessEnabled = prefs.getBoolean(KEY_GAPLESS, true),
         loudnessEnabled = prefs.getBoolean(KEY_LOUDNESS, false),
         loudnessTargetDb = prefs.getFloat(KEY_LOUDNESS_TARGET, -16f),
         silenceTrimEnabled = prefs.getBoolean(KEY_SILENCE_TRIM, false),

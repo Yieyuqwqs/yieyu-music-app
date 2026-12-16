@@ -614,7 +614,7 @@ fun PlayerScreen(
 
     FluidBackground(
         coverColor = coverColor,
-        isPlaying = state.playWhenReady,
+        isPlaying = state.isPlaying,
         coverUrl = state.song?.coverUrl,
     ) {
         Box(
@@ -867,7 +867,7 @@ fun PlayerScreen(
                                 CoverModeContent(
                                     layout = layout,
                                     song = state.song,
-                                    playWhenReady = state.playWhenReady,
+                                    isPlaying = state.isPlaying,
                                     lyric = state.lyric,
                                     positionState = smoothPosition,
                                     spectrumFlow = spectrumFlow,
@@ -1093,7 +1093,6 @@ private fun CoverBottomControls(
             StatusSlot(
                 error = state.error,
                 lyricFailed = state.lyricFailed,
-                sourceSwitchNote = state.sourceSwitchNote,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
                 sleepAfterCurrent = state.sleepAfterCurrent,
@@ -1167,7 +1166,6 @@ private fun LyricsBottomControls(
             StatusSlot(
                 error = state.error,
                 lyricFailed = state.lyricFailed,
-                sourceSwitchNote = state.sourceSwitchNote,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
                 sleepAfterCurrent = state.sleepAfterCurrent,
@@ -1625,7 +1623,7 @@ private fun StatusHint(isQualitySwitching: Boolean, isBuffering: Boolean) {
 private fun CoverModeContent(
     layout: PlayerLayoutMetrics,
     song: Song?,
-    playWhenReady: Boolean,
+    isPlaying: Boolean,
     lyric: Lyric,
     positionState: androidx.compose.runtime.State<Long>,
     spectrumFlow: StateFlow<FloatArray>,
@@ -1662,8 +1660,8 @@ private fun CoverModeContent(
             )
             VinylCoverArt(
                 song = song,
-                // 旋转跟播放意图：点暂停立刻停转
-                isPlaying = playWhenReady,
+                // 旋转跟真实播放：解析/缓冲没出声时不转，不假装在播
+                isPlaying = isPlaying,
                 glow = coverColor,
                 onTap = onCoverTap,
                 onDoubleTap = onCoverDoubleTap,
@@ -2224,7 +2222,6 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
 private fun StatusSlot(
     error: String?,
     lyricFailed: Boolean,
-    sourceSwitchNote: String?,
     speed: Float,
     pitchSemitones: Int,
     sleepAfterCurrent: Boolean,
@@ -2271,14 +2268,6 @@ private fun StatusSlot(
                     color = tokens.onBackgroundVariant,
                 )
             }
-            // 跨平台换源说明：实际来源如实标注，不冒充原平台
-            sourceSwitchNote != null -> Text(
-                text = sourceSwitchNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.onBackgroundVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
             else -> PlaybackFeatureStatus(speed, pitchSemitones, sleepAfterCurrent, sleepRemainingMs, abLoopA, abLoopB)
         }
     }

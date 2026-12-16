@@ -81,8 +81,7 @@ internal fun PlatformScrim(
     )
 }
 
-/** 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线。每项下面标真实能力（[MusicPlatform.
- * capabilityNote]）：可搜索·可播放 / 降级搜索·可播放 / 可搜索·暂不可播放 / 未接入。 */
+/** 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线，只显平台名。 */
 @Composable
 internal fun PlatformMenu(
     current: MusicPlatform,
@@ -121,13 +120,6 @@ internal fun PlatformMenu(
                             searchable -> MaterialTheme.colorScheme.onSurface
                             else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                         },
-                    )
-                    Text(
-                        text = platform.capabilityNote,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                            alpha = listOf(0.5f, 0.75f)[searchable.compareTo(false)],
-                        ),
                     )
                 }
             }

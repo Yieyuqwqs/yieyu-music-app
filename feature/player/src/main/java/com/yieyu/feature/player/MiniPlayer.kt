@@ -131,9 +131,9 @@ private fun MiniPlayer(
         speed = state.speed,
         resetKey = songKey,
     )
-    // 圆封面黑胶旋转（与播放页大圆同一实现）：跟播放意图转/停，角度只在下面 graphicsLayer 里读，
-    // 逐帧不重组整条迷你条；切歌不重置，盘面连续转过换图瞬间。
-    val coverRotation = rememberCoverRotation(state.playWhenReady)
+    // 圆封面黑胶旋转（与播放页大圆同一实现）：跟真实播放转/停，没出声不转不假播，角度只在下面
+    // graphicsLayer 里读，逐帧不重组整条迷你条；切歌不重置，盘面连续转过换图瞬间。
+    val coverRotation = rememberCoverRotation(state.isPlaying)
 
     // 真透明条：不走 GlassSurface——模糊采样本身就是一层与背景不一致的毛玻璃色块（饱和度还被抬高），描边又勾出框，
     // tint 再透明也读作「有底」。

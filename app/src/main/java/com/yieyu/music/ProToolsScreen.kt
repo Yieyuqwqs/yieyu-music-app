@@ -642,13 +642,6 @@ private fun DjDeckCard(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            state.sourceSwitchNote?.let { note ->
-                Text(
-                    note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             Slider(
                 value = state.durationMs.takeIf { it > 0 }
                     ?.let { state.positionMs.toFloat() / it } ?: 0f,

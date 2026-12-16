@@ -68,7 +68,7 @@ import java.util.Calendar
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
-/** 「专注、空间与统计」页的依赖汇合点：五个功能各自的控制器/仓库在这里汇到一页，页面本身不持有业务状态。 */
+/** 「专注与统计 / 空间音频」页的依赖汇合点：五个功能各自的控制器/仓库在这里汇到一页，页面本身不持有业务状态。 */
 @HiltViewModel
 class FocusAndStatsViewModel @Inject constructor(
     val tapSkip: TapSkipController,
@@ -79,7 +79,15 @@ class FocusAndStatsViewModel @Inject constructor(
     val library: LibraryRepository,
 ) : ViewModel()
 
-/** 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 /空间声场 / 听歌成就 / 流量报告，
+/** 空间音频独立模块：声场定位 / 头部追踪 / 个人 HRTF，进页全展开。 */
+@Composable
+internal fun SpatialPage(
+    viewModel: FocusAndStatsViewModel = hiltViewModel(),
+) {
+    SpatialSection(viewModel)
+}
+
+/** 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 / 听歌成就 / 流量报告，
  * 均为可展开的大板块。 */
 @Composable
 internal fun FocusAndStatsPage(
@@ -119,13 +127,6 @@ internal fun FocusAndStatsPage(
         expanded = expanded == "tempo",
         onToggle = { toggleSection("tempo") },
     ) { TempoRampSection(gestureViewModel) }
-
-    ExpandableSection(
-        title = "空间声场定位",
-        subtitle = "手动定位 · 头部追踪 · 个人 HRTF · 戴耳机效果最明显",
-        expanded = expanded == "spatial",
-        onToggle = { toggleSection("spatial") },
-    ) { SpatialSection(viewModel) }
 
     ExpandableSection(
         title = "听歌成就",

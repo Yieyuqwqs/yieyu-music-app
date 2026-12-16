@@ -462,6 +462,8 @@ class ExoMusicPlayer @Inject constructor(
         // 做不了导航压低音量，耳机拔出也没有独立开关。两处都关掉，避免双重处理打架。
         .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
         .setHandleAudioBecomingNoisy(false)
+        // 息屏保 CPU+WiFi：下一首解析/拉流不被 Doze 冻住（WAKE_LOCK 权限已声明）
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         // 缓冲恢复旧版：不设 LoadControl，吃 Media3 默认值（min/max 50s、
         // 首播 2.5s）。
         .build()
@@ -3692,12 +3694,11 @@ class ExoMusicPlayer @Inject constructor(
     private fun prefetchAhead() {
         val snapshot = _state.value
         snapshot.queue.takeIf { it.isNotEmpty() } ?: return
-        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，当前曲还没播完网关先被打限流）。只保留用户开了无缝时解
-        // 析真实下一首这 1 首，成功链进缓存、切歌直接命中。
+        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，当前曲还没播完网关先被打限流）。只解析真实
+        // 下一首这 1 首，与无缝开关解耦：息屏时下一首已是直链，不靠现场解析（现场解析会被 Doze 冻住）。
         refreshPodcastStateForCurrent()
         resumePodcastIfNeeded(snapshot)
-        featureOptions.gaplessEnabled.takeIf { it }
-            ?.let { ensureGaplessNext() }
+        ensureGaplessNext()
     }
 
     /** 播客续播：单曲循环重播不续——那是明确要从头再听一遍 */

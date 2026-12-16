@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
@@ -91,10 +92,13 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     LYRIC_APP("APP内歌词", "In-app lyrics"),
     DESKTOP_LYRIC("桌面歌词设置", "Desktop lyrics"),
     NOTIFICATION("通知与系统联动", "Notifications & system"),
-    PRACTICE_HEARING("练歌与听力", "Practice & hearing"),
+    STEM("AI 分轨", "AI stem separation"),
+    PRACTICE("练歌", "Practice"),
+    HEARING("听力", "Hearing"),
+    SPATIAL("空间音频", "Spatial audio"),
     ROOM_IR("房间与空间音效", "Room & spatial audio"),
     GESTURE_SKIP("摇一摇与手势切歌", "Shake & air gestures"),
-    FOCUS_STATS("专注、空间与统计", "Focus, spatial & stats"),
+    FOCUS_STATS("专注与统计", "Focus & stats"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
     RESOLVER("第三方解析服务", "Resolver service"),
     LOCAL_MUSIC("本地音乐", "Local music"),
@@ -166,20 +170,16 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
-                SettingsPage.PRACTICE_HEARING,
+                SettingsPage.STEM,
                 "",
                 "AI分轨 分轨 人声 伴奏 分离 stem 插件 模型",
                 Icons.Filled.GraphicEq,
-                titleOverride = "AI 分轨",
-                titleEnOverride = "AI stem separation",
             ),
             SettingsEntry(
-                SettingsPage.FOCUS_STATS,
+                SettingsPage.SPATIAL,
                 "",
                 "空间音频 空间 声场 头部追踪 头追 HRTF 定位",
                 Icons.Filled.GraphicEq,
-                titleOverride = "空间音频",
-                titleEnOverride = "Spatial audio",
             ),
             SettingsEntry(
                 SettingsPage.USB_DAC_DSD,
@@ -213,10 +213,16 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 Icons.Filled.Notifications,
             ),
             SettingsEntry(
-                SettingsPage.PRACTICE_HEARING,
-                "一键K歌、练歌打分、AI 分轨、当前和弦与听力保护",
-                "K歌 一键K歌 练歌 AI分轨 分轨 人声 伴奏分离 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音 大字歌词",
+                SettingsPage.PRACTICE,
+                "一键K歌、练歌打分、当前和弦与现场模式",
+                "K歌 一键K歌 练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 大字歌词",
                 Icons.Filled.Mic,
+            ),
+            SettingsEntry(
+                SettingsPage.HEARING,
+                "听力保护与听力测试个人 EQ",
+                "听力保护 音量上限 听力测试 个人EQ 纯音 听力",
+                Icons.Filled.Hearing,
             ),
             SettingsEntry(
                 SettingsPage.ROOM_IR,
@@ -232,8 +238,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,
-                "番茄专注、空间音频、敲击切歌、耳机断开续播、变速训练与统计",
-                "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 头部追踪 HRTF 成就 徽章 流量 省流量 统计",
+                "番茄专注、敲击切歌、耳机断开续播、变速训练与统计",
+                "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 成就 徽章 流量 省流量 统计",
                 Icons.Filled.SelfImprovement,
             ),
         ),

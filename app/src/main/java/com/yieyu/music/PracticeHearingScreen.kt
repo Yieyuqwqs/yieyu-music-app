@@ -46,11 +46,23 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** 「练歌与听力」大板块子页：内部分小板块——练歌模式 / 当前和弦 /现场模式 / 听力保护 / 听力测试个人 EQ，
- * 每块只放自己的控件。没有的功能不摆假开关；判不了/没权限/没结果都如实说。 */
+/** 分轨 / 练歌 / 听力三个独立模块共用同一 ViewModel，页面只渲染自己那块。 */
+internal enum class PracticeModule { STEM, PRACTICE, HEARING }
+
+@Composable
+internal fun StemPage() = PracticeModulePage(PracticeModule.STEM)
+
+@Composable
+internal fun PracticePage() = PracticeModulePage(PracticeModule.PRACTICE)
+
+@Composable
+internal fun HearingPage() = PracticeModulePage(PracticeModule.HEARING)
+
+/** 没有的功能不摆假开关；判不了/没权限/没结果都如实说。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PracticeHearingPage(
+private fun PracticeModulePage(
+    module: PracticeModule,
     viewModel: PracticeHearingViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -84,6 +96,7 @@ internal fun PracticeHearingPage(
         )
     }
 
+    PracticeModule.PRACTICE.takeIf { it == module }?.let {
     // ---------------------------------------------------------- 一键 K歌
     SettingsSectionTitle("一键 K歌")
     SettingsNote(
@@ -111,10 +124,14 @@ internal fun PracticeHearingPage(
         }
     }
 
+    }
+    PracticeModule.STEM.takeIf { it == module }?.let {
     // ---------------------------------------------------------- AI 分轨
     SettingsSectionTitle("AI 分轨（插件式）")
     StemSeparationSection(viewModel, state)
 
+    }
+    PracticeModule.PRACTICE.takeIf { it == module }?.let {
     // ---------------------------------------------------------- 练歌模式
     SettingsSectionTitle("练歌模式")
     SettingsNote(
@@ -280,6 +297,8 @@ internal fun PracticeHearingPage(
         enabled = state.liveVenue != null,
     )
 
+    }
+    PracticeModule.HEARING.takeIf { it == module }?.let {
     // ---------------------------------------------------------- 听力保护
     SettingsSectionTitle("听力保护")
     SettingsNote(
@@ -397,6 +416,7 @@ internal fun PracticeHearingPage(
                 SettingsNote("个人 EQ 已应用（播放页 31 段 EQ 可微调）")
             }
         }
+    }
     }
     Spacer(Modifier.height(16.dp))
 }

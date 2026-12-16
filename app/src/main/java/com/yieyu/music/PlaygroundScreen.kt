@@ -813,13 +813,6 @@ internal fun EarCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                state.sourceSwitchNote?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 state.error?.let {
                     Text(
                         it,

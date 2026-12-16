@@ -1,5 +1,6 @@
 #include "conv_abi.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -115,9 +116,15 @@ struct yieyu_conv {
     /* 原子发布的内核快照（shared_ptr 原子操作，C++17 自由函数形式） */
     std::shared_ptr<CoreHolder> active_core;
     std::shared_ptr<CoreHolder> pending_core;
-    /* 音频线程独占：交叉淡化中的旧核与进度 */
-    std::shared_ptr<CoreHolder> fading_core;
-    int fade_pos = -1;
+    /* 音频线程独占：交叉淡化中的旧核队列。淡化中再切换时旧核不丢弃：
+     * 每份按切换瞬间它的实际权重继续淡出，新核权重 = 1 - 各旧核剩余权重和，
+     * 任意时刻总权重恒为 1，快速来回切房间不再咔哒。 */
+    struct FadingCore {
+        std::shared_ptr<CoreHolder> core;
+        float weight = 0.0f; /* 切换瞬间的贡献权重 */
+        int fade_pos = 0;
+    };
+    std::vector<FadingCore> fading_cores;
 
     /* 控制线程写、音频线程读的参数（全部原子） */
     std::atomic<float> wet{1.0f};
@@ -142,6 +149,8 @@ struct yieyu_conv {
     /* 预分配 scratch（create 时定死，process 不分配） */
     std::vector<int16_t> dry_scratch;
     std::vector<int16_t> wet_scratch;
+    std::vector<float> mix_scratch;
+    std::vector<float> weight_scratch;
 
     std::mutex load_mutex; /* 串行化并发 load，音频线程不取 */
 };
@@ -160,6 +169,8 @@ extern "C" yieyu_conv *yieyu_conv_create(int sample_rate, int channels) {
         if (c->fade_total < 2) c->fade_total = 2;
         c->dry_scratch.assign(kScratchSamples, 0);
         c->wet_scratch.assign(kScratchSamples, 0);
+        c->mix_scratch.assign(kScratchSamples, 0.0f);
+        c->weight_scratch.assign(kScratchSamples, 0.0f);
         auto holder = std::make_shared<CoreHolder>();
         if (!holder->core.configure(sample_rate, channels)) {
             delete c;
@@ -334,11 +345,31 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
                                        std::memory_order_release);
             if (old && old->core.ready() && old->core.enabled() &&
                 pending->core.enabled()) {
-                c->fading_core = old;
-                c->fade_pos = 0;
+                /* 现有淡出核按当前剩余权重续淡，旧 active 按它当前权重入队 */
+                float fading_sum = 0.0f;
+                for (auto &entry : c->fading_cores) {
+                    entry.weight *= 1.0f - fade_shape(
+                        (float) (entry.fade_pos / channels) /
+                        (float) c->fade_total);
+                    entry.fade_pos = 0;
+                    fading_sum += entry.weight;
+                }
+                c->fading_cores.push_back(
+                    {old, 1.0f - fading_sum, 0});
+                /* 队列封顶：丢权重最小的（最不 audible），防连点堆爆 CPU */
+                while (c->fading_cores.size() > 4) {
+                    size_t smallest = 0;
+                    for (size_t i = 1; i < c->fading_cores.size(); ++i) {
+                        if (c->fading_cores[i].weight <
+                            c->fading_cores[smallest].weight) {
+                            smallest = i;
+                        }
+                    }
+                    c->fading_cores.erase(
+                        c->fading_cores.begin() + (long) smallest);
+                }
             } else {
-                c->fading_core.reset();
-                c->fade_pos = -1;
+                c->fading_cores.clear();
                 /* 首次装载/此前未出声：湿声从 0 淡入、干声从 1 滑到
                  * 房间值，避免冷启动爆点与音量阶跃 */
                 c->wet_now = 0.0f;
@@ -358,9 +389,8 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             auto active = std::atomic_load_explicit(&c->active_core,
                                                     std::memory_order_acquire);
             if (active) active->core.reset();
-            if (c->fading_core) c->fading_core->core.reset();
-            c->fading_core.reset();
-            c->fade_pos = -1;
+            for (auto &entry : c->fading_cores) entry.core->core.reset();
+            c->fading_cores.clear();
             c->wet_now = 0.0f;
             c->dry_now = 1.0f;
             c->ramp_left = 0;
@@ -381,8 +411,7 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             if (out != in) {
                 std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
             }
-            c->fading_core.reset();
-            c->fade_pos = -1;
+            c->fading_cores.clear();
             return frames;
         }
 
@@ -405,11 +434,25 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
                         (size_t) chunk * sizeof(int16_t));
             active->core.process_i16(src, dst, chunk);
 
-            const bool crossfading = c->fade_pos >= 0 && c->fading_core &&
-                                     c->fading_core->core.ready();
+            /* 各淡出核逐个跑进 wet_scratch 再按权重累加到 mix_scratch */
+            /* 权重逐帧算：整块一个权重会在块边界阶跃出噪点 */
+            const bool crossfading = !c->fading_cores.empty();
             if (crossfading) {
-                c->fading_core->core.process_i16(c->dry_scratch.data(),
-                                                 c->wet_scratch.data(), chunk);
+                std::fill(c->mix_scratch.begin(),
+                          c->mix_scratch.begin() + chunk, 0.0f);
+                std::fill(c->weight_scratch.begin(),
+                          c->weight_scratch.begin() + chunk, 0.0f);
+                for (auto &entry : c->fading_cores) {
+                    entry.core->core.process_i16(
+                        c->dry_scratch.data(), c->wet_scratch.data(), chunk);
+                    for (int i = 0; i < chunk; ++i) {
+                        const float w = entry.weight * (1.0f - fade_shape(
+                            (float) ((entry.fade_pos + i) / channels) /
+                            (float) c->fade_total));
+                        c->mix_scratch[i] += (float) c->wet_scratch[i] * w;
+                        c->weight_scratch[i] += w;
+                    }
+                }
             }
 
             for (int i = 0; i < chunk; ++i) {
@@ -428,12 +471,9 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
 
                 float wet_sample = (float) dst[i];
                 if (crossfading) {
-                    /* fade 按帧推进（每声道样本共享同一进度） */
-                    const float k = fade_shape(
-                        (float) (c->fade_pos / channels) / (float) c->fade_total);
-                    wet_sample = (float) c->wet_scratch[i] * (1.0f - k) +
-                                 wet_sample * k;
-                    ++c->fade_pos;
+                    /* 新核权重补足到 1；fade 进度在块尾统一推进 */
+                    wet_sample = c->mix_scratch[i] +
+                        wet_sample * (1.0f - c->weight_scratch[i]);
                 }
                 /* 软限幅混音：湿声电平上调后大 wetGain 不硬削波 */
                 const float mixed = (float) c->dry_scratch[i] * dry +
@@ -447,17 +487,22 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             }
             done_samples += chunk;
 
-            if (c->fade_pos >= 0 &&
-                c->fade_pos / channels >= c->fade_total) {
-                c->fading_core.reset(); /* 旧核尾巴已淡到 0，引用释放回收 */
-                c->fade_pos = -1;
-            }
+            for (auto &entry : c->fading_cores) entry.fade_pos += chunk;
+            c->fading_cores.erase(
+                std::remove_if(c->fading_cores.begin(), c->fading_cores.end(),
+                               [&](const yieyu_conv::FadingCore &entry) {
+                                   return entry.fade_pos / channels >=
+                                          c->fade_total;
+                               }),
+                c->fading_cores.end());
         }
 
         if (c->pending_disable.load() != 0 && c->ramp_left == 0 &&
             c->wet_now <= 0.001f) {
             active->core.set_enabled(0);
-            if (c->fading_core) c->fading_core->core.set_enabled(0);
+            for (auto &entry : c->fading_cores) {
+                entry.core->core.set_enabled(0);
+            }
             c->pending_disable.store(0);
         }
     } catch (...) {
