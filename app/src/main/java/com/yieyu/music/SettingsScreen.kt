@@ -122,6 +122,9 @@ private data class SettingsEntry(
     val icon: ImageVector,
     /** 英文副标题；未译条目回退中文副标题 */
     val subtitleEn: String = subtitle,
+    /** 直达入口标题覆盖：同一子页多个显眼入口时用，空则用子页标题 */
+    val titleOverride: String? = null,
+    val titleEnOverride: String? = null,
 )
 
 private data class SettingsGroup(
@@ -163,6 +166,22 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
+                SettingsPage.PRACTICE_HEARING,
+                "人声 / 伴奏分离 · 模型插件下载 · 本地与已下载歌曲",
+                "AI分轨 分轨 人声 伴奏 分离 stem 插件 模型",
+                Icons.Filled.GraphicEq,
+                titleOverride = "AI 分轨",
+                titleEnOverride = "AI stem separation",
+            ),
+            SettingsEntry(
+                SettingsPage.FOCUS_STATS,
+                "头部追踪 HRTF · 手动声场定位 · 戴耳机效果最明显",
+                "空间音频 空间 声场 头部追踪 头追 HRTF 定位",
+                Icons.Filled.GraphicEq,
+                titleOverride = "空间音频",
+                titleEnOverride = "Spatial audio",
+            ),
+            SettingsEntry(
                 SettingsPage.USB_DAC_DSD,
                 "USB DAC 直通、DoP 与 DSD（DSF/DFF）播放",
                 "USB DAC 直通 bit-perfect DoP DSD DSF DFF 独占 采样率 位深",
@@ -195,8 +214,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.PRACTICE_HEARING,
-                "一键K歌、练歌打分、当前和弦、现场模式与听力保护",
-                "K歌 一键K歌 练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音 大字歌词",
+                "一键K歌、练歌打分、AI 分轨、当前和弦与听力保护",
+                "K歌 一键K歌 练歌 AI分轨 分轨 人声 伴奏分离 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音 大字歌词",
                 Icons.Filled.Mic,
             ),
             SettingsEntry(
@@ -213,7 +232,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,
-                "番茄专注、敲击切歌、耳机断开续播、变速训练、空间声场与统计",
+                "番茄专注、空间音频、敲击切歌、耳机断开续播、变速训练与统计",
                 "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 头部追踪 HRTF 成就 徽章 流量 省流量 统计",
                 Icons.Filled.SelfImprovement,
             ),
@@ -429,6 +448,7 @@ private fun SettingsList(
         SETTINGS_GROUPS.mapNotNull { group ->
             group.entries.filter { entry ->
                 entry.page.title.contains(keyword, ignoreCase = true) ||
+                    entry.titleOverride?.contains(keyword, ignoreCase = true) == true ||
                     entry.subtitle.contains(keyword, ignoreCase = true) ||
                     entry.keywords.contains(keyword, ignoreCase = true) ||
                     group.title.contains(keyword, ignoreCase = true)
@@ -549,7 +569,7 @@ private fun SettingsList(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = tr(entry.page.title, entry.page.titleEn),
+                                        text = tr(entry.titleOverride ?: entry.page.title, entry.titleEnOverride ?: entry.page.titleEn),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = tokens.onBackground,
                                     )
