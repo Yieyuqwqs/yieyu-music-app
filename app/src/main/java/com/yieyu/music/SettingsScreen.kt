@@ -167,7 +167,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.PRACTICE_HEARING,
-                "人声 / 伴奏分离 · 模型插件下载 · 本地与已下载歌曲",
+                "",
                 "AI分轨 分轨 人声 伴奏 分离 stem 插件 模型",
                 Icons.Filled.GraphicEq,
                 titleOverride = "AI 分轨",
@@ -175,7 +175,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,
-                "头部追踪 HRTF · 手动声场定位 · 戴耳机效果最明显",
+                "",
                 "空间音频 空间 声场 头部追踪 头追 HRTF 定位",
                 Icons.Filled.GraphicEq,
                 titleOverride = "空间音频",
@@ -573,14 +573,16 @@ private fun SettingsList(
                                         style = MaterialTheme.typography.titleMedium,
                                         color = tokens.onBackground,
                                     )
-                                    Text(
-                                        text = tr(entry.subtitle, entry.subtitleEn),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = when (active) {
-                                            true -> tokens.onBackground
-                                            false -> tokens.onBackgroundVariant
-                                        },
-                                    )
+                                    entry.subtitle.takeIf { it.isNotEmpty() }?.let { subtitle ->
+                                        Text(
+                                            text = tr(subtitle, entry.subtitleEn),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = when (active) {
+                                                true -> tokens.onBackground
+                                                false -> tokens.onBackgroundVariant
+                                            },
+                                        )
+                                    }
                                 }
                                 Icon(
                                     imageVector = Icons.Filled.ChevronRight,
