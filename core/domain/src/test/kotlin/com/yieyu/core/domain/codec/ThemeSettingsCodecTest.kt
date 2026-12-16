@@ -80,7 +80,7 @@ class ThemeSettingsCodecTest {
         )
         assertEquals(ThemeSettings.DEFAULT_BLUR_DP, decoded.blurRadiusDp)
         assertEquals(0.5f, decoded.scrimAlpha)
-        assertEquals(false, decoded.darkText)
+        assertEquals(true, decoded.darkText) // 坏值回退首开纯白默认深字
     }
 
     @Test
