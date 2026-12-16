@@ -61,20 +61,20 @@ internal fun ExpanderSection(
                 onCheckedChange = { emit(enabled = it) },
             )
         }
-        if (state.expanderEnabled) {
+        run { // 滑块全露，关时置灰
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CapsuleChip(
                     selected = state.expanderMode == 0,
-                    enabled = nativeReady,
+                    enabled = nativeReady && state.expanderEnabled,
                     onClick = { emit(mode = 0) },
                     label = { Text("向下扩展 · 压底噪") },
                 )
                 CapsuleChip(
                     selected = state.expanderMode == 1,
-                    enabled = nativeReady,
+                    enabled = nativeReady && state.expanderEnabled,
                     onClick = { emit(mode = 1) },
                     label = { Text("向上扩展 · 恢复冲击") },
                 )
@@ -89,6 +89,7 @@ internal fun ExpanderSection(
             )
             CapsuleSlider(
                 value = state.expanderThresholdDb,
+                enabled = state.expanderEnabled,
                 onValueChange = { emit(thresholdDb = it) },
                 valueRange = -60f..0f,
             )
@@ -101,6 +102,7 @@ internal fun ExpanderSection(
             )
             CapsuleSlider(
                 value = state.expanderRatio,
+                enabled = state.expanderEnabled,
                 onValueChange = { emit(ratio = it) },
                 valueRange = 1f..10f,
             )
@@ -115,11 +117,13 @@ internal fun ExpanderSection(
             )
             CapsuleSlider(
                 value = state.expanderAttackMs,
+                enabled = state.expanderEnabled,
                 onValueChange = { emit(attackMs = it) },
                 valueRange = 0.1f..100f,
             )
             CapsuleSlider(
                 value = state.expanderReleaseMs,
+                enabled = state.expanderEnabled,
                 onValueChange = { emit(releaseMs = it) },
                 valueRange = 10f..1000f,
             )

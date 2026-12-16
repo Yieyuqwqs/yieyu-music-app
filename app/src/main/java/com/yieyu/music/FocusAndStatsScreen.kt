@@ -3,7 +3,6 @@ package com.yieyu.music
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -87,59 +86,41 @@ internal fun SpatialPage(
     SpatialSection(viewModel)
 }
 
-/** 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 / 听歌成就 / 流量报告，
- * 均为可展开的大板块。 */
+/** 番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 / 听歌成就 / 流量报告全展开，
+ * 设置入口不超两层（列表 → 子页），子页内不再折叠藏东西。 */
 @Composable
 internal fun FocusAndStatsPage(
     viewModel: FocusAndStatsViewModel = hiltViewModel(),
     gestureViewModel: GestureTempoViewModel = hiltViewModel(),
 ) {
-    var expanded by rememberSaveable { mutableStateOf("focus") }
-    // 板块展开表：点已展开的收起（空），点别的展开它
-    val toggleSection = { key: String ->
-        expanded = listOf(key, "")[(expanded == key).asBit()]
-    }
-
     ExpandableSection(
         title = "番茄专注",
         subtitle = "25/45 分钟计时 · 专注歌单或白噪音 · 结束提醒",
-        expanded = expanded == "focus",
-        onToggle = { toggleSection("focus") },
     ) { FocusSection(viewModel) }
 
     ExpandableSection(
         title = "敲击手机切歌",
         subtitle = "双敲手机背面切下一首 · 默认关 · 防误触",
-        expanded = expanded == "tap",
-        onToggle = { toggleSection("tap") },
     ) { TapSkipSection(viewModel) }
 
     ExpandableSection(
         title = "耳机断开暂停 · 重连续播",
         subtitle = "断开/入盒暂停 · 重连自动续播 · 默认关",
-        expanded = expanded == "ear",
-        onToggle = { toggleSection("ear") },
     ) { EarPresenceSection(gestureViewModel) }
 
     ExpandableSection(
         title = "变速训练",
         subtitle = "起始→目标速度平滑渐变 · 保调 · 到点保持",
-        expanded = expanded == "tempo",
-        onToggle = { toggleSection("tempo") },
     ) { TempoRampSection(gestureViewModel) }
 
     ExpandableSection(
         title = "听歌成就",
         subtitle = "连续天数、听满首数、深夜听歌等徽章",
-        expanded = expanded == "achievements",
-        onToggle = { toggleSection("achievements") },
     ) { AchievementsSection(viewModel) }
 
     ExpandableSection(
         title = "流量报告",
         subtitle = "各平台真实流量 · 省流量节省 · 按日/月查看",
-        expanded = expanded == "data",
-        onToggle = { toggleSection("data") },
     ) { DataUsageSection(viewModel) }
 }
 
@@ -147,8 +128,6 @@ internal fun FocusAndStatsPage(
 private fun ExpandableSection(
     title: String,
     subtitle: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
@@ -163,7 +142,6 @@ private fun ExpandableSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onToggle() }
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -180,19 +158,12 @@ private fun ExpandableSection(
                     color = tokens.onBackgroundVariant,
                 )
             }
-            Text(
-                listOf("展开", "收起")[expanded.asBit()],
-                style = MaterialTheme.typography.labelMedium,
-                color = tokens.accent,
-            )
         }
-        expanded.takeIf { it }?.let {
-            Column(
-                modifier = Modifier.padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                content()
-            }
+        Column(
+            modifier = Modifier.padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            content()
         }
     }
 }

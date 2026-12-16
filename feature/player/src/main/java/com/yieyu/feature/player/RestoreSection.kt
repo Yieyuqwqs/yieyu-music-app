@@ -54,7 +54,7 @@ internal fun RestoreSection(
                 onCheckedChange = { emit(declipEnabled = it) },
             )
         }
-        if (state.declipEnabled) {
+        run { // 滑块全露，关时置灰
             Text(
                 text = "强度 " + (state.declipStrength * 100).toInt() + "%",
                 style = hintStyle,
@@ -64,6 +64,7 @@ internal fun RestoreSection(
             CapsuleSlider(
                 value = state.declipStrength,
                 onValueChange = { emit(declipStrength = it) },
+                enabled = state.declipEnabled,
                 valueRange = 0f..1f,
             )
         }
@@ -87,7 +88,7 @@ internal fun RestoreSection(
                 onCheckedChange = { emit(denoiseEnabled = it) },
             )
         }
-        if (state.denoiseEnabled) {
+        run {
             Text(
                 text = "强度 " + (state.denoiseStrength * 100).toInt() + "%",
                 style = hintStyle,
@@ -97,6 +98,7 @@ internal fun RestoreSection(
             CapsuleSlider(
                 value = state.denoiseStrength,
                 onValueChange = { emit(denoiseStrength = it) },
+                enabled = state.denoiseEnabled,
                 valueRange = 0f..1f,
             )
         }

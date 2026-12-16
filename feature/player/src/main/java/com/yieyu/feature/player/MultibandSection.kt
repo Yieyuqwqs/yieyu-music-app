@@ -12,10 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -26,8 +23,7 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import java.util.Locale
 
-/** 多段压缩小板块（更多 > 音效）：四段压缩 + 激励器。大板块→小板块的层级：开关与预设在第一层，
- * 手动段增益/阈值收在「手动调节」展开层里，不把八根推子平铺进音效页。 */
+/** 多段压缩小板块（更多 > 音效）：四段压缩 + 激励器，滑块全露，关时置灰不藏。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MultibandSection(
@@ -38,7 +34,6 @@ internal fun MultibandSection(
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val hintStyle = MaterialTheme.typography.bodySmall
     val nativeReady = remember { NativeAudioBridge.isUsable }
-    var manualOpen by remember { mutableStateOf(false) }
 
     fun emit(
         enabled: Boolean = state.multibandEnabled,
@@ -67,7 +62,7 @@ internal fun MultibandSection(
                 onCheckedChange = { emit(enabled = it) },
             )
         }
-        if (state.multibandEnabled) {
+        run { // 滑块全露，关时置灰
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -75,7 +70,7 @@ internal fun MultibandSection(
                 MULTIBAND_PRESETS.forEachIndexed { preset, label ->
                     CapsuleChip(
                         selected = state.multibandPreset == preset,
-                        enabled = nativeReady,
+                        enabled = nativeReady && state.multibandEnabled,
                         onClick = {
                             // 预设数值以内核表为准，读不到就不下发（不编造）
                             NativeMultiband.presetParams(preset)?.let { params ->
@@ -93,10 +88,9 @@ internal fun MultibandSection(
                 }
                 CapsuleChip(
                     selected = state.multibandPreset == MULTIBAND_CUSTOM,
-                    onClick = { manualOpen = !manualOpen },
-                    label = {
-                        Text(listOf("手动调节", "收起手动")[manualOpen.compareTo(false)])
-                    },
+                    enabled = nativeReady && state.multibandEnabled,
+                    onClick = { emit(preset = MULTIBAND_CUSTOM) },
+                    label = { Text("手动调节") },
                 )
             }
             Text(
@@ -106,12 +100,13 @@ internal fun MultibandSection(
             )
             CapsuleSlider(
                 value = state.multibandExciter,
+                enabled = state.multibandEnabled,
                 onValueChange = {
                     emit(preset = MULTIBAND_CUSTOM, exciter = it)
                 },
                 valueRange = 0f..1f,
             )
-            if (manualOpen) {
+            run {
                 MULTIBAND_BAND_LABELS.forEachIndexed { band, label ->
                     Text(
                         text = label + " 增益 " + String.format(
@@ -126,6 +121,7 @@ internal fun MultibandSection(
                     )
                     CapsuleSlider(
                         value = state.multibandGainDb[band],
+                        enabled = state.multibandEnabled,
                         onValueChange = { value ->
                             emit(
                                 preset = MULTIBAND_CUSTOM,
@@ -137,6 +133,7 @@ internal fun MultibandSection(
                     )
                     CapsuleSlider(
                         value = state.multibandThresholdDb[band],
+                        enabled = state.multibandEnabled,
                         onValueChange = { value ->
                             emit(
                                 preset = MULTIBAND_CUSTOM,

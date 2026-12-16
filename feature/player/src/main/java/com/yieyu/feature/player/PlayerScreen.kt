@@ -1091,7 +1091,6 @@ private fun CoverBottomControls(
                 },
         ) {
             StatusSlot(
-                error = state.error,
                 lyricFailed = state.lyricFailed,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
@@ -1164,7 +1163,6 @@ private fun LyricsBottomControls(
     ) {
         Column {
             StatusSlot(
-                error = state.error,
                 lyricFailed = state.lyricFailed,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
@@ -2220,7 +2218,6 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
 /** 状态行固定高度槽：错误/歌词失败/播放工具状态三选一，出现与消失都不改变布局尺寸（不挤压封面、不抖）。 */
 @Composable
 private fun StatusSlot(
-    error: String?,
     lyricFailed: Boolean,
     speed: Float,
     pitchSemitones: Int,
@@ -2240,25 +2237,6 @@ private fun StatusSlot(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            error != null -> Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFE5484D),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { onIntent(PlayerIntent.Retry) },
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Text("重试", color = tokens.accent)
-                }
-            }
             lyricFailed -> TextButton(
                 onClick = { onIntent(PlayerIntent.RetryLyric) },
                 modifier = Modifier.height(48.dp),

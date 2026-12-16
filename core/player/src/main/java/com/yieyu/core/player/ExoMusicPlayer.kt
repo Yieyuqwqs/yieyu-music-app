@@ -1594,7 +1594,8 @@ class ExoMusicPlayer @Inject constructor(
         _state.value.currentSong?.takeIf { keyOf(it) == songKey }
             ?: return
         outcome.cached ?: run {
-            // 候选序列全失败：停下报错，不假装播放中
+            // 候选序列全失败：停下，报错只进内部日志不弹用户，不假装播放中
+            logPlaybackWarn("retry exhausted song=${song.id} error=${outcome.error}")
             desiredPlayWhenReady = false
             exoPlayer.pause()
             updateState {
@@ -1899,7 +1900,8 @@ class ExoMusicPlayer @Inject constructor(
             listOf(gen == queueGen, qGen == qualityGen, !isReleased)
                 .takeIf { checks -> checks.all { it } } ?: return
             // 新档解析失败保留旧流（下行 updateState）
-            // 新档解析失败：保留旧流继续播、如实报错，不 rebuild
+            // 新档解析失败：保留旧流继续播，报错只进内部日志，不 rebuild
+            logPlaybackWarn("quality switch failed error=${outcome.error}")
             // 进懒解析再把整链重跑一遍
             updateState {
                 it.copy(
@@ -4367,6 +4369,7 @@ class ExoMusicPlayer @Inject constructor(
             position,
         )
         resolved ?: run {
+            logPlaybackWarn("restore resolve failed error=${outcome.error}")
             // 地址拿不到就不 prepare：避免未按播放就进 recover 跳歌/出声。
             // 用户点播放时 resume 会 prepare 重走懒解析。
             updateState {

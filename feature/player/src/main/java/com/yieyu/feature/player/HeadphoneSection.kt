@@ -88,7 +88,7 @@ internal fun HeadphoneSection(
                     )
                 }
             }
-            if (state.headphoneEqEnabled) {
+            run { // 滑块全露，关时置灰
                 val current = NativeHeadphoneEq.PROFILES
                     .firstOrNull { it.id == state.headphoneProfile }
                 Text(
@@ -100,6 +100,7 @@ internal fun HeadphoneSection(
                 )
                 CapsuleSlider(
                     value = state.headphoneStrength,
+                    enabled = state.headphoneEqEnabled,
                     onValueChange = { strength ->
                         onIntent(
                             PlayerIntent.HeadphoneEqChanged(

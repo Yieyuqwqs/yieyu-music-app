@@ -349,26 +349,6 @@ private fun MiniPlayer(
                     )
                 }
             }
-            state.error?.let { message ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { onIntent(MiniPlayerIntent.Retry) }) {
-                        Text("重试")
-                    }
-                }
-            }
             // 细进度线贴底（对齐参考截图）；高度恒定 2dp，与歌词行无关
             MiniProgressLeaf(
                 positionState = smoothPosition,
