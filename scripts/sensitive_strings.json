@@ -58,6 +58,14 @@
    "value": "/app/getUrl"
   },
   {
+   "name": "ikunCheckAuthPath",
+   "value": "/app/checkAuth"
+  },
+  {
+   "name": "u6YQqMusicu",
+   "value": "https://u6.y.qq.com/cgi-bin/musicu.fcg"
+  },
+  {
    "name": "lxUrlPath",
    "value": "/url/"
   },

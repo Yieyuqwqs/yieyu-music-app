@@ -265,6 +265,8 @@ object SourceProtocol {
 
     fun lxUrl(base: String, path: String): String = normalizeBase(base) + LX_PREFIX + path
     fun ikunUrl(base: String): String = normalizeBase(base) + IKUN_PATH
+    fun checkAuthUrl(base: String): String =
+        normalizeBase(base) + SensitiveStrings.ikunCheckAuthPath
 
     /** 占位音频判定。解析服务出错时 `url` 里仍可能是「错误提示音」（`…/er/error.mp3`），
      * 只判断「有没有 http 链接」就会把它当歌交给播放器 —— 表现是「点了不出声 / 一秒就停」。 */

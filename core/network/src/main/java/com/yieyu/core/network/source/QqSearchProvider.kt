@@ -3,6 +3,7 @@ package com.yieyu.core.network.source
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.util.SensitiveStrings
+import com.yieyu.core.domain.util.asBit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -10,8 +11,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.put
 
-/** QQ音乐：正式搜索匿名不可用（实测 2026-12-11：旧 soso 接口 500 空响应，
- * 新 musicu 接口返回成功但空结果），只有 smartbox 联想匿名可用。 */
+/** QQ音乐：全量搜索走 musicu 桌面形态（坤音实证匿名同形：u6 主机、ct=19/cv=2151、
+ * 登录字段匿名为空），登录态带 musickey 增强；全量拿不到结果才降级 smartbox 联想。 */
 @Singleton
 class QqSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -27,14 +28,13 @@ class QqSearchProvider @Inject constructor(
         val pageNo = page.coerceAtLeast(1)
         // 全量搜索失败只降级 smartbox，绝不标记过期：搜索不是探活，
         // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样。
-        accountStore.account(platform).isLoggedIn.takeIf { it }?.let {
-            runCatching { musicuSearch(keyword, pageNo, pageSize) }
-                .getOrElse { e ->
-                    (e as? kotlinx.coroutines.CancellationException)
-                        ?.let { throw it }
-                    null
-                }
-        }?.let { return it }
+        // 匿名也先打全量（坤音免登录搜全量同形），空结果才降级联想。
+        runCatching { musicuSearch(keyword, pageNo, pageSize) }
+            .getOrElse { e ->
+                (e as? kotlinx.coroutines.CancellationException)
+                    ?.let { throw it }
+                null
+            }?.takeIf { it.songs.isNotEmpty() }?.let { return it }
         // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
         pageNo.takeIf { it > 1 }
             ?.let { return PlatformSearchPage(emptyList(), 0) }
@@ -44,7 +44,7 @@ class QqSearchProvider @Inject constructor(
         return PlatformSearchPage(songs, total = 0, hasMore = false)
     }
 
-    /** 登录态全量搜索；拿不到 musickey/接口拒绝时返回 null（调用方降级） */
+    /** 全量搜索（匿名同形，登录带 musickey 增强）；接口拒绝时返回 null（调用方降级） */
     private suspend fun musicuSearch(
         keyword: String,
         page: Int,
@@ -52,36 +52,55 @@ class QqSearchProvider @Inject constructor(
     ): PlatformSearchPage? {
         val cookie = accountStore.cookieForPurpose(
             platform, com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
-        ) ?: return null
-        val musickey = com.yieyu.core.network.account.CookieHeaders
-            .value(cookie, SensitiveStrings.qqQmKeystField)
-            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, SensitiveStrings.qqMusicKeyField)
-            ?: return null
+        )
+        val musickey = cookie?.let {
+            com.yieyu.core.network.account.CookieHeaders
+                .value(it, SensitiveStrings.qqQmKeystField)
+                ?: com.yieyu.core.network.account.CookieHeaders
+                    .value(it, SensitiveStrings.qqMusicKeyField)
+        }
         val uin = accountStore.extra(platform, "uin")
-            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "uin")
-                ?.removePrefix("o")
-            ?: return null
+            ?: cookie?.let {
+                com.yieyu.core.network.account.CookieHeaders.value(it, "uin")
+                    ?.removePrefix("o")
+            }
+            ?: "0"
         val size = pageSize.coerceIn(1, 50)
         val body = kotlinx.serialization.json.buildJsonObject {
             put("comm", kotlinx.serialization.json.buildJsonObject {
-                put("ct", 24)
-                put("cv", 0)
+                // 坤音匿名实证形态：桌面端 ct/cv + 随机 guid，登录字段匿名为空串
+                put("ct", 19)
+                put("cv", 2151)
+                put("guid", java.util.UUID.randomUUID().toString().replace("-", ""))
+                put("patch", 118)
+                put("psrf_access_token", "")
+                put("psrf_qqaccess_token", "")
+                put("psrf_qqopenid", "")
+                put("psrf_qqunionid", "")
+                put("tmeAppID", "qqmusic")
+                put("tmeLoginType", listOf(0, 1)[(musickey != null).asBit()])
                 put("uin", uin)
-                put(SensitiveStrings.authstField, musickey)
+                musickey?.let { put(SensitiveStrings.authstField, it) }
             })
             put(SensitiveStrings.qqReq0Field, kotlinx.serialization.json.buildJsonObject {
                 put("module", "music.search.SearchCgiService")
                 put("method", "DoSearchForQQMusicDesktop")
                 put("param", kotlinx.serialization.json.buildJsonObject {
+                    put("grp", 1)
                     put("num_per_page", size)
                     put("page_num", page)
                     put("query", keyword.trim())
+                    put("remoteplace", "txt.newclient.top")
                     put("search_type", 0)
+                    put(
+                        "searchid",
+                        java.util.UUID.randomUUID().toString().replace("-", ""),
+                    )
                 })
             })
         }.toString()
         val text = http.postText(
-            SensitiveStrings.uYQqMusicu,
+            SensitiveStrings.u6YQqMusicu,
             platform.label,
             body = body,
             headers = mapOf("Referer" to SensitiveStrings.qqOrigin),

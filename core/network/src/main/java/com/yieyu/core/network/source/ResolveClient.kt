@@ -82,6 +82,7 @@ class ResolveClient internal constructor(
     // 探测缓存：签名只存哈希（不把密钥明文留在内存里）。秒播：探测本身是一次完整网关往返（实测约 1.6–1.7 秒，
     // IKUN 探测还会真去上游解析 id=0），绝不能挡在点歌前面。
     private val detectLock = Any()
+    private var authCheckedSig: Int = 0
     private var cachedKind: ResolveKind? = null
     private var cachedSigHash: Int = 0
     private var cachedAtMs: Long = 0L
@@ -185,8 +186,30 @@ class ResolveClient internal constructor(
         // 发错形态服务端只会回 404/空 url，看起来像"这首歌没版权"，极难查。
         val musicId = platform.normalizeMusicId(songId).idOrThrow(platform)
 
+        ensureIkunAuth()
         return resolveLadder(platform, quality) { tier ->
             requestIkun(platformCode, musicId, tier.qualityWord, tier)
+        }
+    }
+
+    /** IKUN 卡密先校验后取链（坤音同序：启动 checkAuth 激活，getUrl 才认 authst；
+     * 未校验的 authst 服务端按匿名处理回「不支持匿名」）。同一凭据只校验一次，
+     * 校验失败如实报服务端原话，不进梯子逐档连打。 */
+    private suspend fun ensureIkunAuth() {
+        val key = authst()
+        val sig = (baseUrlOrThrow() + "|" + key).hashCode()
+        key.takeIf { it.isNotEmpty() && sig != authCheckedSig }?.let { authst ->
+            val body = postJson(
+                SourceProtocol.checkAuthUrl(baseUrlOrThrow()),
+                buildJsonObject { put(SensitiveStrings.authstField, authst) }.toString(),
+            )
+            body.bool("valid")?.takeIf { valid -> !valid }?.let {
+                throw SourceError(
+                    SourceProtocol.CODE_UNAUTHORIZED,
+                    body.str("message") ?: "网关卡密校验未通过，核对卡密后重试",
+                )
+            }
+            authCheckedSig = sig
         }
     }
 

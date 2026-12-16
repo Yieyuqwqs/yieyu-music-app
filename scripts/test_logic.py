@@ -1265,7 +1265,8 @@ class FrozenResolveLayerTest(unittest.TestCase):
 
     def test_authst_isolation_card_key_vs_musickey(self):
         resolve_src = src_of(RESOLVE_CLIENT_KT)
-        self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 2)  # 正式+探测，仅 IKUN 体（字段名密文）
+        self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 3)  # 正式+探测+checkAuth，仅 IKUN 体（字段名密文）
+        self.assertIn("ensureIkunAuth()", resolve_src)  # 卡密先校验后取链（坤音同序）
         self.assertNotIn("musickey", resolve_src)
         direct = find_src("musickey", "core/network/src/main/java/**/*.kt")
         self.assertIsNotNone(direct)
