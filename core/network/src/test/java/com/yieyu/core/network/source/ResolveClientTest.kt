@@ -168,10 +168,13 @@ class ResolveClientTest {
             remoteBase = "https://remote.example",
             remoteKey = "remote-key",
         ).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
-        assertEquals(1, gateway.requests.size)
+        // 卡密先 checkAuth 校验再 getUrl 取链（坤音同序），两请求都带用户 KEY
+        assertEquals(2, gateway.requests.size)
+        assertEquals("/app/checkAuth", gateway.requests[0].url.encodedPath)
+        assertEquals("/app/getUrl", gateway.requests[1].url.encodedPath)
         assertEquals("c.wwwweb.top", gateway.requests[0].url.host)
-        assertTrue(gateway.bodies[0].contains("user-key"))
-        assertTrue(!gateway.bodies[0].contains("remote-key"))
+        assertTrue(gateway.bodies.all { it.contains("user-key") })
+        assertTrue(gateway.bodies.none { it.contains("remote-key") })
     }
 
     @Test
