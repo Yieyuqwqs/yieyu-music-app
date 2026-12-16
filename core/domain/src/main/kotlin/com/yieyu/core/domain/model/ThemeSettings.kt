@@ -409,7 +409,7 @@ data class ThemeSettings(
     val textMode: TextMode = TextMode.AUTO_BACKGROUND,
     /** 手动偏好/无图回退：true = 深色文字（配浅色遮罩），false = 浅色文字。[textMode] 为手动档时与之同步；
      * AUTO 且无背景图亮度数据时用它。 */
-    val darkText: Boolean = false,
+    val darkText: Boolean = true, // 首开纯白：新用户深字白底，老用户存量值不变
     /** 全 App 字体（默认系统，用户在设置里选下载款） */
     val appFont: AppFont = AppFont.SYSTEM,
     /** 背景图亮度采样（导入/回填时计算，相对亮度 0..1）：mean 决定 AUTO 用深字还是浅字，

@@ -93,10 +93,6 @@ private val FORMAL_REPORT_SECTIONS = listOf(
 @Composable
 fun FormalReportPage() {
     val tokens = LocalYieYuTokens.current
-    SettingsNote(
-        "核心状态机与底层内核过数学证明，再到你手里。" +
-            "下面是精简大纲，完整报告在云端流水线里。",
-    )
     FORMAL_REPORT_SECTIONS.forEach { section ->
         SettingsSectionTitle(section.title)
         section.rows.forEach { (title, body) ->
@@ -110,7 +106,6 @@ fun FormalReportPage() {
                     style = MaterialTheme.typography.bodyMedium,
                     color = tokens.onBackground,
                 )
-                SettingsNote(body)
             }
         }
     }

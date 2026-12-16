@@ -106,18 +106,10 @@ fun LyricCalibrationSection(
     val song = snapshot.song
     val rawLines = snapshot.rawLyric.lines
     song ?: run {
-        SettingsNote("当前没有歌曲。播放一首歌后回来校准它的歌词时间。")
         return
     }
     SettingsInfoRow("当前歌曲", "${song.title} · ${song.artist}")
     rawLines.isEmpty().takeIf { it }?.let { _ ->
-        SettingsNote(
-            when {
-                snapshot.loading -> "歌词加载中，加载完就能校准。"
-                snapshot.failed -> "歌词加载失败，校准不了（先在播放页重试歌词）。"
-                else -> "这首歌没有歌词，无可校准。"
-            },
-        )
         return
     }
 
@@ -202,7 +194,6 @@ fun LyricCalibrationSection(
             Text("本行归零")
         }
     }
-    SettingsNote("逐行拖动会被相邻行夹住，不会把行拖过头串序。点下面任意一行选中它。")
 
     val listState = rememberLazyListState()
     LaunchedEffect(activeIndex) {

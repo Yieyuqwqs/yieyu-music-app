@@ -229,10 +229,6 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
                 ) { Text("周$label") }
             }
         }
-        SettingsNote(
-            "当前：" + MusicAlarmMath.repeatLabel(settings.repeatMask) +
-                ("（响完自动关闭）".takeIf { settings.repeatMask == 0 } ?: ""),
-        )
 
         Text(
             "音量渐强时长：${settings.fadeSeconds} 秒" +

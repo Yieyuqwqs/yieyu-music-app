@@ -452,9 +452,13 @@ private fun rememberIsLowBattery(): Boolean {
     return low
 }
 
-/** 无背景图时的绘制底：渐变 + 三层远山 + 飘雪，色调跟随用户配置 */
+/** 无背景图时的绘制底：深字（首开纯白）平白不装饰；浅字渐变 + 三层远山 + 飘雪。 */
 @Composable
 private fun InkScene(tokens: YieYuTokens) {
+    tokens.darkText.takeIf { it }?.let {
+        Box(Modifier.fillMaxSize().background(Color.White))
+        return
+    }
     Canvas(Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height

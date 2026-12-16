@@ -239,12 +239,6 @@ private fun ThemePage() {
                 AppearanceSettingsSection(part = AppearancePart.THEME)
             },
             SettingRow.Title(id = "theme.mode.title", text = "主题模式"),
-            SettingRow.Note(
-                id = "theme.mode.note",
-                text = "只有一套完全自定义的主题（按你的要求）：不跟随系统、没有预设主题。" +
-                    "深浅靠上面的文字深浅与遮罩调节；动态取色在上方强调色处选来源" +
-                    "（手动 / 随背景图 / 随当前封面）。",
-            ),
         ),
     )
 }
@@ -331,10 +325,6 @@ private fun InterfacePage(onNavigate: (SettingsPage) -> Unit) {
                 id = "interface.appearance.title",
                 text = tr("外观", "Appearance"),
             ),
-            SettingRow.Note(
-                id = "interface.appearance.note",
-                text = "布局固定一套；外观差异靠主题与背景（背景图、玻璃、强调色、深浅文字）调节。",
-            ),
             SettingRow.Action(
                 id = "interface.theme.action",
                 action = SettingAction(
@@ -397,12 +387,6 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             ),
             SettingRow.Title(id = "playback.focus.title", text = "声音打断"),
             SettingRow.Label(id = "playback.focus.label", text = "其他应用出声时"),
-            SettingRow.Note(
-                id = "playback.focus.note",
-                text = "暂停播放：来电/导航等临时打断先暂停、结束自动续播，别的播放器开播则暂停不抢回。" +
-                    "压低音量：导航提示这类只把音量压低继续播，来电仍暂停。" +
-                    "共同播放：不抢音频焦点，和别的 App 一起响。",
-            ),
             SettingRow.Segmented(
                 id = "playback.focus.segmented",
                 options = listOf("暂停播放", "压低音量", "共同播放"),
@@ -558,10 +542,6 @@ private fun PlayerPage() {
                 AppearanceSettingsSection(part = AppearancePart.PLAYER)
             },
             SettingRow.Title(id = "player.info.title", text = "歌曲信息、进度与迷你播放器"),
-            SettingRow.Note(
-                id = "player.info.note",
-                text = "播放页固定展示歌名、歌手、进度与歌词窗；封面形态与频谱样式在上方调。",
-            ),
             SettingRow.Toggle(
                 id = "player.miniplayer.toggle",
                 title = "迷你播放器",
@@ -588,10 +568,6 @@ private fun LyricAppPage(onNavigate: (SettingsPage) -> Unit) {
                 LyricCalibrationSection()
             },
             SettingRow.Title(id = "lyricapp.desktop.title", text = "桌面歌词"),
-            SettingRow.Note(
-                id = "lyricapp.desktop.note",
-                text = "桌面悬浮歌词的版式、字号、配色与锁定在「桌面歌词设置」里单独调。",
-            ),
             SettingRow.Action(
                 id = "lyricapp.desktop.action",
                 action = SettingAction(
@@ -662,15 +638,6 @@ private fun NotificationPage(
                 ),
             ),
             SettingRow.Title(id = "notification.lockscreen.title", text = "锁屏歌词"),
-            SettingRow.Note(
-                id = "notification.lockscreen.note",
-                text = "Android 没有公开的锁屏歌词接口，任何 App 都不能直接往锁屏上画歌词。" +
-                    "系统允许范围内能做的是两条真实通道：一是把整首歌词按 lyricInfo " +
-                    "协议写进媒体会话（ColorOS 等系统的流体云/锁屏歌词会读）；" +
-                    "二是把当前歌词行借媒体会话的副标题栏，锁屏媒体卡片的副标题" +
-                    "就显示当前行。两条都写进去，但最终显不显示、多久刷新一次" +
-                    "由系统/ROM 决定，本机保证不了——这是边界，不是开关没接。",
-            ),
             SettingRow.Info(
                 id = "notification.island.info",
                 label = "上岛通道（lyricInfo）",
@@ -968,7 +935,6 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
                 FailurePolicySection(state, viewModel)
             },
             SettingRow.Title(id = "resolver.hotupdate.title", text = "热更新（远程配置）"),
-            SettingRow.Note(id = "resolver.hotupdate.note", text = "只热更配置，不热更代码"),
             SettingRow.Info(
                 id = "resolver.remoteversion.info",
                 label = "配置版本",
@@ -1193,10 +1159,6 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
 @Composable
 private fun FailurePolicySection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val policy = state.failurePolicy.normalized()
-    SettingsNote(
-        "一首歌取不到链/播不动时按下面顺序处理：排前面的先展开，" +
-            "跳歌排在它后面的步不执行；跳歌关掉则停在当前歌报错。",
-    )
     policy.order.forEachIndexed { index, step ->
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1434,7 +1396,6 @@ private fun ResolvePrioritySection(
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.onBackground,
                         )
-                        SettingsNote(meta.description)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1545,7 +1506,6 @@ private fun ResolvePrioritySection(
         else -> Unit
     }
     (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size).takeIf { it }?.let { _ ->
-        SettingsNote("三个通道都关了：在线歌曲将无法解析播放，打开至少一个。")
     }
 }
 
@@ -1785,7 +1745,6 @@ private fun LocalSongRow(
                 style = MaterialTheme.typography.bodyMedium,
                 color = LocalYieYuTokens.current.onBackground,
             )
-            SettingsNote(localSongSubtitle(song))
         }
         TextButton(onClick = onRemove) { Text("移除") }
     }
@@ -1944,11 +1903,6 @@ private fun CachePage(
     SettingRows(
         listOf(
             SettingRow.Title(id = "cache.usage.title", text = "缓存占用"),
-            SettingRow.Note(
-                id = "cache.counting.note",
-                text = "正在统计…",
-                visible = usage == null,
-            ),
             SettingRow.Custom(id = "cache.usage.custom", visible = usage != null) {
                 usage?.let { current ->
                     SettingRows(
@@ -2457,11 +2411,6 @@ internal fun UpdateCheckSection(currentVersionName: String) {
             )
             SettingRows(
                 listOf(
-                    SettingRow.Note(
-                        id = "update.notes.note",
-                        text = r.notes.take(500),
-                        visible = r.notes.isNotBlank(),
-                    ),
                 ),
             )
             Button(onClick = {

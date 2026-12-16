@@ -184,7 +184,6 @@ internal fun AboutSettingsPage(
         }
 
         SettingsSectionTitle("形式化验证")
-        SettingsNote("出包前必过门禁：TLA+、Kani、CBMC 三条证明全绿才出包。")
         AboutEntryRow(
             AboutRow("形式化验证报告", "离线可看，不联网") {
                 onNavigate(SettingsPage.FORMAL_REPORT)
@@ -228,10 +227,6 @@ internal fun AboutSettingsPage(
         }
 
         SettingsSectionTitle("特别鸣谢")
-        SettingsNote(
-            "开源社区（AndroidX · Compose · Media3）· " +
-                "自定义音源作者们 · 每一位听歌的人",
-        )
         Spacer(Modifier.height(8.dp))
     }
 

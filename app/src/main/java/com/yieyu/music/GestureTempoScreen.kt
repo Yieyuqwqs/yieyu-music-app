@@ -85,7 +85,6 @@ internal fun ShakeSkipSection(viewModel: GestureTempoViewModel) {
     val settings by viewModel.prefs.state.collectAsStateWithLifecycle()
     val shakeState by viewModel.shake.state.collectAsStateWithLifecycle()
     if (!shakeState.sensorAvailable) {
-        SettingsNote("这台设备没有加速度传感器，摇一摇切歌不可用。")
         return
     }
     SettingsToggleRow(
@@ -136,17 +135,9 @@ internal fun EarPresenceSection(viewModel: GestureTempoViewModel) {
             },
         )
         earState.autoPaused.takeIf { it }?.let {
-            SettingsNote("已因耳机断开自动暂停，耳机重新连接后会自动续播（10 分钟内）。")
         }
         earState.lastEvent?.let { SettingsNote(it) }
     }
-    SettingsNote(
-        "如实说明：Android 不向应用开放通用蓝牙耳机的「真入耳」信号，" +
-            "摘下一只但保持连接时本应用感知不到（部分耳机摘下会自己发暂停指令，" +
-            "那条链本来就通）。这里用的是系统真实可得的音频路由在位信号：" +
-            "断开/入盒/拔线暂停、重连续播。蓝牙音箱系统分不清——在蓝牙场景里" +
-            "把设备归类为音箱后，它就不会被当成耳机。手动暂停/播放后不会擅自续播。",
-    )
 }
 
 // ---------------------------------------------------------------- 隔空手势
@@ -302,10 +293,6 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
         mutableStateOf(settings.tempoToSpeed)
     }
 
-    SettingsNote(
-        "设定起始/目标速度与时长，播放速度平滑渐变（保调），到点保持目标速度。" +
-            "练琴练舞从慢到快跟拍用；训练中手动改倍速会自动接管并取消训练。",
-    )
     tempoState.running.takeIf { it }?.let {
         val plan = tempoState.plan
         Text(
@@ -395,7 +382,6 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
             }
         }
         (fromDraft == toDraft).takeIf { it }?.let {
-            SettingsNote("起始与目标速度相同，训练会全程保持这个速度——想渐变就把两者拉开。")
         }
         Button(onClick = {
             viewModel.prefs.update {

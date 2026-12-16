@@ -224,7 +224,6 @@ private fun StemCurrentSongBlock(
                     ) { Text(choice.label) }
                 }
             }
-            SettingsNote("双轨已就绪，切换保进度；切到人声/伴奏会自动关掉中置消人声，避免叠加处理。")
         }
         state.stemKind != null &&
             StemSeparation.eligible(state.stemKind) -> {

@@ -280,7 +280,6 @@ fun StorageCleanupSection(
 
         SettingsSectionTitle("背景与视频壁纸占用")
         (current.wallpaperBytes == 0L).takeIf { it }?.let { _ ->
-            SettingsNote("没有背景图/视频壁纸（强调色渐变底不占空间）")
         }
         (current.backgroundImageBytes > 0).takeIf { it }?.let { _ ->
             StorageRow(
@@ -326,7 +325,6 @@ fun StorageCleanupSection(
 
         SettingsSectionTitle("崩溃日志占用")
         (current.crashLogCount == 0).takeIf { it }?.let { _ ->
-            SettingsNote("没有崩溃日志")
         } ?: StorageRow(
                 title = "崩溃日志",
                 detail = "${current.crashLogCount} 份 · " +
@@ -392,7 +390,6 @@ private fun StorageRow(
                 style = MaterialTheme.typography.bodyMedium,
                 color = tokens.onBackground,
             )
-            SettingsNote(detail)
         }
         TextButton(onClick = onAction, enabled = enabled) { Text(actionLabel) }
     }

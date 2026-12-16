@@ -494,7 +494,6 @@ private fun LyricTypographySection(
     val context = LocalContext.current
 
     SettingsSectionTitle("字号与排版")
-    SettingsNote("字体、字号、行距作用于沉浸歌词与播放页歌词窗，字体同时用于桌面歌词与歌词海报")
     Text("字体", style = MaterialTheme.typography.bodyMedium)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -566,7 +565,6 @@ private fun LyricTypographySection(
         onChange = viewModel::setDuetEnabled,
     )
     LyricPreview(settings)
-    SettingsNote("预览按下方「歌词顺序与启用」的顺序与开关渲染当前行")
 }
 
 /** 即时预览：邻行 + 当前行（按顺序/启用组合渲染原词/翻译/罗马音，假名位置同步所见即所得；当前行只逐字上色，
@@ -707,10 +705,6 @@ private fun LyricWordColorSection(
     viewModel: LyricAppearanceViewModel,
 ) {
     SettingsSectionTitle("逐字颜色")
-    SettingsNote(
-        "唱到的字与还没唱到的字分别选色，沉浸歌词与播放页歌词窗共用；" +
-            "选色原样渲染不修正，上方预览半已唱半未唱即实际效果",
-    )
     LyricColorTarget.entries.forEach { target ->
         LyricColorPicker(
             target = target,
@@ -1227,7 +1221,6 @@ private fun LyricLineOrderSection(
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.onBackground,
                         )
-                        SettingsNote(kind.uiHint())
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         LyricMoveButton(
@@ -1251,7 +1244,6 @@ private fun LyricLineOrderSection(
     AnimatedVisibility(
         visible = displayOrder.none { settings.isLineEnabled(it) },
     ) {
-        SettingsNote("三种行都关了：歌词将无内容可显示，至少启用一种。")
     }
     TextButton(onClick = viewModel::resetLineOrder) {
         Text("重置顺序与启用为默认")
@@ -1372,10 +1364,6 @@ private fun MiniLyricSection(
 ) {
     val mini = settings.miniLyric
     SettingsSectionTitle("迷你歌词")
-    SettingsNote(
-        "迷你歌词独立一套参数，与全屏歌词互不影响；内容与顺序沿用上方" +
-            "「歌词顺序与启用」",
-    )
     SettingsToggleRow(
         title = "双击迷你歌词播放或暂停",
         hint = "在迷你歌词上双击切换播放/暂停",
@@ -1583,7 +1571,6 @@ private fun <T : Enum<T>> LyricEnumSelector(
     ) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
-            SettingsNote(hint)
         }
         TextButton(
             onClick = {
@@ -1672,7 +1659,6 @@ private fun LyricIntSlider(
                 color = tokens.onBackgroundVariant,
             )
         }
-        SettingsNote(hint)
         CapsuleSlider(
             value = value.coerceIn(range).toFloat(),
             onValueChange = { onChange(it.roundToInt().coerceIn(range)) },

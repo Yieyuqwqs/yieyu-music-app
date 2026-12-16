@@ -252,7 +252,6 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
             SettingsSectionTitle("专注歌单")
             (library.favorites.isEmpty() && library.playlists.isEmpty())
                 .takeIf { it }?.let {
-                SettingsNote("还没有收藏或自建歌单，先去收藏几首歌再来选。")
             }
             (library.favorites.isNotEmpty() || library.playlists.isNotEmpty())
                 .takeIf { it }?.let {
@@ -272,11 +271,9 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
                         ) { Text("${playlist.name}（${playlist.songs.size} 首）") }
                     }
                 }
-                SettingsNote("开始后从歌单第一首播起，播放顺序跟随你的播放设置。")
             }
         }
         (mode == FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let {
-            SettingsNote("不动当前播放，只计时；结束时暂停并提醒。")
         }
         (mode != FocusSoundMode.PLAYLIST &&
             mode != FocusSoundMode.KEEP_CURRENT).takeIf { it }?.let {
@@ -314,7 +311,6 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
     }
 
     focusState.lastMessage?.let { message ->
-        SettingsNote(message)
     }
 
     SettingsSectionTitle("专注统计")
@@ -329,7 +325,6 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
             "（共 ${stats.totalSessions} 次）",
     )
     SettingsInfoRow("连续专注", "${stats.streakDays} 天")
-    SettingsNote("提前结束的时长也照记；连续天数按每天至少专注 5 分钟算。")
 }
 
 // ---------------------------------------------------------------- 敲击切歌
@@ -338,7 +333,6 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
 private fun TapSkipSection(viewModel: FocusAndStatsViewModel) {
     val tapState by viewModel.tapSkip.state.collectAsStateWithLifecycle()
     if (!tapState.sensorAvailable) {
-        SettingsNote("这台设备没有加速度传感器，敲击切歌不可用。")
         return
     }
     SettingsToggleRow(
@@ -380,7 +374,6 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
         onChange = { viewModel.player.setSpatialPlacement(it, x, y) },
     )
     enabled.takeUnless { it }?.let {
-        SettingsNote("声场图恒显置灰；打开开关后拖动声源，边拖边听。")
     }
 
     SettingsNote(
@@ -571,11 +564,6 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
         !playerState.headTrackingEnabled).takeIf { it }?.let {
         SettingsNote("上次开着：重启不自动启动传感器，点开开关即恢复（开启时自动校准）。")
     }
-    SettingsNote(
-        "用手机的陀螺融合姿态测朝向（50Hz 采样 + 平滑防抖）：手机与头同向转动时" +
-            "等价于头追。没开手动定位时声源默认在正前方；开了手动定位，" +
-            "拖好的位置是世界锚点，转头时相对方位反向旋转。",
-    )
     playerState.headTrackingEnabled.takeIf { it }?.let {
         HeadYawReadout(viewModel)
     }
@@ -597,10 +585,6 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
         },
         valueRange = 0.5f..1.5f,
         enabled = playerState.headTrackingEnabled,
-    )
-    SettingsNote(
-        "1.00× = 转多少声源反转多少；觉得跟不上调高、晃得厉害调低。" +
-            "姿态测的是手机朝向：手机放桌上只转头不会跟随，属传感器边界、非故障。",
     )
 }
 

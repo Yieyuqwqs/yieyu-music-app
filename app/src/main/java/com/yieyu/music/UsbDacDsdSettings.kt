@@ -50,11 +50,6 @@ internal fun UsbDacDsdPage(
         "当前输出格式",
         bitPerfect.outputFormatLabel ?: "未起播（起播后实测显示）",
     )
-    SettingsNote(
-        "输出格式是链尾探针实测的「送进系统混音器的格式」" +
-            "（采样率/位深/声道），不是源文件标签；系统混音器之后是否再" +
-            "重采样公开 API 读不到，只能按 DAC 报告能力推断并在下面明说。",
-    )
 
     SettingsSectionTitle("USB DAC 直通（bit-perfect 意图）")
     SettingsToggleRow(
@@ -71,18 +66,11 @@ internal fun UsbDacDsdPage(
         color = tokens.onBackground,
     )
     bitPerfect.detail.isNotEmpty().takeIf { it }?.let { _ ->
-        SettingsNote(bitPerfect.detail)
     }
     bitPerfect.active.takeIf { it }?.let { _ ->
         SettingsInfoRow("音效链", "已全部旁路（频谱/波形分析同时冻结）")
         SettingsInfoRow("音量", "系统媒体音量 / DAC 硬件音量（本 App 不做软件衰减）")
     }
-    SettingsNote(
-        "边界说清：这是系统混音直通，不是硬件独占。Android 公开 API " +
-            "拿不到 USB 独占通道（真独占需要 UAC 端点直驱，超出本批范围），" +
-            "其他 App 和系统提示音仍可能混进来；源采样率不在 DAC 报告" +
-            "能力内时系统会重采样，上面会如实显示目标与原因。",
-    )
 
     SettingsSectionTitle("DoP（DSD over PCM）")
     SettingsToggleRow(
@@ -97,18 +85,9 @@ internal fun UsbDacDsdPage(
         },
     )
     (!bitPerfect.dopAvailable && !bitPerfect.dopEnabled).takeIf { it }?.let { _ ->
-        SettingsNote("当前条件不满足，开关拨不动——原因见上面一行，不做假开关。")
     }
 
     SettingsSectionTitle("DSD 播放（DSF / DFF）")
-    SettingsNote(
-        "本地音乐扫描目录与「打开单个音频文件」都认 .dsf/.dff" +
-            "（DSD64/128/256/512，标题/歌手/专辑/年份/封面尽力从 " +
-            "ID3/DIIN 标签读）。默认流式转 176.4kHz PCM 播放" +
-            "（恒定内存，可拖动定位）；多声道 DSD 只取前两声道；" +
-            "DST 压缩的 DFF 不支持，会如实报错；损坏文件报错跳过不崩。" +
-            "开启上面的 DoP 且条件满足时，DSD 不转 PCM、原样送 DAC。",
-    )
     SettingsInfoRow(
         "当前曲",
         state.currentSong?.let { song ->

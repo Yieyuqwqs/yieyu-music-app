@@ -294,13 +294,7 @@ internal fun RoomIrPage(
     )
 
     SettingsSectionTitle("导入的 IR（最多 ${com.yieyu.core.player.IrLibraryStore.MAX_IMPORTED} 个）")
-    SettingsNote(
-        "只收 WAV：PCM 8/16/24/32 位或 float32，单声道/立体声/" +
-            "四声道真立体声，时长 0.05..4 秒，文件 ≤16MB。" +
-            "导入时校验并把峰值归一化到 -1dBFS 后存储。",
-    )
     state.imported.isEmpty().takeIf { it }?.let { _ ->
-        SettingsNote("还没有导入的 IR。")
     } ?: state.imported.forEach { entry ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

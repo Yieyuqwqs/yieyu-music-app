@@ -93,7 +93,6 @@ private fun PrivacyRow(title: String, body: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = tokens.onBackground,
         )
-        SettingsNote(body)
     }
 }
 
@@ -291,10 +290,6 @@ fun CrashLogSection() {
     LaunchedEffect(Unit) { refresh() }
 
     SettingsSectionTitle("崩溃日志")
-    SettingsNote(
-        "崩溃堆栈只存在本机、绝不自动上传。查看与分享的都是脱敏版" +
-            "（cookie/token/直链签名已抹除）。",
-    )
     val current = logs
     when {
         current == null -> SettingsNote("正在读取…")
@@ -317,7 +312,6 @@ fun CrashLogSection() {
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.onBackground,
                         )
-                        SettingsNote(formatSettingsBytes(log.sizeBytes))
                     }
                     TextButton(onClick = {
                         viewing = log

@@ -239,20 +239,13 @@ private fun PracticeModulePage(
         }
         (state.curve.size >= 2).takeIf { it }?.let {
             PitchCurve(state.curve)
-            SettingsNote("音高曲线（纵轴音高、横轴时间；断开处是换气/无声段）")
         }
         result?.takeIf { it.totalScore == null }?.let {
-            SettingsNote("发声太少，没给分——多唱几句再停，分数才有意义。")
         }
     }
 
     // ---------------------------------------------------------- 当前和弦
     SettingsSectionTitle("当前和弦")
-    SettingsNote(
-        "本地实时估计：播放音频的短时色度与和弦模板匹配（2Hz 更新），" +
-            "静音/前奏/和声不明显时如实显示未识别，不编和弦。" +
-            "转位与复杂延伸音可能判成近亲和弦，看置信度。",
-    )
     Text(
         text = state.chordSummary ?: "未识别",
         style = MaterialTheme.typography.headlineSmall,
@@ -413,7 +406,6 @@ private fun PracticeModulePage(
                 OutlinedButton(onClick = { viewModel.restorePreviousEq() }) {
                     Text("恢复之前的 EQ")
                 }
-                SettingsNote("个人 EQ 已应用（播放页 31 段 EQ 可微调）")
             }
         }
     }
@@ -472,13 +464,6 @@ private fun KaraokeBigLyric(viewModel: PracticeHearingViewModel) {
     val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
     val lines = snapshot.lyric.lines
     if (lines.isEmpty()) {
-        SettingsNote(
-            when {
-                snapshot.loading -> "歌词加载中…"
-                snapshot.failed -> "这首歌歌词拉取失败，大字歌词暂不可用（伴奏与录音不受影响）"
-                else -> "这首歌没有歌词，大字歌词暂不可用（伴奏与录音不受影响）"
-            },
-        )
         return
     }
     val currentIndex = lines.indexOfLast { it.timeMs <= positionMs }

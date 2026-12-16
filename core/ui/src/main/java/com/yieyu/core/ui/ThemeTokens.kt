@@ -88,8 +88,8 @@ private data class TokenPalette(
 private val DarkTextPalette = TokenPalette(
     onBackgroundArgb = 0xFF16232F.toInt(),
     variantMixTargetArgb = 0xFFFFFFFF.toInt(),
-    backgroundBaseArgb = 0xFFF4F8FC.toInt(),
-    backgroundMixRatio = 0.08f,
+    backgroundBaseArgb = 0xFFFFFFFF.toInt(),
+    backgroundMixRatio = 0.0f, // 纯白底不掺强调色
     glassTint = Color.White,
     scrimColor = Color.White,
 )

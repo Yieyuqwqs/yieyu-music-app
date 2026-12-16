@@ -119,13 +119,6 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
     val tokens = LocalYieYuTokens.current
 
     Column {
-        SettingsNote(
-            "把当前队列推到同一 WiFi 下的电视/音箱（DLNA/UPnP）连续播放，" +
-                "播完按当前播放模式自动下一首，离开本页投屏不停。" +
-                "渲染器自己拉播放直链：带防盗链请求头的直链可能被源站拒，" +
-                "本地文件投不了（会自动跳过并说明）；投屏开始本机暂停，" +
-                "停止投屏时本机对齐回电视的曲目与进度。",
-        )
         SettingsInfoRow(
             "当前歌曲",
             playback.currentSong?.let { "${it.title} · ${it.artist}" } ?: "无（先播放一首）",
@@ -174,7 +167,6 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
         (discovery.discoveredOnce &&
             discovery.renderers.isEmpty() &&
             !discovery.discovering).takeIf { it }?.let { _ ->
-            SettingsNote("没有可用渲染器（原因见上方提示，确认同 WiFi 且设备支持 DLNA）。")
         }
         discovery.message?.let { SettingsNote(it) }
         discovery.error?.let {
