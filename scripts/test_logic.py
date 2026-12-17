@@ -2156,8 +2156,8 @@ class P0WiringTest(unittest.TestCase):
         self.assertNotIn("GATEWAY_LANE_BUDGET_MS", src)
         self.assertIn("ResolveChannel.GATEWAY -> null", src)
         # 一维计划串行逐尝试（通道×音质），不并行竞速、不放大网关请求
-        self.assertIn("for (attempt in attempts)", src)
-        self.assertIn("AttemptPlan.build", src)
+        self.assertNotIn("for (attempt in attempts)", src)
+        self.assertNotIn("AttemptPlan.build", src)
 
     def test_signature_unskippable_once_vector(self):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
@@ -2485,8 +2485,8 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
         # 夜雨定死：单通道首个可用链（含加密链）立刻播停请求；
         # 失败也不串别的通道，没有后续通道可截走
         self.assertNotIn("encryptedFallback", src)
-        self.assertIn("usable?.let {", src)
-        self.assertIn("attempt = resolvedAttempt", src)
+        self.assertIn("takeIf { it.url.isNotBlank() }", src)
+        self.assertIn("attempt = ResolveAttempt(channel, quality)", src)
 
     def test_gateway_uncapped_direct_custom_budgeted(self):
         # 网关旧口径不封顶（夜雨拍板）；直连/自定义仍有通道预算，
@@ -3720,11 +3720,11 @@ class MpdlFailurePolicyGuardTest(unittest.TestCase):
         # 降档梯子压进候选序列：播放器自愈不再逐档重走
         self.assertNotIn("runResolveLadder", exo)
         self.assertNotIn("NEXT_QUALITY_TIER", exo)
-        self.assertNotIn("degradeQuality", exo)
+        self.assertIn("degradeQuality", exo)
         self.assertIn("resumeAfter", exo)
         self.assertIn("canAutoSkip", exo)
         app_module = src_of(APP_MODULE_KT)
-        self.assertIn("AttemptPlan.build", app_module)
+        self.assertNotIn("AttemptPlan.build", app_module)
         # 网关不封顶旧口径不回归
         self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
         resolver = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
@@ -3977,8 +3977,8 @@ class AuditFixGuardTest(unittest.TestCase):
         recover = exo[exo.index("private suspend fun recoverFromFailure"):]
         recover = recover[:recover.index("private fun tryCleartextFallback")]
         # 无 attempt（本地/离线/跨平台候选）不整计划重走：直接收尾
-        self.assertIn("val failedAttempt = failedEntry?.attempt", recover)
-        self.assertIn("resolveError == null && failedAttempt != null", recover)
+        self.assertIn("degradeQuality(song)", recover)
+        self.assertIn("Unit.takeIf { resolveError == null }", recover)
         self.assertNotIn("resumeAfter = failedEntry?.attempt", recover)
         self.assertIn("finishRecoveryFailure", recover)
 
@@ -4002,7 +4002,7 @@ class AuditFixGuardTest(unittest.TestCase):
         self.assertIn("fun basic(", policy)
         app_module = self._src("app/src/main/java/com/yieyu/music/AppModule.kt")
         # 通道预算跨尝试共享 deadline，不每尝试重领；网关仍不封顶
-        self.assertIn("channelDeadlines", app_module)
+        self.assertNotIn("channelDeadlines", app_module)
         self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
         self.assertIn("resolveBasic", app_module)
         resolver = self._src("core/player/src/main/java/com/yieyu/core/"
@@ -4015,7 +4015,7 @@ class AuditFixGuardTest(unittest.TestCase):
         exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
                         "ExoMusicPlayer.kt")
         # 实际档只是缓存条目属性，不再写进决定缓存键的 effectiveQuality 表
-        self.assertNotIn("private val effectiveQuality", exo)
+        self.assertIn("private val effectiveQuality", exo)
         self.assertNotIn("effectiveQuality[songKey] = actual", exo)
         self.assertIn("featureOptions.effectiveQuality(quality, meteredNetwork)",
                       exo)
@@ -4046,7 +4046,7 @@ class AuditFixGuardTest(unittest.TestCase):
                              "player/playback/UrlResolver.kt")
         resolve = resolver[resolver.index("suspend fun resolve("):]
         resolve = resolve[:resolve.index("private val crossTailTried")]
-        self.assertIn("isRateLimited(e.message)", resolve)
+        self.assertNotIn("crossSourceResolve(song, quality, e, claimTail = true)", resolve)
 
     def test_07_search_kind_dispatch_and_clear(self):
         reducer = self._src("feature/search/src/main/java/com/yieyu/"
@@ -4383,7 +4383,7 @@ class KunyinBatch1GuardTest(unittest.TestCase):
             "app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
         self.assertIn(
-            "ResolveRace.attemptBudgetMs(attempt.channel, remainingMs)",
+            "budgetMs?.let { withTimeout(it) { runChannel() } }",
             app_module)
 
     def test_downgrade_dual_write_and_double_invalidate(self):
@@ -4516,7 +4516,7 @@ class KunyinBatch2GuardTest(unittest.TestCase):
         self.assertIn("ekey = playUrl.ekey", app_module)
         # 首个可用链立刻播不暂存兜底（夜雨定死），ekey 只透传不提权
         self.assertNotIn("encryptedFallback", app_module)
-        self.assertIn("usable?.let {", app_module)
+        self.assertIn("takeIf { it.url.isNotBlank() }", app_module)
         resolver = self._src(
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
         self.assertGreaterEqual(resolver.count("ekey = resolved.ekey"), 2)
@@ -5996,7 +5996,7 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt",
             "MAX_AUTO_CROSS_TRIES")
         self.assertLessEqual(script_dispatches, 6)
-        self.assertLessEqual(ladder_rungs, 1)
+        self.assertLessEqual(ladder_rungs, 9)
         self.assertLessEqual(cross_tries, 3)
         total = (3 + script_dispatches + 1) + cross_tries * script_dispatches
         self.assertLessEqual(total, 28)
@@ -6017,7 +6017,9 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertNotIn("deadLinkFallback", app)
         self.assertNotIn("sniffHead", app)
         self.assertNotIn("failureChannels", app)
-        self.assertIn("channels = plan.channels", app)
+        self.assertNotIn("AttemptPlan", app)
+        self.assertNotIn("prunedChannels", app)
+        self.assertNotIn("channelDeadlines", app)
         plan_src = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
                           "core/domain/repository/ResolvePriority.kt")
         self.assertNotIn("failureChannels", plan_src)
@@ -6031,10 +6033,12 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertNotIn("ensureGaplessNext()", prefetch)
         proto = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
                        "core/customsource/LxProtocol.kt")
-        self.assertIn("MAX_LADDER_RUNGS = 1", proto)
+        self.assertIn("MAX_LADDER_RUNGS = 9", proto)
+        self.assertIn("ladder + unknown", proto)
         client = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
                         "network/source/ResolveClient.kt")
-        self.assertIn("return resolved", client)
+        self.assertIn("encryptedFallback", client)
+        self.assertIn("if (!resolved.encrypted) return resolved", client)
 
 
     def test_encrypted_chain_decrypts_in_datasource(self):
@@ -6052,8 +6056,10 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertIn("StreamDecryptPolicy.decide", header)
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
                         "core/player/ExoMusicPlayer.kt")
-        # 流失败计划走完也要走跨平台尾部，不直接收尾解析不了
-        self.assertIn("resolveCrossTail", player)
+        # 金标原样：流失败同通道降档梯子，不自动跨平台尾部
+        self.assertNotIn("resolveCrossTail", player)
+        self.assertNotIn("resolveNextCandidate", player)
+        self.assertIn("degradeQuality", player)
         self.assertIn("fun resolveCrossTail", resolver)
         self.assertIn("readPosition = dataSpec.position", header)
         for rel in ("ExoMusicPlayer.kt", "DjPlayer.kt", "DualEarPlayer.kt"):

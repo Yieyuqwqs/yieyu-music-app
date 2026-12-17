@@ -545,17 +545,9 @@ class UrlResolver @Inject constructor(
                             return@withLock it
                         }
                     }
-                    // 序列走到尾部：跨平台同曲候选逐个试（有界、同一首只走一遍）；预取段到此为止抛原错误。尾部也全失败把原因并进原错误如实抛，
-                    // 全失败不假播由播放器收尾。
-                    when {
-                        scope == CandidateScope.PREFETCH -> throw e
-                        // 撞限流停手后不进跨平台尾部：尾部候选照样打
-                        // 网关，只会把限流打狠（离线兜底在上面已试过）
-                        DefinitiveResolveFailure.isRateLimited(e.message) -> throw e
-                        !provider.failurePolicy().switchServiceActive -> throw e
-                        else -> crossSourceResolve(song, quality, e, claimTail = true)
-                            ?: throw e
-                    }
+                    // 金标原样：解析失败直接抛原错误，不自动跨平台换源；
+                    // 跨平台只走手动换源入口
+                    throw e
                 }
                 // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
                 val aliasGenUnchanged = cached.actualQuality?.let {

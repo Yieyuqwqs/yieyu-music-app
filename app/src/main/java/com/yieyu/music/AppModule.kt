@@ -5,7 +5,6 @@ import android.util.Log
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
-import com.yieyu.core.domain.repository.AttemptPlan
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.PlaybackSettings
@@ -19,7 +18,6 @@ import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
-import com.yieyu.core.player.playback.DefinitiveResolveFailure
 import com.yieyu.core.player.playback.ResolveRace
 import dagger.Binds
 import dagger.Module
@@ -29,14 +27,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
-
-/** 一次解析执行的展开形态：全计划 / 单档全通道 / 基础尝试（预取） */
-private enum class ResolveExecuteMode { PLAN, CHANNELS, BASIC, CANDIDATE }
 
 /** 组装层：domain 的取地址能力 -> player 的 URL 解析入口。解析结果带请求头（UA/Referer 等），
  * 播放器据此防止直链 403。 */
@@ -96,37 +87,30 @@ abstract class AppModule {
             override fun failurePolicy(): FailurePolicy =
                 playbackSettings.options().failurePolicy
 
-            /** 单音质全通道（缓存/投屏等旧口径调用方） */
             override suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource =
-                execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.CHANNELS)
+                execute(song, quality)
 
-            /** 一维计划一次走完：失败步决定展开维度，流失败按尝试续走 */
             override suspend fun resolvePlan(
                 song: Song,
                 quality: AudioQuality,
                 resumeAfter: ResolveAttempt?,
-            ): ResolvedSource =
-                execute(song, quality, resumeAfter, mode = ResolveExecuteMode.PLAN)
+            ): ResolvedSource = execute(song, quality)
 
-            /** 基础尝试（预取）：首选通道 × 请求档，只打一次不展开 */
             override suspend fun resolveBasic(
                 song: Song,
                 quality: AudioQuality,
-            ): ResolvedSource =
-                execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.BASIC)
+            ): ResolvedSource = execute(song, quality)
 
-            /** 跨平台候选：同一单通道口径，只走启用那条 */
             override suspend fun resolveCandidate(
                 song: Song,
                 quality: AudioQuality,
-            ): ResolvedSource =
-                execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.CANDIDATE)
+            ): ResolvedSource = execute(song, quality)
 
+            // 金标原样：单通道一次调用，通道内部梯子逐档试，
+            // 拿到链直接交播放器，中间没人能否决
             private suspend fun execute(
                 song: Song,
                 quality: AudioQuality,
-                resumeAfter: ResolveAttempt?,
-                mode: ResolveExecuteMode,
             ): ResolvedSource {
                 // 本地文件：SAF Uri 即直链，不联网、不走解析通道
                 if (song.isLocalFile()) {
@@ -168,131 +152,34 @@ abstract class AppModule {
                         },
                     )
                 }
-                val attempts = when (mode) {
-                    ResolveExecuteMode.PLAN -> AttemptPlan.build(
-                        channels = plan.channels,
-                        requestedQuality = quality,
-                        policy = failurePolicy(),
-                        resumeAfter = resumeAfter,
-                    )
-                    ResolveExecuteMode.CHANNELS ->
-                        plan.channels.map { ResolveAttempt(it, quality) }
-                    ResolveExecuteMode.BASIC -> AttemptPlan.basic(plan.channels, quality)
-                    // 候选同单通道口径：只走启用那条，不串不展开
-                    ResolveExecuteMode.CANDIDATE ->
-                        plan.channels.map { ResolveAttempt(it, quality) }
-                }
-                if (attempts.isEmpty()) {
-                    // 流失败续走时计划已走完：如实失败，播放器收尾跳歌/报错
-                    throw ResolveRace.AllFailed(
-                        listOf("解析计划已试完（换服务/降质都试过了）"),
-                    )
-                }
-                logInfo(
-                    "resolve plan attempts=" + attempts.joinToString(",") {
-                        "${it.channel.name}@${it.quality.name}"
-                    },
-                )
+                val channel = plan.channels.first()
+                logInfo("resolve plan channel=${channel.name}@${quality.name}")
                 val chainStartedAt = System.currentTimeMillis()
-                val failures = mutableListOf<String>()
-                var resolvedUrl: PlayUrl? = null
-                var resolvedAttempt: ResolveAttempt? = null
-                // 明确无链的通道剪掉其剩余降档尝试：试听/无版权/404
-                // 降档还是无链，不白打；其余通道不受影响照常试。
-                val prunedChannels = mutableSetOf<ResolveChannel>()
-                // 通道预算跨尝试共享一份 deadline：同一通道的降档尝试不再每档重领整份预算（预算不叠乘）。网关预算为
-                // null（不封顶旧口径），不进这张表、不受影响。
-                val channelDeadlines = mutableMapOf<ResolveChannel, Long>()
-                for (attempt in attempts) {
-                    if (attempt.channel in prunedChannels) continue
-                    try {
-                        val runChannel: suspend () -> PlayUrl? = {
-                            when (attempt.channel) {
-                                // 传整首歌：解析要用歌自己的平台（song.source），
-                                // 不能用全局设置；网关旧路不套预算、等它跑完
-                                ResolveChannel.GATEWAY ->
-                                    getPlayUrl(song, attempt.quality).getOrThrow()
-                                else -> channelProviders
-                                    .firstOrNull { it.channel == attempt.channel }
-                                    ?.resolve(song, attempt.quality)
-                            }
-                        }
-                        val budgetMs = channelBudgetMs(attempt.channel)
-                        val resolved = if (budgetMs == null) {
-                            runChannel()
-                        } else {
-                            val deadline = channelDeadlines.getOrPut(attempt.channel) {
-                                System.currentTimeMillis() + budgetMs
-                            }
-                            val remainingMs = deadline - System.currentTimeMillis()
-                            // 本通道预算已在前面尝试里耗尽：不再重领，
-                            // 按超时记失败继续下一通道（不假装试过）
-                            if (remainingMs <= 0L) {
-                                throw IllegalStateException(
-                                    "通道预算已耗尽（前面尝试已用完）",
-                                )
-                            }
-                            // 单尝试预算：直连 min(25s, 通道剩余)，脚本原样剩余；网关不进此分支（预算恒 null 不封顶，
-                            // 见 channelBudgetMs）
-                            val attemptBudgetMs =
-                                ResolveRace.attemptBudgetMs(attempt.channel, remainingMs)
-                                    ?: remainingMs
-                            withTimeout(attemptBudgetMs) { runChannel() }
-                        }
-                        // 空链/已过期链不算成功：继续下一尝试
-                        val usable = resolved?.takeIf {
-                            it.url.isNotBlank() &&
-                                (it.expiresAt ?: Long.MAX_VALUE) >
-                                System.currentTimeMillis()
-                        }
-                        // 金标冻结：拿到链立刻播停请求，中间没人能否决——
-                        // 不探头、不判死链扣链；加密链交拉流层解密播，
-                        // 明文误报 ekey 由拉流首块分流。播不出是流失败，
-                        // 也不串别的通道（跨平台同曲是另一首候选）。
-                        usable?.let {
-                            resolvedUrl = it
-                            resolvedAttempt = attempt
-                        }
-                        when (resolvedUrl) {
-                            null -> Unit
-                            else -> break
-                        }
-                        failures += "${attempt.channel.label}@${attempt.quality.label}：" +
-                            "暂无可用解析"
-                    } catch (e: TimeoutCancellationException) {
-                        // 通道预算超时 vs 整场被取消（切歌）：后者原样上抛；
-                        // 只有一条尝试时超时原样抛、不套汇总壳
-                        if (!currentCoroutineContext().isActive) throw e
-                        if (attempts.size == 1) throw e
-                        failures += "${attempt.channel.label}@${attempt.quality.label}：超时未返回"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        // 只有一条尝试：原样抛它的失败，不套汇总壳
-                        if (attempts.size == 1) throw e
-                        failures += "${attempt.channel.label}@${attempt.quality.label}：" +
-                            (e.message ?: e.javaClass.simpleName)
-                        // 撞限流立刻停整条计划：继续换通道/降档只会
-                        // 多打网关把限流打狠，退避在网关层不在这里连环试
-                        if (DefinitiveResolveFailure.isRateLimited(e.message)) break
-                        if (DefinitiveResolveFailure.isDefinitive(e.message)) {
-                            prunedChannels += attempt.channel
-                        }
+                val runChannel: suspend () -> PlayUrl? = {
+                    when (channel) {
+                        ResolveChannel.GATEWAY ->
+                            getPlayUrl(song, quality).getOrThrow()
+                        else -> channelProviders
+                            .firstOrNull { it.channel == channel }
+                            ?.resolve(song, quality)
                     }
                 }
-                val playUrl = resolvedUrl ?: run {
+                val budgetMs = channelBudgetMs(channel)
+                val resolved = budgetMs?.let { withTimeout(it) { runChannel() } }
+                    ?: runChannel()
+                val playUrl = resolved?.takeIf { it.url.isNotBlank() } ?: run {
                     logWarn(LogRedactor.redact(
-                            "resolve all-failed platform=${song.source.name} " +
-                                "quality=${quality.name} failures=${failures.joinToString(";")}",
-                        ),
+                        "resolve all-failed platform=${song.source.name} " +
+                            "quality=${quality.name} channel=${channel.name}",
+                    ))
+                    throw ResolveRace.AllFailed(
+                        listOf("${channel.label}：暂无可用解析"),
                     )
-                    throw ResolveRace.AllFailed(failures)
                 }
                 logInfo("resolve ok platform=${song.source.name} " +
                         "actualQuality=${playUrl.quality.name} " +
                         "encrypted=${playUrl.encrypted} " +
-                        "elapsedMs=${System.currentTimeMillis() - chainStartedAt}",
-                )
+                        "elapsedMs=${System.currentTimeMillis() - chainStartedAt}")
                 return ResolvedSource(
                     url = playUrl.url,
                     headers = playUrl.headers,
@@ -302,8 +189,7 @@ abstract class AppModule {
                     backupUrl = playUrl.backupUrl,
                     ekey = playUrl.ekey,
                     actualQuality = playUrl.quality,
-                    // 流失败按出链尝试续走剩余计划，不重打已试过的
-                    attempt = resolvedAttempt ?: attempts.last(),
+                    attempt = ResolveAttempt(channel, quality),
                 )
             }
         }

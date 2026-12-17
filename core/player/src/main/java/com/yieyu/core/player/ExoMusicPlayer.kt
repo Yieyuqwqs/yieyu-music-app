@@ -281,6 +281,9 @@ class ExoMusicPlayer @Inject constructor(
             size > REGISTRY_CAPACITY
     }
 
+    /** 流失败降档后的本曲请求档（金标降档梯子） */
+    private val effectiveQuality = mutableMapOf<String, AudioQuality>()
+
     private val resolver = ResolvingDataSource.Resolver { dataSpec -> resolveFromCache(dataSpec) }
 
     // 拉流恢复旧版口径：DefaultHttpDataSource（不传 OkHttp client），跨协议重定向跟随、
@@ -3528,71 +3531,30 @@ class ExoMusicPlayer @Inject constructor(
         tryCleartextFallback(song, songKey, failedEntry)
             .takeIf { it }?.let { return }
 
-        // 无 attempt 的链不属于原曲计划（本地文件/离线缓存/跨平台候选）：流失败若整计划重走，
-        // 本地/离线会把同一条坏链原样再播一遍、无限自愈且连败计数永不增长。结构上直接收尾判定（跳歌/报错），不重走。
-        val failedAttempt = failedEntry?.attempt
-        val resumePlan = resolveError == null && failedAttempt != null
-        failedAttempt?.takeIf { resumePlan }?.let { attempt ->
-            // 流级失败续走剩余计划一次：坏链先失效，计划从出链尝试
-            // 之后继续（换服务/降质都在计划里），不再逐档重走序列
+        // 金标原样：流失败同通道逐档降质重解析，不跨平台、不串通道；
+        // 解析失败（resolveError 非空）梯子已在通道内部走完，直接收尾
+        Unit.takeIf { resolveError == null }?.let {
             urlResolver.invalidate(songKey, qualityFor(song))
-            updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
-            val outcome = resolveCatching(
-                song,
-                qualityFor(song),
-                force = true,
-                resumeAfter = attempt,
-            )
-            lastResolveError = outcome.error ?: lastResolveError
-            outcome.cached?.let { cached ->
-                aliveCurrent(gen, songKey) ?: return
-                // 实际档位只是缓存条目属性（actualQuality 展示用），不回写决定缓存键的请求档：键恒为请求档，
-                // peek/invalidate 与解析入缓存同口径。离线兜底 file: 不进直链缓存，地址直接带进重建
-                rebuildCurrent(resolvedUrl = cached.url)
-                return
-            }
-        }
-        // 跨平台候选链拉流死了续试队列下一个候选：谁能出声放谁，不一死收尾
-        failedEntry?.takeIf {
-            resolveError == null &&
-                it.actualSource != null && it.actualSource != song.source
-        }?.let {
-            urlResolver.invalidate(songKey, qualityFor(song))
-            val next = try {
-                urlResolver.resolveNextCandidate(song, qualityFor(song))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            next?.let { cached ->
-                aliveCurrent(gen, songKey) ?: return
-                rebuildCurrent(resolvedUrl = cached.url)
-                return
+            var next = degradeQuality(song)
+            while (next != null) {
+                urlResolver.invalidate(songKey, next)
+                updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
+                val outcome = resolveCatching(song, next, force = true)
+                lastResolveError = outcome.error ?: lastResolveError
+                outcome.cached?.let { cached ->
+                    aliveCurrent(gen, songKey) ?: return
+                    rebuildCurrent(resolvedUrl = cached.url)
+                    return
+                }
+                // 明确无链剩余档同样无链，停梯子；加密链例外继续降找明文
+                Unit.takeIf {
+                    !wasEncrypted &&
+                        DefinitiveResolveFailure.isDefinitive(outcome.error)
+                }?.let { next = null } ?: run { next = degradeQuality(song) }
             }
         }
         aliveCurrent(gen, songKey) ?: return
-        // 计划走完仍播不出：跨平台同曲尾部再走一遍（解析失败时已走过
-        // 的靠 claim 名额挡住不重复打），限流时不打候选网关。
-        Unit.takeUnless {
-            DefinitiveResolveFailure.isRateLimited(lastResolveError ?: message)
-        }?.let {
-            urlResolver.invalidate(songKey, qualityFor(song))
-            val cross = try {
-                urlResolver.resolveCrossTail(song, qualityFor(song))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            cross?.let { cached ->
-                aliveCurrent(gen, songKey) ?: return
-                rebuildCurrent(resolvedUrl = cached.url)
-                return
-            }
-        }
-        aliveCurrent(gen, songKey) ?: return
-        // 候选序列已走完，这里只剩收尾：全失败不假播，跳歌或报错停下
+        // 降档梯子走完，这里只剩收尾：全失败不假播，跳歌或报错停下
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)
     }
 
@@ -3730,8 +3692,17 @@ class ExoMusicPlayer @Inject constructor(
 
     private fun keyOf(song: Song): String = "${song.source.name}|${song.id}"
 
-    /** 本曲解析请求档（用户档位经省流量封顶后的口径）。 */
-    private fun qualityFor(song: Song): AudioQuality = requestedQuality()
+    /** 本曲解析请求档：降档梯子写过的用降档档，否则用户档位经省流量封顶。 */
+    private fun qualityFor(song: Song): AudioQuality =
+        effectiveQuality[keyOf(song)] ?: requestedQuality()
+
+    private fun degradeQuality(song: Song): AudioQuality? {
+        val next = AudioQuality.entries
+            .getOrNull(qualityFor(song).ordinal - 1) ?: return null
+        effectiveQuality.takeIf { it.size >= REGISTRY_CAPACITY }?.clear()
+        effectiveQuality[keyOf(song)] = next
+        return next
+    }
 
     private fun requestedQuality(): AudioQuality =
         featureOptions.effectiveQuality(quality, meteredNetwork)

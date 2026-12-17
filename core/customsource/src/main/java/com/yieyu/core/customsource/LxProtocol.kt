@@ -95,12 +95,11 @@ object LxProtocol {
                     ?: want,
             )
         }
-        // 一源一派发（老落雪口径）：脚本内部自己降档回退，宿主再逐档重派
-        // 只会把同档（尤其 128k）重复打多次。只派最高可用档一次。
-        return listOfNotNull((ladder + unknown).firstOrNull())
+        // 金标原样：梯子逐档试，成功即停
+        return (ladder + unknown).take(MAX_LADDER_RUNGS)
     }
 
-    const val MAX_LADDER_RUNGS = 1
+    const val MAX_LADDER_RUNGS = 9
 
     /** 组 musicInfo：id 各形态字段都填归一 id 让脚本取它认的那个，platformAltId
      * 按平台落对字段名，混填会让脚本拿错形态去请求。 */

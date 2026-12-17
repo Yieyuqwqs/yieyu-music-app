@@ -67,10 +67,8 @@ data class ResolvePlan(
                 true -> emptySet()
                 false -> setOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM)
             }
-            val enabled = order.distinct()
-                .filter {
-                    it !in effectiveDisabled && platform.supportsChannel(it)
-                }
+            // 金标原样：只看启用与排序，不拿平台能力门静默换通道
+            val enabled = order.distinct().filter { it !in effectiveDisabled }
             // 用户序取排第一的启用通道；默认序网关→直连→脚本优先，
             // 汽水网关链加密不可播剔除（用户序不受此限）
             val preferred = when (order) {
@@ -78,10 +76,6 @@ data class ResolvePlan(
                     ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
                     ResolveChannel.CUSTOM,
                 ).filter { it in enabled }
-                    .filterNot {
-                        platform == MusicPlatform.QISHUI &&
-                            it == ResolveChannel.GATEWAY
-                    }
                 else -> enabled
             }
             return ResolvePlan(preferred.take(1))

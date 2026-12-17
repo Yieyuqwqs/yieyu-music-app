@@ -32,7 +32,6 @@ class CustomSourceResolver(
         val code = LxProtocol.codeOf(song.source) ?: return null
         val candidates = store.sources.value
             .filter { it.enabled && code in it.musicUrlCodes }
-            .take(MAX_ENABLED_SOURCES)
         candidates.takeIf { it.isEmpty() }?.let { return null }
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         // 每个脚本的最终失败原因都留着：只报最后一个脚本的错，用户
@@ -49,7 +48,7 @@ class CustomSourceResolver(
             )) {
                 is SourceOutcome.Success -> return outcome.playUrl(quality)
                 is SourceOutcome.Failed -> {
-                    dispatchBudget -= LxProtocol.MAX_LADDER_RUNGS
+                    dispatchBudget -= 1
                     failures += "「${source.meta.name}」${outcome.error.message}"
                     // 总预算耗尽：再试别的脚本也没有时间，直接汇总
                     outcome.budgetExhausted.takeIf { it }?.let {

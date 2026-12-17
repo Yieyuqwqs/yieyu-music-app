@@ -218,6 +218,8 @@ class ResolveClient internal constructor(
             }
         }
         var lastError: SourceError? = null
+        // 金标原样：先记下能出链但是加密的那一档，全程没明文才拿它兜底
+        var encryptedFallback: ResolvedPlay? = null
         for (tier in ladder) {
             val resolved = try {
                 attempt(tier)
@@ -226,8 +228,6 @@ class ResolveClient internal constructor(
             } catch (e: WrongResolveKind) {
                 throw e
             } catch (e: SourceError) {
-                // 占位/形态不合法降档也不会变：立即停梯子交上层换候选，不逐档刷
-                e.takeIf { it.definitive }?.let { throw it }
                 // 鉴权/参数错误再降档也没用（与旧串行一致）。403 统一换成可操作文案：QQ/酷狗网关 403 多为卡密提示，引导填网关卡密，
                 // 并给登录直连/自定义源/换源三条路。
                 if (e.isUnauthorized) {
@@ -237,12 +237,7 @@ class ResolveClient internal constructor(
                         e.cause,
                     )
                 }
-                // 400 多为这一档 quality 词不被网关支持：降档继续试，
-                // 不把整条梯子判死（平台不支持/id 空的 400 在进梯子前已抛）
-                if (e.code == 400) {
-                    lastError = e
-                    continue
-                }
+                if (e.code == 400) throw e
                 // 瞬时断连同档已重试一次仍断：网关/网络层面断了，
                 // 降档只会逐档连环打，停梯子如实上抛
                 if (SourceProtocol.isTransientGatewayError(e)) throw e
@@ -252,10 +247,11 @@ class ResolveClient internal constructor(
                 lastError = e
                 continue
             }
-            // 明文与加密链都立即返回：加密链逐档再打多半还是加密（酷狗付费曲
-            // 刷屏实证），快速交上层换通道/换候选，谁能出声放谁。
-            return resolved
+            if (!resolved.encrypted) return resolved
+            encryptedFallback = encryptedFallback ?: resolved
         }
+        // 全程只有加密档：交出去解密播，不扣链不否决
+        encryptedFallback?.let { return it }
         throw lastError ?: SourceError(502, "解析失败")
     }
 
@@ -289,7 +285,7 @@ class ResolveClient internal constructor(
         // 否则 200 的成功响应会被绝对地址判据逐档误杀（见 absoluteGatewayUrl）
         val url = SourceProtocol.absoluteGatewayUrl(base, body.str("url"))
         if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-            throw SourceError(502, "解析服务没返回可用直链（错误占位音频或形态不合法，这首/这档没有可用直链）", definitive = true)
+            throw SourceError(502, "解析服务没返回可用直链（错误占位音频或形态不合法，这首/这档没有可用直链）" )
         }
         // ekey 原样填入：字符串就原样收（含空串/空白），非字符串忽略；
         // 不 trim 不规范化，加密判定仍走 hasEkey 旧口径
@@ -340,7 +336,7 @@ class ResolveClient internal constructor(
             // 按网关地址解析成绝对直链再判占位/形态，200 不再被误杀
             val url = SourceProtocol.absoluteGatewayUrl(base, rawUrl)
             if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-                throw SourceError(502, "网关没返回可用直链（错误占位音频或形态不合法）", definitive = true)
+                throw SourceError(502, "网关没返回可用直链（错误占位音频或形态不合法）" )
             }
             val ext = body["ext"] as? JsonObject
             val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull

@@ -308,16 +308,8 @@ object SourceProtocol {
     fun ladder(requested: AudioQuality, minQuality: AudioQuality?): List<AudioQuality> {
         val floor = minQuality?.ordinal ?: 0
         val start = maxOf(requested.ordinal, floor)
-        val full = (start downTo floor).map { AudioQuality.entries[it] }
-        // 无下限时封顶三档（请求档→320k→128k）：逐档全试是请求放大源头
-        return when (floor) {
-            0 -> listOfNotNull(
-                full.firstOrNull(),
-                full.firstOrNull { it.ordinal <= AudioQuality.HIGH.ordinal },
-                full.lastOrNull(),
-            ).distinct()
-            else -> full
-        }
+        // 金标原样：全档逐档试到 128k
+        return (start downTo floor).map { AudioQuality.entries[it] }
     }
 
     /** 秒播梯子首批：本平台上次真正出明文链的档位低于请求档时，把「请求档 + 上次成功档」并行发——请求档成功照样

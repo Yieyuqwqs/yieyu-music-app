@@ -89,15 +89,15 @@ class ResolvePriorityTest {
                 setOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
             ).channels,
         )
-        // 汽水网关链加密不可播，哔哩/JOOX 无网关映射：直连单路
+        // 金标原样：不拿平台能力门静默换通道，默认只走网关
         for (platform in listOf(
             MusicPlatform.QISHUI,
             MusicPlatform.BILIBILI,
             MusicPlatform.JOOX,
+            MusicPlatform.FANQIE,
         )) {
-            assertEquals(listOf(ResolveChannel.DIRECT), plan(platform).channels)
+            assertEquals(listOf(ResolveChannel.GATEWAY), plan(platform).channels)
         }
-        assertEquals(emptyList<ResolveChannel>(), plan(MusicPlatform.FANQIE).channels)
 
         // 关掉主路通道，下一条能用的顶上当唯一主路
         assertEquals(
@@ -109,11 +109,11 @@ class ResolvePriorityTest {
             plan(MusicPlatform.QQ, setOf(ResolveChannel.GATEWAY)).channels,
         )
         assertEquals(
-            listOf(ResolveChannel.CUSTOM),
+            listOf(ResolveChannel.DIRECT),
             plan(MusicPlatform.NETEASE, setOf(ResolveChannel.GATEWAY)).channels,
         )
         assertEquals(
-            emptyList<ResolveChannel>(),
+            listOf(ResolveChannel.GATEWAY),
             plan(MusicPlatform.QISHUI, setOf(ResolveChannel.DIRECT)).channels,
         )
     }
@@ -184,7 +184,7 @@ class ResolvePriorityTest {
             ).channels,
         )
         assertEquals(
-            emptyList<ResolveChannel>(),
+            listOf(ResolveChannel.DIRECT),
             ResolvePlan.of(
                 ResolveChannel.DEFAULT_ORDER, emptySet(), MusicPlatform.NETEASE,
                 thirdPartyEnabled = false,
