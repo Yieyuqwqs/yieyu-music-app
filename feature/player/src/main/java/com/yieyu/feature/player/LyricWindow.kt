@@ -1,7 +1,14 @@
 package com.yieyu.feature.player
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -18,6 +26,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -31,6 +40,12 @@ import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.LyricLineKind
+import com.yieyu.core.domain.model.LyricScrollAlignRule
+import com.yieyu.core.domain.model.LyricTextAlign
+import com.yieyu.core.domain.model.MiniLyricHeightMode
+import com.yieyu.core.domain.model.MiniLyricSwitchAnim
+import com.yieyu.core.domain.model.MiniLyricVerticalAlign
+import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.ui.InterludeDots
@@ -42,21 +57,23 @@ import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricOriginalText
 import com.yieyu.core.ui.LyricTypeScale
 import com.yieyu.core.ui.LyricWordUi
+import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.activeLineIndex
 import com.yieyu.core.ui.lyricEntrance
-import com.yieyu.core.ui.lyricRippleDelayMs
 import com.yieyu.core.ui.lyricFocusLayer
+import com.yieyu.core.ui.lyricOffsetPositionMs
+import com.yieyu.core.ui.lyricRippleDelayMs
 import com.yieyu.core.ui.lyricTap
-import com.yieyu.core.ui.lyricTypeScale
 import com.yieyu.core.ui.lyricWordColors
-import com.yieyu.core.ui.lyricWindowCenterPx
 import com.yieyu.core.ui.rememberBackingSegments
 import com.yieyu.core.ui.rememberFurigana
 import com.yieyu.core.ui.rememberLyricDisplay
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.rememberPinyinLine
 
-/** 播放页滚动歌词窗：当前行居中高亮，逐字平滑上色。 */
+/** 播放页迷你歌词窗：迷你参数组全接这里，与沉浸歌词互不影响。
+ * 迷你动效折进 settings 副本经 CompositionLocal 下传，渲染层（含逐字/焦点层/
+ * 显示策略子组件）统一读 settings.*，不另开参数通道。 */
 @Composable
 fun LyricWindow(
     lyric: Lyric,
@@ -64,16 +81,53 @@ fun LyricWindow(
     modifier: Modifier = Modifier,
     height: Dp = 150.dp,
     onLineClick: ((Long) -> Unit)? = null,
-    /** 双击歌词切播放/暂停；设置关掉时不挂双击手势 */
+    /** 双击歌词切播放/暂停；迷你双击开关关掉时不挂双击手势 */
     onDoubleTapToggle: (() -> Unit)? = null,
     /** 歌手名（合唱双色判定用） */
     artist: String = "",
 ) {
     val tokens = LocalYieYuTokens.current
+    val settings = remember(tokens.settings) {
+        tokens.settings.miniLyricWindowSettings()
+    }
+    CompositionLocalProvider(
+        LocalYieYuTokens provides tokens.copy(settings = settings),
+    ) {
+        LyricWindowBody(
+            lyric = lyric,
+            positionState = positionState,
+            modifier = modifier,
+            height = height,
+            onLineClick = onLineClick,
+            onDoubleTapToggle = onDoubleTapToggle,
+            artist = artist,
+        )
+    }
+}
+
+@Composable
+private fun LyricWindowBody(
+    lyric: Lyric,
+    positionState: State<Long>,
+    modifier: Modifier,
+    height: Dp,
+    onLineClick: ((Long) -> Unit)?,
+    onDoubleTapToggle: (() -> Unit)?,
+    artist: String,
+) {
+    val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    val typeScale = settings.lyricTypeScale()
+    val mini = settings.miniLyric
+    val typeScale = miniLyricTypeScale(settings)
     val lyricFontFamily = rememberLyricFontFamily(settings)
-    val lines = lyric.lines
+    // 排序与沉浸/底栏对齐：源数据乱序时当前行二分/跟随不串行（稳定排序）
+    val lines = remember(lyric.lines) { lyricWindowSortedLines(lyric.lines) }
+    // 全局偏移与沉浸/底栏同一口径：当前行/间奏/逐字共用偏移时钟
+    val offsetPositionState = remember(positionState, settings.lyricGlobalOffsetMs) {
+        derivedStateOf {
+            lyricOffsetPositionMs(positionState.value, settings.lyricGlobalOffsetMs)
+        }
+    }
 
     when {
         lines.isEmpty() -> {
@@ -96,15 +150,15 @@ fun LyricWindow(
     val uiLines = remember(lines) {
         lines.map { LyricLineUi(it.timeMs, it.text, it.translation, it.roma) }
     }
-    // 显隐/顺序/注音/助唱/高亮/双击与沉浸歌词同一策略
+    // 显隐/顺序/注音/助唱/高亮/双击走折叠后的迷你设置
     val display = rememberLyricDisplay(uiLines, artist)
-    val activeIndex by remember(uiLines) {
-        derivedStateOf { activeLineIndex(uiLines, positionState.value) }
+    val activeIndex by remember(uiLines, offsetPositionState) {
+        derivedStateOf { activeLineIndex(uiLines, offsetPositionState.value) }
     }
     // 全表哈希作键（与沉浸歌词同口径）：只用首行时，不同歌首行
     // 相同会串用上一首的跟随状态与滚动位置
     val lyricKey = remember(lines) { lines.hashCode() }
-    val showInterlude by remember(lines, activeIndex) {
+    val showInterlude by remember(lines, activeIndex, offsetPositionState) {
         derivedStateOf {
             val nextLine = lines.getOrNull(activeIndex + 1)
             val currentLine = lines.getOrNull(activeIndex)
@@ -113,101 +167,207 @@ fun LyricWindow(
                     LyricTiming.wordEndMs(last.startMs, last.durationMs, null)
                 } ?: nextLine?.timeMs
             }
-            LyricTiming.isInterlude(positionState.value, currentEndMs, nextLine?.timeMs)
+            LyricTiming.isInterlude(
+                offsetPositionState.value, currentEndMs, nextLine?.timeMs,
+            )
         }
     }
-    // 前奏/间奏槽位恒高，见沉浸歌词同口径：只改透明度不推行
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
-    // 当前行锚定窗口中心 + 偏移%（按窗口高）：锚点偏移 =
-    // 锚点 - 当前行中心，首/末行同样可锚定，不靠内边距够中心。
+    val activeLine = lines.getOrNull(activeIndex)
+    // 自适应高度随当前句副行（翻译/音译/假名）增减
+    val auxLineCount = listOf(
+        activeLine?.translation
+            ?.takeIf { LyricLineKind.TRANSLATION in display.lineKinds },
+        activeLine?.roma?.takeIf { LyricLineKind.ROMA in display.lineKinds },
+    ).count { it != null } + listOf(0, 1)[
+        (settings.lyricFuriganaMode != LyricFuriganaMode.OFF &&
+            activeLine?.roma != null).compareTo(false)
+    ]
+    val windowHeight = lyricWindowHeightDp(
+        settings = settings,
+        manualHeightDp = height.value,
+        auxLineCount = auxLineCount,
+    ).dp
     val density = LocalDensity.current
-    val viewportPx = with(density) { height.toPx() }
-    val desiredCenterPx = lyricWindowCenterPx(
-        viewportPx = viewportPx,
-        offsetPercent = settings.lyricCenterOffsetPercent,
-    )
+    val viewportPx = with(density) { windowHeight.toPx() }
+    // 垂直对齐决定当前行锚点落窗内上/中/下
+    val desiredCenterPx = viewportPx *
+        lyricWindowAnchorFraction(mini.verticalAlign)
     var manualScrolling by remember(lyricKey) { mutableStateOf(false) }
     val browsingClear = manualScrolling && settings.lyricBrowseClearEnabled
 
-    Box(modifier = modifier.fillMaxWidth().height(height)) {
-        LyricAnchorColumn(
-            linesKey = lyricKey,
-            lineCount = lines.size,
-            activeIndex = activeIndex,
-            anchorPx = desiredCenterPx,
-            viewportPx = viewportPx,
-            estimatedLinePx = with(density) { 36.dp.toPx() },
-            preludeHeightPx = with(density) { 18.dp.toPx() },
-            itemSpacingPx = 0f,
-            animationEnabled = settings.lyricAnimationEnabled,
-            scrollDurationMs = settings.lyricScrollDurationMs,
-            staggerEnabled = settings.lyricStaggerScrollEnabled,
-            staggerDelayMs = settings.lyricStaggerDelayMs,
-            modifier = Modifier.fillMaxWidth().height(height)
-                .lyricEntrance(lyricKey, surface = "window"),
-            onManualScrollingChanged = { manualScrolling = it },
-            preludeContent = {
-                Box(
-                    Modifier.fillMaxWidth().height(18.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val preludeAlpha by animateFloatAsState(
-                        targetValue = when {
-                            showInterlude && activeIndex < 0 -> 1f
-                            else -> 0f
-                        },
-                        animationSpec = tween(300),
-                        label = "window-prelude-dots",
-                    )
-                    Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
-                        InterludeDots(color = tokens.accent)
+    when {
+        mini.onlyCurrentLine -> {
+            val currentOnLineClick by rememberUpdatedState(onLineClick)
+            val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
+            Box(
+                modifier = modifier.fillMaxWidth().height(windowHeight),
+                contentAlignment = when (mini.verticalAlign) {
+                    MiniLyricVerticalAlign.TOP -> Alignment.TopCenter
+                    MiniLyricVerticalAlign.CENTER -> Alignment.Center
+                    MiniLyricVerticalAlign.BOTTOM -> Alignment.BottomCenter
+                },
+            ) {
+                // 只显当前句：切换动画按迷你单句档（关/淡入淡出/上下滑动）
+                AnimatedContent(
+                    targetState = activeIndex,
+                    transitionSpec = {
+                        val motion = miniLyricSwitchMotion(mini.switchAnim)
+                        val spec = tween<Float>(motion.durationMs)
+                        val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                            motion.durationMs,
+                        )
+                        (fadeIn(
+                            animationSpec = spec,
+                            initialAlpha = when {
+                                motion.fade -> 0f
+                                else -> 1f
+                            },
+                        ) + slideInVertically(slideSpec) {
+                            (it * motion.slideFraction).toInt()
+                        }) togetherWith (fadeOut(
+                            animationSpec = spec,
+                            targetAlpha = when {
+                                motion.fade -> 0f
+                                else -> 1f
+                            },
+                        ) + slideOutVertically(slideSpec) {
+                            -(it * motion.slideFraction).toInt()
+                        })
+                    },
+                    label = "mini-lyric-switch",
+                ) { index ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        lines.getOrNull(index)?.let { line ->
+                            LyricWindowLineItem(
+                                line = line,
+                                displayText = display.displayText(index, line.text),
+                                display = display,
+                                voice = display.voiceAt(index),
+                                isActive = true,
+                                distance = 0,
+                                positionState = offsetPositionState,
+                                typeScale = typeScale,
+                                fontFamily = lyricFontFamily,
+                                holdRadius = false,
+                                instantRadius = false,
+                                browsingClear = false,
+                                onSeek = onLineClick?.let {
+                                    { currentOnLineClick?.invoke(line.timeMs) }
+                                },
+                                onDoubleTapToggle = doubleTapToggle?.let {
+                                    { currentDoubleTap?.invoke() }
+                                },
+                            )
+                        }
+                        // 间奏呼吸点恒占槽位：只改透明度不推行、自适应高度不跳
+                        Box(
+                            Modifier.fillMaxWidth().height(18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val dotsAlpha by animateFloatAsState(
+                                targetValue = when {
+                                    showInterlude && index == activeIndex -> 1f
+                                    else -> 0f
+                                },
+                                animationSpec = tween(300),
+                                label = "window-only-current-dots",
+                            )
+                            Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
+                                InterludeDots(color = tokens.accent)
+                            }
+                        }
                     }
                 }
-            },
-        ) { index, manual, programmatic ->
-            val line = lines[index]
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val currentOnLineClick by rememberUpdatedState(onLineClick)
-                val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
-                LyricWindowLineItem(
-                    line = line,
-                    displayText = display.displayText(index, line.text),
-                    display = display,
-                    voice = display.voiceAt(index),
-                    isActive = index == activeIndex,
-                    distance = kotlin.math.abs(index - activeIndex),
-                    positionState = positionState,
-                    typeScale = typeScale,
-                    fontFamily = lyricFontFamily,
-                    holdRadius = manual,
-                    instantRadius = programmatic,
-                    browsingClear = browsingClear,
-                    onSeek = onLineClick?.let {
-                        remember(line.timeMs) {
-                            { currentOnLineClick?.invoke(line.timeMs) }
+            }
+        }
+        else -> Box(modifier = modifier.fillMaxWidth().height(windowHeight)) {
+            LyricAnchorColumn(
+                linesKey = lyricKey,
+                lineCount = lines.size,
+                activeIndex = activeIndex,
+                anchorPx = desiredCenterPx,
+                viewportPx = viewportPx,
+                estimatedLinePx = with(density) {
+                    typeScale.windowActiveSp.sp.toPx() * typeScale.lineSpacing +
+                        settings.lyricLineSpacingDp.dp.toPx()
+                },
+                preludeHeightPx = with(density) { 18.dp.toPx() },
+                itemSpacingPx = 0f,
+                animationEnabled = settings.lyricAnimationEnabled,
+                scrollDurationMs = settings.lyricScrollDurationMs,
+                staggerEnabled = settings.lyricStaggerScrollEnabled,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                modifier = Modifier.fillMaxWidth().height(windowHeight)
+                    .lyricEntrance(lyricKey, surface = "window"),
+                onManualScrollingChanged = { manualScrolling = it },
+                preludeContent = {
+                    Box(
+                        Modifier.fillMaxWidth().height(18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val preludeAlpha by animateFloatAsState(
+                            targetValue = when {
+                                showInterlude && activeIndex < 0 -> 1f
+                                else -> 0f
+                            },
+                            animationSpec = tween(300),
+                            label = "window-prelude-dots",
+                        )
+                        Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
+                            InterludeDots(color = tokens.accent)
                         }
-                    },
-                    onDoubleTapToggle = doubleTapToggle?.let {
-                        remember { { currentDoubleTap?.invoke() } }
-                    },
-                )
-                // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位并入行高会让锚点对齐的行中心偏上半个槽位；零高溢出绘制，
-                // 只淡入淡出不推行
-                Box(
-                    Modifier.fillMaxWidth().height(0.dp),
-                    contentAlignment = Alignment.TopCenter,
+                    }
+                },
+            ) { index, manual, programmatic ->
+                val line = lines[index]
+                Column(
+                    horizontalAlignment = lyricWindowRowAlignment(
+                        settings = settings,
+                        voice = display.voiceAt(index),
+                    ),
                 ) {
-                    val dotsAlpha by animateFloatAsState(
-                        targetValue = when {
-                            showInterlude && index == activeIndex -> 1f
-                            else -> 0f
+                    val currentOnLineClick by rememberUpdatedState(onLineClick)
+                    val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
+                    LyricWindowLineItem(
+                        line = line,
+                        displayText = display.displayText(index, line.text),
+                        display = display,
+                        voice = display.voiceAt(index),
+                        isActive = index == activeIndex,
+                        distance = kotlin.math.abs(index - activeIndex),
+                        positionState = offsetPositionState,
+                        typeScale = typeScale,
+                        fontFamily = lyricFontFamily,
+                        holdRadius = manual,
+                        instantRadius = programmatic,
+                        browsingClear = browsingClear,
+                        onSeek = onLineClick?.let {
+                            remember(line.timeMs) {
+                                { currentOnLineClick?.invoke(line.timeMs) }
+                            }
                         },
-                        animationSpec = tween(300),
-                        label = "window-interlude-dots",
+                        onDoubleTapToggle = doubleTapToggle?.let {
+                            remember { { currentDoubleTap?.invoke() } }
+                        },
                     )
-                    Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                        InterludeDots(color = tokens.accent)
+                    // 间奏呼吸点不占布局高（同沉浸歌词）：零高溢出绘制，只淡入淡出不推行
+                    Box(
+                        Modifier.fillMaxWidth().height(0.dp),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        val dotsAlpha by animateFloatAsState(
+                            targetValue = when {
+                                showInterlude && index == activeIndex -> 1f
+                                else -> 0f
+                            },
+                            animationSpec = tween(300),
+                            label = "window-interlude-dots",
+                        )
+                        Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
+                            InterludeDots(color = tokens.accent)
+                        }
                     }
                 }
             }
@@ -282,11 +442,8 @@ private fun LyricWindowLineItem(
         DuetVoice.SECOND -> display.secondVoiceColor
     }
     val currentColor = voiceColor
-    val lineAlign = when (voice) {
-        DuetVoice.FIRST -> TextAlign.Start
-        DuetVoice.SECOND -> TextAlign.End
-        DuetVoice.BOTH -> TextAlign.Center
-    }
+    val lineAlign = lyricWindowTextAlign(settings, voice)
+    val rowAlignment = lyricWindowRowAlignment(settings, voice)
     val furigana = rememberFurigana(displayText, line.roma, display.furiganaMode)
     val mainText = furigana?.mainText ?: displayText
     val backingSegments = rememberBackingSegments(
@@ -299,21 +456,26 @@ private fun LyricWindowLineItem(
     }
 
     Column(
-        horizontalAlignment = when (voice) {
-            DuetVoice.FIRST -> Alignment.Start
-            DuetVoice.SECOND -> Alignment.End
-            DuetVoice.BOTH -> Alignment.CenterHorizontally
-        },
+        horizontalAlignment = rowAlignment,
         modifier = Modifier
             .fillMaxWidth()
             .lyricTap(onSeek = onSeek, onDoubleTapToggle = onDoubleTapToggle)
-            // 焦点层（模糊+alpha+缩放一个 graphicsLayer）放 padding 外层
+            // 焦点层（迷你距离模糊+alpha+缩放一个 graphicsLayer）放 padding 外层
             .lyricFocusLayer(
                 distance = distance,
                 alpha = alpha,
                 scale = scale,
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
+            )
+            // 迷你当前行背景高亮（折叠进 settings 后与沉浸同口径）
+            .background(
+                color = when {
+                    isActive && settings.lyricCurrentLineHighlightEnabled ->
+                        tokens.accent.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                },
+                shape = YieYuShapes.medium,
             )
             .padding(
                 start = when (voice) {
@@ -324,8 +486,9 @@ private fun LyricWindowLineItem(
                     DuetVoice.FIRST -> 56.dp
                     else -> 8.dp
                 },
-                top = (3.5f * typeScale.lineSpacing).dp,
-                bottom = (3.5f * typeScale.lineSpacing).dp,
+                // 迷你行间距上下各半
+                top = (settings.lyricLineSpacingDp / 2f).dp,
+                bottom = (settings.lyricLineSpacingDp / 2f).dp,
             ),
     ) {
         // 原词/翻译/罗马音按用户顺序渲染，关掉的种类不在表里；
@@ -333,16 +496,12 @@ private fun LyricWindowLineItem(
         display.lineKinds.forEach { kind ->
             when (kind) {
                 LyricLineKind.ORIGINAL -> Column(
-                    horizontalAlignment = when (voice) {
-                        DuetVoice.FIRST -> Alignment.Start
-                        DuetVoice.SECOND -> Alignment.End
-                        DuetVoice.BOTH -> Alignment.CenterHorizontally
-                    },
+                    horizontalAlignment = rowAlignment,
                 ) {
                     pinyin?.let { text ->
                         Text(
                             text = text,
-                            fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                            fontSize = typeScale.romaSp.sp,
                             fontFamily = fontFamily,
                             color = tokens.onBackground.copy(
                                 alpha = when {
@@ -355,12 +514,12 @@ private fun LyricWindowLineItem(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    // 振假名按模式贴在原词上方/下方；无注音数据整行不出现
+                    // 振假名按迷你模式贴在原词上方/下方；无注音数据整行不出现
                     when (display.furiganaMode) {
                         LyricFuriganaMode.ABOVE -> furigana?.let { annotation ->
                             LyricFuriganaText(
                                 annotation = annotation.annotation,
-                                fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                                fontSize = typeScale.romaSp.sp,
                                 lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
                                 fontFamily = fontFamily,
                                 color = tokens.onBackground.copy(alpha = 0.75f),
@@ -384,7 +543,7 @@ private fun LyricWindowLineItem(
                             else -> voiceColor.copy(alpha = 0.8f)
                         },
                         backingColor = display.secondVoiceColor,
-                        // 字号恒定：当前行放大只走 graphicsLayer 缩放，
+                        // 迷你主词字号原样生效；当前行放大只走 graphicsLayer 缩放，
                         // 改字号会改行高、跟随再反向校正 = 回跳
                         fontSize = typeScale.windowActiveSp.sp,
                         lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
@@ -397,7 +556,7 @@ private fun LyricWindowLineItem(
                         LyricFuriganaMode.BELOW -> furigana?.let { annotation ->
                             LyricFuriganaText(
                                 annotation = annotation.annotation,
-                                fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                                fontSize = typeScale.romaSp.sp,
                                 lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
                                 fontFamily = fontFamily,
                                 color = tokens.onBackground.copy(alpha = 0.75f),
@@ -410,7 +569,7 @@ private fun LyricWindowLineItem(
                 LyricLineKind.TRANSLATION -> line.translation?.let { text ->
                     Text(
                         text = text,
-                        fontSize = (typeScale.translationSp - 3f).coerceAtLeast(10f).sp,
+                        fontSize = typeScale.translationSp.sp,
                         fontFamily = fontFamily,
                         color = tokens.onBackground.copy(
                             alpha = when {
@@ -426,7 +585,7 @@ private fun LyricWindowLineItem(
                 LyricLineKind.ROMA -> line.roma?.let { text ->
                     Text(
                         text = text,
-                        fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                        fontSize = typeScale.romaSp.sp,
                         fontFamily = fontFamily,
                         color = tokens.onBackground.copy(
                             alpha = when {
@@ -441,5 +600,121 @@ private fun LyricWindowLineItem(
                 }
             }
         }
+    }
+}
+
+/** 迷你参数折进 settings 副本：渲染层只读 settings.* 就全吃到，
+ * 与全屏歌词互不影响（全局偏移/字体/逐字两色仍共用）。 */
+internal fun ThemeSettings.miniLyricWindowSettings(): ThemeSettings {
+    val mini = miniLyric.normalized()
+    return copy(
+        miniLyric = mini,
+        // 迷你动效自带开关组，不受全屏动效总开关牵连
+        lyricAnimationEnabled = true,
+        lyricDoubleTapToggleEnabled = mini.doubleTapToggleEnabled,
+        lyricFuriganaMode = mini.furiganaMode,
+        lyricBackingMarkerEnabled = mini.backingMarkerEnabled,
+        lyricTextAlign = mini.textAlign,
+        lyricScrollAlignRule = LyricScrollAlignRule.FOLLOW,
+        lyricFontSizeSp = mini.mainFontSizeSp,
+        lyricLineSpacingDp = mini.lineSpacingDp,
+        lyricCurrentLineHighlightEnabled = mini.currentLineHighlightEnabled,
+        lyricWordFeatherEnabled = mini.wordFeatherEnabled,
+        lyricWordFeatherWidthPercent = mini.wordFeatherWidthPercent,
+        lyricWordWaveEnabled = mini.wordWaveEnabled,
+        lyricStaggerScrollEnabled = mini.staggerScrollEnabled,
+        lyricScrollDurationMs = mini.scrollDurationMs,
+        lyricStaggerDelayMs = mini.staggerDelayMs,
+        lyricDepthBlurEnabled = mini.depthBlurEnabled,
+        lyricDepthBlurMaxDp = mini.depthBlurMaxDp,
+        lyricBlurDistanceLines = mini.blurDistanceLines,
+        lyricBrowseClearEnabled = mini.multiSelectClearEnabled,
+    )
+}
+
+/** 歌词窗排序与沉浸/底栏对齐（稳定排序，同刻行保源顺序） */
+internal fun lyricWindowSortedLines(lines: List<LyricLine>): List<LyricLine> =
+    lines.sortedBy { it.timeMs }
+
+/** 迷你字号原样：主词/辅助不经全屏派生比例打折 */
+internal fun miniLyricTypeScale(settings: ThemeSettings): LyricTypeScale {
+    val mini = settings.miniLyric.normalized()
+    return LyricTypeScale(
+        immersiveSp = mini.mainFontSizeSp,
+        windowActiveSp = mini.mainFontSizeSp,
+        windowInactiveSp = mini.mainFontSizeSp,
+        translationSp = mini.auxFontSizeSp,
+        romaSp = mini.auxFontSizeSp,
+        lineSpacing = settings.lyricLineSpacing,
+    )
+}
+
+/** 单句切换动效参数（纯逻辑，AnimatedContent 只管执行） */
+internal data class MiniLyricSwitchMotion(
+    val durationMs: Int,
+    val slideFraction: Float,
+    val fade: Boolean,
+)
+
+internal fun miniLyricSwitchMotion(
+    anim: MiniLyricSwitchAnim,
+): MiniLyricSwitchMotion = when (anim) {
+    MiniLyricSwitchAnim.OFF -> MiniLyricSwitchMotion(0, 0f, fade = false)
+    MiniLyricSwitchAnim.FADE -> MiniLyricSwitchMotion(280, 0f, fade = true)
+    MiniLyricSwitchAnim.SLIDE -> MiniLyricSwitchMotion(320, 1f, fade = true)
+}
+
+/** 垂直对齐 → 当前行锚点在窗高中的位置比例 */
+internal fun lyricWindowAnchorFraction(
+    verticalAlign: MiniLyricVerticalAlign,
+): Float = when (verticalAlign) {
+    MiniLyricVerticalAlign.TOP -> 0.25f
+    MiniLyricVerticalAlign.CENTER -> 0.5f
+    MiniLyricVerticalAlign.BOTTOM -> 0.75f
+}
+
+/** 高度模式：手动恒用调用方高度；自适应只显当前句时随主/副行增减，
+ * 多行滚动自适应仍占满调用方高度（滚动窗需要视口）。 */
+internal fun lyricWindowHeightDp(
+    settings: ThemeSettings,
+    manualHeightDp: Float,
+    auxLineCount: Int,
+): Float {
+    val mini = settings.miniLyric.normalized()
+    val typeScale = miniLyricTypeScale(settings)
+    val autoHeightDp = typeScale.windowActiveSp * typeScale.lineSpacing +
+        auxLineCount.coerceAtLeast(0) * typeScale.translationSp *
+        typeScale.lineSpacing + mini.lineSpacingDp + 18f
+    return when {
+        mini.heightMode == MiniLyricHeightMode.MANUAL || !mini.onlyCurrentLine ->
+            manualHeightDp
+        else -> autoHeightDp
+    }
+}
+
+/** 对齐：合唱声部恒左/右，其余跟迷你文字对齐 */
+internal fun lyricWindowTextAlign(
+    settings: ThemeSettings,
+    voice: DuetVoice,
+): TextAlign = when (voice) {
+    DuetVoice.FIRST -> TextAlign.Start
+    DuetVoice.SECOND -> TextAlign.End
+    DuetVoice.BOTH -> when (settings.lyricTextAlign) {
+        LyricTextAlign.LEFT -> TextAlign.Start
+        LyricTextAlign.CENTER -> TextAlign.Center
+        LyricTextAlign.RIGHT -> TextAlign.End
+    }
+}
+
+internal fun lyricWindowRowAlignment(
+    settings: ThemeSettings,
+    voice: DuetVoice,
+): Alignment.Horizontal = when (voice) {
+    DuetVoice.FIRST -> Alignment.Start
+    DuetVoice.SECOND -> Alignment.End
+    DuetVoice.BOTH -> when (settings.lyricTextAlign) {
+        LyricTextAlign.LEFT -> Alignment.Start
+        LyricTextAlign.CENTER -> Alignment.CenterHorizontally
+        LyricTextAlign.RIGHT -> Alignment.End
     }
 }

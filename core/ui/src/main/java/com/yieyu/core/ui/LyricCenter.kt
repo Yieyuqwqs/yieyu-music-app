@@ -105,6 +105,10 @@ fun lyricAnchorOffsetPx(
     (anchorPx - (activeTopPx + activeHeightPx / 2f)).toDouble(),
 ).toFloat()
 
+/** 全局歌词偏移统一口径：沉浸/歌词窗/底栏三处共用，正=歌词提前 */
+fun lyricOffsetPositionMs(positionMs: Long, globalOffsetMs: Int): Long =
+    positionMs + globalOffsetMs
+
 /** ripple 延迟：距当前行越远越晚出发，封顶 5 步不拖沓 */
 fun lyricRippleDelayMs(
     distance: Int,

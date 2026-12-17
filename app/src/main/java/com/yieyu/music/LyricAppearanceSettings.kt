@@ -1672,12 +1672,6 @@ private fun LyricIntSlider(
 
 // ------------------------------------------------------------ 文案策略表
 
-private fun LyricLineKind.uiHint(): String = when (this) {
-    LyricLineKind.ORIGINAL -> "歌词原文行"
-    LyricLineKind.TRANSLATION -> "歌词源带译文时显示，没有译文的歌不生成"
-    LyricLineKind.ROMA -> "日韩曲等带音译时显示，没有音译的歌不显示"
-}
-
 /** 预览样例的排版参数：原词为主行，翻译/罗马音为副行 */
 private data class LyricPreviewMeta(
     val sample: String,

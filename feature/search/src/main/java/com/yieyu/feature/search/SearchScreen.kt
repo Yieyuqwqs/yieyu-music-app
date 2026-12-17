@@ -73,6 +73,7 @@ import com.yieyu.core.domain.model.CatalogEntry
 import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.CoverImage
@@ -127,6 +128,16 @@ private data class SearchSectionSpec(
     val content: @Composable () -> Unit,
 )
 
+/** 搜索结果滚动保留键：平台 + 类型 + 已搜查询词三者定一份结果的身份。
+ * 换平台/换类型/换词都是另一份列表，各记各的滚动位置，不串到新结果中段；
+ * 回到同一份结果（进详情返回、切 Tab 返回）仍恢复原位置。用已搜词不用输入框
+ * 词：改词未提交时旧结果还挂着，键不能先变把旧列表位置丢了。 */
+internal fun searchResultsScrollKey(
+    platform: MusicPlatform,
+    kind: SearchKind,
+    searchedKeyword: String,
+): String = "search:results:${platform.name}:${kind.name}:${searchedKeyword.trim()}"
+
 @Composable
 fun SearchScreen(
     state: SearchUiState,
@@ -176,13 +187,15 @@ fun SearchScreen(
         sheetSong = song
     }
 
-    // 滚动位置按语义键保留：进详情/切 Tab 返回不回顶部（见 rememberRetainedLazyListState）
+    // 滚动位置按语义键保留：键带平台/类型/已搜词（见 searchResultsScrollKey）；
+    // 结果未加载（当前类型为空）时 itemCount 传 null 不钳制，保留位置等结果回来
+    // 再判，免得空列表那一帧把位置钳到顶部丢掉（见 retainedClampTarget）
     val listState = rememberRetainedLazyListState(
-        "search:results",
-        itemCount = when (state.kind) {
+        searchResultsScrollKey(state.platform, state.kind, state.searchedKeyword),
+        itemCount = (when (state.kind) {
             SearchKind.SONG -> state.songs.size
             else -> state.catalogEntries.size
-        } + 1,
+        } + 1).takeUnless { state.currentKindEmpty },
     )
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)

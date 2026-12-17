@@ -1,5 +1,6 @@
 package com.yieyu.music
 
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -119,7 +120,7 @@ private fun groupTitleEn(zh: String): String = when (zh) {
     else -> zh
 }
 
-private data class SettingsEntry(
+internal data class SettingsEntry(
     val page: SettingsPage,
     val subtitle: String,
     val keywords: String,
@@ -131,12 +132,12 @@ private data class SettingsEntry(
     val titleEnOverride: String? = null,
 )
 
-private data class SettingsGroup(
+internal data class SettingsGroup(
     val title: String,
     val entries: List<SettingsEntry>,
 )
 
-private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
+internal val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
     SettingsGroup(
         "通用与个性化",
         listOf(
@@ -149,7 +150,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.THEME,
                 "",
-                "主题 背景图 相册选图 文件选图 强调色 深色文字 模糊 遮罩 玻璃 动态取色 预设",
+                "主题 背景图 导入背景图 导入 动态壁纸 视频壁纸 动图壁纸 清除背景 清除背景图 " +
+                    "相册选图 文件选图 强调色 深色文字 模糊 遮罩 玻璃 动态取色 预设",
                 Icons.Filled.Palette,
             ),
             SettingsEntry(
@@ -166,7 +168,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.PLAYBACK,
                 "",
-                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 均衡 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
+                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 空气感 均衡 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
@@ -256,7 +258,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.RESOLVER,
                 "",
-                "夜雨解析 API URL API_KEY 卡密 网关 自定义音源 JS 脚本 优先级",
+                "夜雨解析 内置服务 自定义网关 API URL API_KEY 卡密 网关 自定义音源 JS 脚本 导入脚本 导入 优先级",
                 Icons.Filled.Extension,
             ),
         ),
@@ -267,7 +269,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.LOCAL_MUSIC,
                 "",
-                "本地音乐 扫描 目录 文件",
+                "本地音乐 扫描 目录 文件 导入",
                 Icons.Filled.LibraryMusic,
             ),
             SettingsEntry(
@@ -279,7 +281,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.CACHE,
                 "",
-                "缓存 清理 占用 字体 视频壁纸 背景图 崩溃日志 封面缓存 搜索历史",
+                "缓存 清理 占用 字体 视频壁纸 动态壁纸 背景图 清除背景 清除背景图 清除视频壁纸 崩溃日志 封面缓存 搜索历史",
                 Icons.Filled.Storage,
             ),
             SettingsEntry(
@@ -652,9 +654,13 @@ private fun SettingsSubPageScaffold(
 
 // 子页共用小组件（SettingsSubPages.kt 用）
 
+/** 空标题段不渲染：标题空白时整段标题行不出，不留一截空距 */
+internal fun settingsSectionTitleVisible(text: String): Boolean = text.isNotBlank()
+
 @Composable
 internal fun SettingsSectionTitle(text: String) {
     val tokens = LocalYieYuTokens.current
+    settingsSectionTitleVisible(text).takeUnless { it }?.let { _ -> return }
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall,
@@ -838,4 +844,25 @@ internal fun formatSettingsBytes(bytes: Long): String {
         unit = next
     }
     return String.format(java.util.Locale.US, "%.1f %s", value, unit)
+}
+
+/**
+ * 设置页错误文案唯一收口：Toast/就近消息只给人话（发生了什么 + 下一步），
+ * 技术原文（异常消息/类名/堆栈）只进 logcat 供排查，绝不拼给用户看。
+ * runCatching 护住 Log：单测环境没有 logcat，不能让记日志把错误处理本身打崩。
+ */
+internal fun settingsErrorMessage(
+    humanMessage: String,
+    error: Throwable? = null,
+    detail: String? = null,
+): String {
+    runCatching {
+        Log.w(
+            "YieyuSettings",
+            listOfNotNull(humanMessage, detail?.takeIf { it.isNotBlank() })
+                .joinToString(" | "),
+            error,
+        )
+    }
+    return humanMessage
 }

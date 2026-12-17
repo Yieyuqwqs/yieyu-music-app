@@ -60,6 +60,7 @@ import com.yieyu.core.player.NowPlayingLyric
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricWordUi
+import com.yieyu.core.ui.lyricOffsetPositionMs
 import com.yieyu.core.ui.rememberCoverColor
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.wordedText
@@ -134,6 +135,14 @@ private fun MiniPlayer(
     // 圆封面黑胶旋转（与播放页大圆同一实现）：跟真实播放转/停，没出声不转不假播，角度只在下面
     // graphicsLayer 里读，逐帧不重组整条迷你条；切歌不重置，盘面连续转过换图瞬间。
     val coverRotation = rememberCoverRotation(state.isPlaying)
+    // 底栏样子不动，只给歌词行叠全局偏移（与沉浸/歌词窗同一口径）；
+    // 进度线仍读原始时钟，不跟着偏移
+    val lyricGlobalOffsetMs = tokens.settings.lyricGlobalOffsetMs
+    val lyricPositionState = remember(smoothPosition, lyricGlobalOffsetMs) {
+        derivedStateOf {
+            lyricOffsetPositionMs(smoothPosition.value, lyricGlobalOffsetMs)
+        }
+    }
 
     // 真透明条：不走 GlassSurface——模糊采样本身就是一层与背景不一致的毛玻璃色块（饱和度还被抬高），描边又勾出框，
     // tint 再透明也读作「有底」。
@@ -314,7 +323,7 @@ private fun MiniPlayer(
                         lyricSnapshotFlow = lyricSnapshotFlow,
                         songKey = songKey,
                         artist = state.song?.artist.orEmpty(),
-                        positionState = smoothPosition,
+                        positionState = lyricPositionState,
                     )
                 }
                 // 上一首禁用规则与播放页统一：hasPrevious 为准

@@ -426,7 +426,10 @@ class SettingsViewModel @Inject constructor(
                 refreshCacheUsage()
             }
             .onFailure {
-                showMessage("清空失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.URL_CACHE)
+                showMessage(
+                    settingsErrorMessage("播放链接缓存没清空，稍后再试一次", it),
+                    anchor = SettingsMessageAnchor.URL_CACHE,
+                )
             }
     }
 
@@ -479,7 +482,10 @@ class SettingsViewModel @Inject constructor(
                 cacheUsage = snapshot.cacheUsage,
             )
         }.onFailure {
-            showMessage("保存失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
+            showMessage(
+                settingsErrorMessage("没保存上：检查填的内容再点应用", it),
+                anchor = SettingsMessageAnchor.API,
+            )
         }
     }
 
@@ -500,7 +506,10 @@ class SettingsViewModel @Inject constructor(
                 )
             }
             .onFailure {
-                showMessage("恢复默认失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
+                showMessage(
+                    settingsErrorMessage("没恢复成内置夜雨解析，稍后再试一次", it),
+                    anchor = SettingsMessageAnchor.API,
+                )
             }
     }
 
@@ -513,7 +522,10 @@ class SettingsViewModel @Inject constructor(
         catching {
             persistResolverInputs(snapshot)
         }.onFailure {
-            showMessage("保存输入失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
+            showMessage(
+                settingsErrorMessage("输入没保存上，连接测试没开始：检查填的内容再试", it),
+                anchor = SettingsMessageAnchor.API,
+            )
             return
         }
         _state.update { it.copy(testingConnection = true) }
@@ -527,9 +539,11 @@ class SettingsViewModel @Inject constructor(
                 // 1) 搜索
                 val searched = catching { netease.search("夜航星", 1, 1).songs.firstOrNull() }
                 val sample = searched.getOrNull()
-                val searchError = searched.exceptionOrNull()?.message ?: "无结果"
                 val searchText = sample?.let { "✓ 搜索（拿到样本 id=${it.id}）" }
-                    ?: "✗ 搜索：$searchError"
+                    ?: settingsErrorMessage(
+                        "✗ 搜索：没搜到样本，检查网络再试",
+                        searched.exceptionOrNull(),
+                    )
 
                 // 2) 取链 + 3) 直链可播
                 val chainText = sample?.let { found ->
@@ -546,7 +560,10 @@ class SettingsViewModel @Inject constructor(
                             "·加密".takeIf { resolved.encrypted }.orEmpty() + "）"
                         "$head · ${resolver.probeStream(resolved.url)}"
                     }.getOrElse { error ->
-                        "✗ 取链：${error.message ?: "未知错误"}"
+                        settingsErrorMessage(
+                            "✗ 取链：没取到播放地址，检查夜雨解析/自定义网关和网络再试",
+                            error,
+                        )
                     }
                 } ?: "— 取链/直链：缺样本，跳过"
 
@@ -579,7 +596,10 @@ class SettingsViewModel @Inject constructor(
                     }
                     .onFailure { error ->
                         refreshReadOnly(
-                            message = "✗ 拉取失败：${error.message ?: "未知错误"}",
+                            message = settingsErrorMessage(
+                                "✗ 远程配置没拉下来，检查网络再试",
+                                error,
+                            ),
                             anchor = SettingsMessageAnchor.REMOTE,
                         )
                     }
@@ -612,7 +632,9 @@ class SettingsViewModel @Inject constructor(
                 showMessage(
                     result.fold(
                         onSuccess = { "已清理缓存与搜索历史（下载文件未动）" },
-                        onFailure = { "清理失败：${it.message ?: "未知错误"}" },
+                        onFailure = {
+                            settingsErrorMessage("缓存没清理干净，稍后再试一次", it)
+                        },
                     ),
                     anchor = SettingsMessageAnchor.CACHE,
                 )
@@ -656,7 +678,9 @@ class SettingsViewModel @Inject constructor(
                             "已删除 $count 个已完成下载文件".takeIf { count > 0 }
                                 ?: "没有已完成的下载可删"
                         },
-                        onFailure = { "删除失败：${it.message ?: "未知错误"}" },
+                        onFailure = {
+                            settingsErrorMessage("已完成下载没删掉，稍后再试一次", it)
+                        },
                     ),
                     anchor = SettingsMessageAnchor.CACHE,
                 )

@@ -438,10 +438,11 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
                 checked = state.pauseOnNoisy,
                 onChange = viewModel::onPauseOnNoisy,
             ),
-            SettingRow.Title(id = "playback.effects.title", text = "音效（EQ / 混响 / 环绕）"),
+            SettingRow.Title(id = "playback.effects.title", text = "音效（EQ / 混响 / 环绕 / 空气感）"),
             SettingRow.Note(
                 id = "playback.effects.note",
-                text = "EQ、混响、环绕、Vinyl、Hi-Res 在播放页调音面板调，参数已持久化，" +
+                text = "EQ、混响、环绕、Vinyl、Hi-Res 在播放页调音面板调；" +
+                    "空气感在播放页「更多 → 音效」里调。参数已持久化，" +
                     "重启 App 自动恢复（HRTF 除外，见下）。这里只显示当前状态，不重复放一套开关。",
             ),
             SettingRow.Info(
@@ -913,8 +914,10 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             SettingRow.Toggle(
                 id = "resolver.total.toggle",
                 title = "启用第三方解析",
-                hint = "关闭后夜雨解析与自定义源脚本均不参与播放地址解析，" +
-                    "个人登录直连不受影响",
+                hint = listOf(
+                    "正在使用你填的自定义网关，内置夜雨解析不会覆盖它",
+                    "夜雨解析 · 内置服务已启用，打开就能用，不用填地址和密钥",
+                )[state.builtInGateway.compareTo(false)],
                 checked = appPrefs.thirdPartyResolveEnabled,
                 onChange = { value ->
                     AppPrefs.update { it.copy(thirdPartyResolveEnabled = value) }
@@ -1172,16 +1175,22 @@ private fun CustomSourceSectionGuard() {
             ).customSourceStore()
             null
         } catch (e: Exception) {
-            e.message ?: e.javaClass.simpleName
+            settingsErrorMessage(
+                "自定义音源暂时打不开，点重试再试；上面的夜雨解析与优先级不受影响。",
+                e,
+            )
         } catch (e: LinkageError) {
-            e.message ?: e.javaClass.simpleName
+            settingsErrorMessage(
+                "自定义音源暂时打不开，点重试再试；上面的夜雨解析与优先级不受影响。",
+                e,
+            )
         }
     }
     SettingRows(
         listOf(
             SettingRow.Note(
                 id = "customsource.error.note",
-                text = "自定义音源暂时打不开：$error。上面的解析服务与优先级不受影响。",
+                text = error.orEmpty(),
                 visible = error != null,
             ),
             SettingRow.Action(
@@ -1212,7 +1221,8 @@ private fun ResolvePrioritySection(
 
     // 拖拽期状态用显式 State 持有：手势回调在 pointerInput 里读
     // .value 永远是最新值，不被组合期捕获的旧值坑
-    val expandedState = remember { mutableStateOf<ResolveChannel?>(null) }
+    // 默认展开夜雨解析：第一屏就看到内置服务与自定义网关字段，不藏在按钮后面
+    val expandedState = remember { mutableStateOf<ResolveChannel?>(ResolveChannel.GATEWAY) }
     val draggingState = remember { mutableStateOf<ResolveChannel?>(null) }
     val dragOffsetState = remember { mutableFloatStateOf(0f) }
     val previewOrderState = remember { mutableStateOf(appPrefs.resolveOrder) }
@@ -1448,10 +1458,10 @@ private fun ResolvePrioritySection(
                             ),
                         ) {
                             Text(
-                                when (expandedState.value) {
-                                    channel -> "脚本设置 · 收起"
-                                    else -> "脚本设置 · 展开"
-                                },
+                                resolveExpandButtonLabel(
+                                    channel,
+                                    expanded = expandedState.value == channel,
+                                ),
                             )
                         }
                     }
@@ -1483,7 +1493,28 @@ private fun ResolvePrioritySection(
         else -> Unit
     }
     (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size).takeIf { it }?.let { _ ->
+        Text(
+            text = ALL_RESOLVE_CHANNELS_OFF_WARNING,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
+}
+
+/** 三通道全关警告：在线歌取不到链是必然结果，当场明说，不让用户对着放不出的歌猜 */
+internal const val ALL_RESOLVE_CHANNELS_OFF_WARNING: String =
+    "三个解析通道都关了：在线歌曲取不到播放地址（本地/已下载歌曲不受影响）。" +
+        "至少打开一个通道才能播在线歌。"
+
+/** 展开按钮名按通道说全：网关行展开的是自定义网关字段，不叫「脚本设置」 */
+internal fun resolveExpandButtonLabel(channel: ResolveChannel, expanded: Boolean): String {
+    val labels = when (channel) {
+        ResolveChannel.GATEWAY -> listOf("自定义网关 · 展开", "自定义网关 · 收起")
+        ResolveChannel.CUSTOM -> listOf("脚本设置 · 展开", "脚本设置 · 收起")
+        ResolveChannel.DIRECT -> listOf("直连设置 · 展开", "直连设置 · 收起")
+    }
+    return labels[expanded.compareTo(false)]
 }
 
 /** 解析通道条目文案：标题/说明/平台标注与真实支持对齐，不编造 */
@@ -1878,7 +1909,12 @@ private fun CachePage(
     val limitOptions = listOf(0, 100, 300, 500, 1024)
     SettingRows(
         listOf(
-            SettingRow.Title(id = "cache.usage.title", text = "缓存占用"),
+            // 占用还没统计出来时整段不渲染，不留一个孤标题
+            SettingRow.Title(
+                id = "cache.usage.title",
+                text = "缓存占用",
+                visible = usage != null,
+            ),
             SettingRow.Custom(id = "cache.usage.custom", visible = usage != null) {
                 usage?.let { current ->
                     SettingRows(
@@ -2042,7 +2078,10 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
             }
             busy = false
             message = "备份已导出".takeIf { result.isSuccess }
-                ?: "导出失败：${result.exceptionOrNull()?.message}"
+                ?: settingsErrorMessage(
+                    "备份没导出成功：换个位置或检查存储空间再试",
+                    result.exceptionOrNull(),
+                )
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -2067,7 +2106,10 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
             busy = false
             result.onSuccess { preview = it }
                 .onFailure {
-                    message = it.message ?: "导入失败"
+                    message = settingsErrorMessage(
+                        "这个文件读不了或不是备份文件，换一个备份文件再试",
+                        it,
+                    )
                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
         }
@@ -2157,7 +2199,13 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                                     } ?: "已覆盖恢复备份"
                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 }
-                                .onFailure { message = it.message ?: "导入失败" }
+                                .onFailure {
+                                    message = settingsErrorMessage(
+                                        "备份没恢复成功：本机数据没动，重新导入再试",
+                                        it,
+                                    )
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                }
                         },
                     )
                 }
@@ -2384,10 +2432,6 @@ internal fun UpdateCheckSection(currentVersionName: String) {
                 "有新版本 ${r.tag}（当前 $currentVersionName）",
                 style = MaterialTheme.typography.bodyMedium,
                 color = LocalYieYuTokens.current.accent,
-            )
-            SettingRows(
-                listOf(
-                ),
             )
             Button(onClick = {
                 runCatching {

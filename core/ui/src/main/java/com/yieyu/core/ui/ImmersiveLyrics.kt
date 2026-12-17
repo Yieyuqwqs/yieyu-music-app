@@ -84,7 +84,9 @@ fun ImmersiveLyrics(
 
     // 全局偏移叠加在播放位置上（正=歌词提前）：当前行/间奏/逐字共用同一偏移时钟
     val offsetPositionState = remember(positionState, settings.lyricGlobalOffsetMs) {
-        derivedStateOf { positionState.value + settings.lyricGlobalOffsetMs }
+        derivedStateOf {
+            lyricOffsetPositionMs(positionState.value, settings.lyricGlobalOffsetMs)
+        }
     }
     val sortedLines = remember(lines) { lines.sortedBy { it.timeMs } }
     val display = rememberLyricDisplay(sortedLines, artist)

@@ -1,5 +1,6 @@
 package com.yieyu.feature.player
 
+import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.mvi.Reducer
 
 /** 纯函数：不碰播放器、不碰网络 */
@@ -7,9 +8,12 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
     override fun reduce(current: PlayerUiState, intent: PlayerIntent): PlayerUiState = when (intent) {
         is PlayerIntent.PlaybackUpdated -> {
+            val newSongKey = intent.playback.currentSong
+                ?.let { "${it.source.name}|${it.id}" }
             val songChanged = current.song?.let { "${it.source.name}|${it.id}" } !=
-                intent.playback.currentSong?.let { "${it.source.name}|${it.id}" } ||
+                newSongKey ||
                 current.song == null && intent.playback.currentSong != null
+            val pending = current.pendingLyric
             current.copy(
                 song = intent.playback.currentSong,
                 isPlaying = intent.playback.isPlaying,
@@ -28,7 +32,16 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 isQualitySwitching = intent.playback.isQualitySwitching,
                 dataSaverActive = intent.playback.dataSaverActive,
                 dataSaverQuality = intent.playback.dataSaverQuality,
+                // 切歌先清旧歌词不串歌；早到暂存正好是新歌的就直接启用
+                lyric = when {
+                    newSongKey != null && pending?.songKey == newSongKey ->
+                        pending.lyric
+                    songChanged -> Lyric.EMPTY
+                    else -> current.lyric
+                },
                 lyricFailed = current.lyricFailed && !songChanged,
+                // 暂存只等它那首歌：切到别处即作废，不留过期歌词
+                pendingLyric = pending.takeUnless { songChanged },
                 gain = intent.playback.gain,
                 isFavorite = current.isFavorite && !songChanged,
                 speed = intent.playback.speed,
@@ -87,9 +100,20 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             )
         }
 
-        is PlayerIntent.LyricLoaded ->
-            current.takeIf { intent.songKey == it.songKey() }
-                ?.let { it.copy(lyric = intent.lyric, lyricFailed = false) } ?: current
+        is PlayerIntent.LyricLoaded -> when {
+            intent.songKey != null && intent.songKey == current.songKey() ->
+                current.copy(
+                    lyric = intent.lyric,
+                    lyricFailed = false,
+                    pendingLyric = current.pendingLyric
+                        .takeUnless { it.songKey == intent.songKey },
+                )
+            // 早到（切歌状态还没跟上）先暂存，等 PlaybackUpdated 切到它再启用，不丢
+            intent.songKey != null -> current.copy(
+                pendingLyric = PendingLyric(intent.songKey, intent.lyric),
+            )
+            else -> current
+        }
 
         is PlayerIntent.LyricFailed ->
             current.takeIf { intent.songKey == it.songKey() }

@@ -10,14 +10,18 @@ import androidx.compose.runtime.remember
 @Composable
 fun rememberRetainedLazyListState(key: String, itemCount: Int? = null): LazyListState {
     val state = remember(key) { RetainedListStates.stateFor(key) }
-    itemCount?.let { count ->
-        LaunchedEffect(state, count) {
-            count.takeIf { it > 0 && state.firstVisibleItemIndex >= it }
-                ?.let { state.scrollToItem(it - 1) }
-        }
+    LaunchedEffect(state, itemCount) {
+        retainedClampTarget(state.firstVisibleItemIndex, itemCount)
+            ?.let { state.scrollToItem(it) }
     }
     return state
 }
+
+/** 保留位置越界时钳到哪一项；null = 不钳制。[itemCount] 为 null 表示列表还没
+ * 加载出来（结果在途/未搜），此时拿空列表的长度钳制只会把保留位置打回顶部，
+ * 必须等真实条数回来再判；条数为 0 同理没有可钳的目标。位置在界内也不动。 */
+internal fun retainedClampTarget(firstVisibleItemIndex: Int, itemCount: Int?): Int? =
+    itemCount?.takeIf { it > 0 && firstVisibleItemIndex >= it }?.let { it - 1 }
 
 private object RetainedListStates {
 

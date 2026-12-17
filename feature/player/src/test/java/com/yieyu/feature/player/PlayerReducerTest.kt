@@ -150,5 +150,61 @@ class PlayerReducerTest {
         assertEquals(AudioQuality.HIGH, next.actualQuality)
     }
 
+    @Test
+    fun playbackUpdated_songChange_clearsOldLyric() {
+        val oldLyric = com.yieyu.core.domain.model.Lyric(
+            listOf(com.yieyu.core.domain.model.LyricLine(0L, "旧歌词")),
+        )
+        val state = initial.copy(song = song("1"), lyric = oldLyric)
+        val sameSong = PlayerReducer.reduce(
+            state,
+            PlayerIntent.PlaybackUpdated(PlaybackState(currentSong = song("1"))),
+        )
+        assertEquals(oldLyric, sameSong.lyric)
+        val next = PlayerReducer.reduce(
+            state,
+            PlayerIntent.PlaybackUpdated(PlaybackState(currentSong = song("2"))),
+        )
+        assertTrue(next.lyric.lines.isEmpty())
+    }
+
+    @Test
+    fun lyricLoaded_earlyArrival_stashedThenAppliedOnSongChange() {
+        val lyric = com.yieyu.core.domain.model.Lyric(
+            listOf(com.yieyu.core.domain.model.LyricLine(0L, "新歌词")),
+        )
+        val state = initial.copy(song = song("1"))
+        val stashed = PlayerReducer.reduce(
+            state,
+            PlayerIntent.LyricLoaded("NETEASE|2", lyric),
+        )
+        // 还没切过去：不渲染早到歌词，只暂存
+        assertTrue(stashed.lyric.lines.isEmpty())
+        assertEquals(lyric, stashed.pendingLyric?.lyric)
+        val applied = PlayerReducer.reduce(
+            stashed,
+            PlayerIntent.PlaybackUpdated(PlaybackState(currentSong = song("2"))),
+        )
+        assertEquals(lyric, applied.lyric)
+        assertEquals(null, applied.pendingLyric)
+    }
+
+    @Test
+    fun pendingLyric_droppedWhenSwitchingElsewhere() {
+        val lyric = com.yieyu.core.domain.model.Lyric(
+            listOf(com.yieyu.core.domain.model.LyricLine(0L, "暂存歌词")),
+        )
+        val stashed = PlayerReducer.reduce(
+            initial.copy(song = song("1")),
+            PlayerIntent.LyricLoaded("NETEASE|2", lyric),
+        )
+        val next = PlayerReducer.reduce(
+            stashed,
+            PlayerIntent.PlaybackUpdated(PlaybackState(currentSong = song("3"))),
+        )
+        assertTrue(next.lyric.lines.isEmpty())
+        assertEquals(null, next.pendingLyric)
+    }
+
     private fun song(id: String) = Song(id = id, title = "title-$id", artist = "artist")
 }

@@ -126,10 +126,12 @@ class AppearanceViewModel @Inject constructor(
             try {
                 when (val result = backgroundStore.importDetailed(uri)) {
                     is BackgroundImportResult.Failure -> {
-                        val detail = result.detail?.takeIf { it.isNotBlank() }
+                        // 分类文案已是人话；技术 detail 只进 logcat，不拼给用户
                         showMessage(
-                            result.failure.userMessage +
-                                ("（$detail）".takeIf { detail != null } ?: ""),
+                            settingsErrorMessage(
+                                result.failure.userMessage,
+                                detail = result.detail,
+                            ),
                         )
                         onResult(false)
                     }
@@ -180,7 +182,9 @@ class AppearanceViewModel @Inject constructor(
             } catch (e: Throwable) {
                 // repository 落盘等任何一步抛错都要给用户可见反馈，
                 // 以前只有 try-finally，异常直接崩/无声，busy 还看似卡死
-                showMessage("背景图导入失败：${e.message ?: e.javaClass.simpleName}，请重试或改用文件选图")
+                showMessage(
+                    settingsErrorMessage("背景图没导入成功，请重试或改用文件选图", e),
+                )
                 onResult(false)
             } finally {
                 _busy.value = false
@@ -214,9 +218,9 @@ class AppearanceViewModel @Inject constructor(
             backgroundStore.deleteIfOurs(old.backgroundImagePath)
             backgroundVideoStore.deleteIfOurs(old.backgroundVideoPath)
             backgroundVideoStore.deleteIfOurs(old.backgroundVideoPosterPath)
-            showMessage("已清除背景")
+            showMessage("已清除背景图与视频壁纸")
         } catch (e: Throwable) {
-            showMessage("清除背景失败：${e.message ?: e.javaClass.simpleName}")
+            showMessage(settingsErrorMessage("背景图与视频壁纸没清除成功，稍后再试一次", e))
         }
     }
 
@@ -255,7 +259,7 @@ class AppearanceViewModel @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 showMessage(
-                    "视频壁纸导入失败：${e.message ?: e.javaClass.simpleName}",
+                    settingsErrorMessage("视频壁纸没导入成功，换一个视频再试", e),
                 )
             } finally {
                 _busy.value = false
@@ -283,7 +287,7 @@ class AppearanceViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                showMessage("提取主色失败：${e.message ?: e.javaClass.simpleName}")
+                showMessage(settingsErrorMessage("没提取到主色，换一张背景图再试", e))
             } finally {
                 _busy.value = false
             }
@@ -735,7 +739,10 @@ fun AppearanceSettingsSection(
                 onChange = viewModel::setBackgroundDriftEnabled,
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(
                     onClick = { launchPhotoPicker() },
                     enabled = !busy,
@@ -772,7 +779,7 @@ fun AppearanceSettingsSection(
                     TextButton(
                         onClick = viewModel::clearBackground,
                         enabled = !busy,
-                    ) { Text("清除") }
+                    ) { Text(CLEAR_BACKGROUND_LABEL) }
                 }
             }
             Text(
@@ -1024,6 +1031,9 @@ private fun AppearanceSwitch(
         CapsuleSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
+
+/** 清除按钮写全名：这一按同时清背景图和视频壁纸，不写含糊的「清除」 */
+internal const val CLEAR_BACKGROUND_LABEL: String = "清除背景图与视频壁纸"
 
 private fun percent(value: Float): String = "${(value * 100).toInt()}%"
 

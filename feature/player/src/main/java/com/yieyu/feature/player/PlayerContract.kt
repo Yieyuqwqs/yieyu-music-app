@@ -28,6 +28,8 @@ data class PlayerUiState(
     val lyric: Lyric = Lyric.EMPTY,
     /** 当前曲歌词加载失败（同曲不自动重试，界面给手动重试入口） */
     val lyricFailed: Boolean = false,
+    /** 早到歌词暂存：歌词先于切歌状态到达时先存这，切到对应歌再启用 */
+    val pendingLyric: PendingLyric? = null,
     /** 播放模式 */
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     /** 音质档位 */
@@ -192,6 +194,9 @@ data class PlayerUiState(
 
     val hasMedia: Boolean get() = song != null
 }
+
+/** 早到暂存的歌词（带所属歌的 key，启用前不渲染） */
+data class PendingLyric(val songKey: String, val lyric: Lyric)
 
 sealed interface PlayerIntent : MviIntent {
     data object TogglePlay : PlayerIntent

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -139,6 +140,7 @@ import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SpectrumStyle
+import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.ui.ArtistAlbumText
 import com.yieyu.core.ui.CapsuleChip
@@ -467,6 +469,17 @@ fun PlayerScreen(
         (showLyrics && controlsVisible).takeIf { it }?.let {
             delay(3_000)
             controlsVisible = false
+        }
+    }
+    // 播放错误原文只进内部日志且先脱敏（直链/卡密/cookie 不落 logcat），界面只显示人话表文案
+    LaunchedEffect(state.error) {
+        state.error?.let { raw ->
+            runCatching {
+                Log.w(
+                    LogRedactor.PLAYBACK_LOG_TAG,
+                    LogRedactor.redact("player error shown: $raw"),
+                )
+            }
         }
     }
     // 出错/歌词失败时唤回控制区，错误行不能藏在隐藏层里
@@ -1087,6 +1100,7 @@ private fun CoverBottomControls(
                 },
         ) {
             StatusSlot(
+                error = state.error,
                 lyricFailed = state.lyricFailed,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
@@ -1159,6 +1173,7 @@ private fun LyricsBottomControls(
     ) {
         Column {
             StatusSlot(
+                error = state.error,
                 lyricFailed = state.lyricFailed,
                 speed = state.speed,
                 pitchSemitones = state.pitchSemitones,
@@ -2211,9 +2226,54 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
     AudioQuality.FLAC, AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> "无损"
 }
 
-/** 状态行固定高度槽：错误/歌词失败/播放工具状态三选一，出现与消失都不改变布局尺寸（不挤压封面、不抖）。 */
+/** 播放错误人话表：标记组 -> 给用户看的话，顺序即优先级（已跳过/音质/恢复这类场景话先于
+ * 通用分类）。原文可能带直链、通道明细、异常类名，一律不回显——只认标记、只出表内文案；
+ * 没命中任何标记也只给一句兜底人话，绝不把原文透传到界面。 */
+private val PLAYBACK_ERROR_HUMAN_TABLE: List<Pair<List<String>, String>> = listOf(
+    listOf("已跳过") to "这首没播成，已跳到下一首",
+    listOf("音质切换") to "音质切换没成功",
+    listOf("恢复播放") to "上次的播放没恢复上",
+    listOf("加密") to "拿到的是加密音频，这首暂时播不出，换低一档音质再试",
+    listOf("试听") to "这首只有试听片段，完整版暂时拿不到",
+    listOf("vip", "付费", "会员") to "这首需要会员才能播",
+    listOf("版权", "下架", "地区", "copyright", "region") to
+        "这首受版权或地区限制，暂时播不了",
+    listOf(
+        "过于频繁", "请求频繁", "请求过快", "稍后再试", "冷却中",
+        "429", "too many requests", "rate limit",
+    ) to "请求太频繁了，稍等一会儿再试",
+    listOf(
+        "403", "401", "卡密", "鉴权", "未授权", "不支持匿名",
+        "unauthorized", "forbidden",
+    ) to "解析服务没通过验证，检查设置里的解析配置",
+    listOf(
+        "timeout", "timed out", "超时", "unknownhost",
+        "unable to resolve host", "网络", "连接失败", "connection",
+        "ssl", "握手", "socket", "unreachable", "断网",
+    ) to "网络不太顺畅，检查网络后重试",
+    listOf(
+        "decoding", "decoder", "解码", "unsupported", "格式不支持",
+        "parsing", "extractor",
+    ) to "这首的音频格式暂时播不了",
+    listOf(
+        "404", "not found", "不存在", "找不到", "取不到",
+        "没有可用", "无可用", "占位音频", "没有直链", "无直链",
+    ) to "没找到这首的播放地址",
+)
+
+/** 播放错误原文 -> 人话；无错误（null/空白）返回 null，界面据此不占错误行。 */
+internal fun playbackErrorHumanText(raw: String?): String? =
+    raw?.takeIf { it.isNotBlank() }?.let { text ->
+        val lower = text.lowercase()
+        PLAYBACK_ERROR_HUMAN_TABLE
+            .firstOrNull { (markers, _) -> markers.any { it in lower } }
+            ?.second ?: "这首没播成"
+    }
+
+/** 状态行固定高度槽：播放错误/歌词失败/播放工具状态三选一，出现与消失都不改变布局尺寸（不挤压封面、不抖）。 */
 @Composable
 private fun StatusSlot(
+    error: String?,
     lyricFailed: Boolean,
     speed: Float,
     pitchSemitones: Int,
@@ -2226,13 +2286,26 @@ private fun StatusSlot(
 ) {
     val tokens = LocalYieYuTokens.current
     Box(
-        // 错误时允许长高到 3 行：通道明细（哪条超时/被拒）必须看得全， 2 行截断等于没报。平时预留高随屏高自适应（矮屏 0、
+        // 错误时允许长高：人话文案最长两行要看得全。平时预留高随屏高自适应（矮屏 0、
         // 高屏 16），空槽不再挤压封面；真有状态时槽体长高，只在那一刻移位。
         modifier = Modifier.fillMaxWidth()
             .heightIn(min = reservedHeight, max = 64.dp),
         contentAlignment = Alignment.Center,
     ) {
-        when {
+        // 播放错误优先于歌词失败：先让人能重试播放，歌词失败行等错误清掉再露
+        playbackErrorHumanText(error)?.let { human ->
+            TextButton(
+                onClick = { onIntent(PlayerIntent.Retry) },
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text(
+                    "$human · 点按重试",
+                    color = tokens.onBackgroundVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                )
+            }
+        } ?: when {
             lyricFailed -> TextButton(
                 onClick = { onIntent(PlayerIntent.RetryLyric) },
                 modifier = Modifier.height(48.dp),

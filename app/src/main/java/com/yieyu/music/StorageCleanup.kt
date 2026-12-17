@@ -152,11 +152,13 @@ class StorageCleanupViewModel @Inject constructor(
 
     private fun act(successMessage: String, block: () -> Boolean) {
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { block() }.getOrDefault(false)
-            }
-            _message.value = successMessage.takeIf { ok }
-                ?: "没能完成，文件可能正被占用"
+            val result = withContext(Dispatchers.IO) { runCatching { block() } }
+            _message.value = successMessage.takeIf { result.getOrDefault(false) }
+                ?: settingsErrorMessage(
+                    "没能完成：文件可能正被占用，稍后再试一次",
+                    result.exceptionOrNull(),
+                    detail = successMessage,
+                )
             refresh()
         }
     }
@@ -242,9 +244,9 @@ fun StorageCleanupSection(
 
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
-    SettingsSectionTitle("字体占用")
     val current = usage
     current?.let { current ->
+        SettingsSectionTitle("字体占用")
         (current.fonts.isEmpty() && current.fontPartBytes == 0L).takeIf { it }?.let { _ ->
             SettingsNote("还没有下载字体（默认系统字体不占空间）")
         }
@@ -278,14 +280,15 @@ fun StorageCleanupSection(
         }
         SettingsInfoRow("字体合计", formatSettingsBytes(current.fontBytes))
 
-        SettingsSectionTitle("背景与视频壁纸占用")
-        (current.wallpaperBytes == 0L).takeIf { it }?.let { _ ->
-        }
+        (current.wallpaperBytes > 0 || current.orphanThemeCount > 0)
+            .takeIf { it }?.let { _ ->
+                SettingsSectionTitle("背景与视频壁纸占用")
+            }
         (current.backgroundImageBytes > 0).takeIf { it }?.let { _ ->
             StorageRow(
                 title = "背景图",
                 detail = formatSettingsBytes(current.backgroundImageBytes),
-                actionLabel = "清除",
+                actionLabel = "清除背景图",
                 onAction = {
                     pending = PendingCleanup(
                         "清除背景图？",
@@ -299,7 +302,7 @@ fun StorageCleanupSection(
                 title = "视频壁纸",
                 detail = "视频 ${formatSettingsBytes(current.videoWallpaperBytes)}" +
                     " · 首帧海报 ${formatSettingsBytes(current.videoPosterBytes)}",
-                actionLabel = "清除",
+                actionLabel = "清除视频壁纸",
                 onAction = {
                     pending = PendingCleanup(
                         "清除视频壁纸？",
@@ -323,9 +326,9 @@ fun StorageCleanupSection(
             )
         }
 
-        SettingsSectionTitle("崩溃日志占用")
-        (current.crashLogCount == 0).takeIf { it }?.let { _ ->
-        } ?: StorageRow(
+        (current.crashLogCount > 0).takeIf { it }?.let { _ ->
+            SettingsSectionTitle("崩溃日志占用")
+            StorageRow(
                 title = "崩溃日志",
                 detail = "${current.crashLogCount} 份 · " +
                     formatSettingsBytes(current.crashLogBytes),
@@ -337,6 +340,7 @@ fun StorageCleanupSection(
                     ) { viewModel.clearCrashLogs() }
                 },
             )
+        }
     } ?: SettingsNote("正在统计…")
 
     message?.let { text ->
