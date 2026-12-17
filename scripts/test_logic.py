@@ -5978,12 +5978,14 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
 
     def test_first_playable_url_stops_all_requests(self):
         # 夜雨定死：拿到能播的链接立刻播、停止请求别的平台。
-        # 明文链首链即停；加密链先验真实字节头（687 真机：酷狗全绿
-        # 加密链交播放器播不出、恢复链回头刷网易云），头是真音频才停，
-        # 不是音频只作兜底继续计划，不把死链交播放器。
+        # 明文链首链即停；加密链验真实字节头分流：真音频摘 ekey
+        # 明文播，非音频带 ekey 解密播，都停请求不回头刷别的平台；
+        # 没 ekey 解不开才作兜底继续计划。
         app = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertIn("probeEncryptedHead", app)
         self.assertIn("sniffHead", app)
+        self.assertIn("link.copy(ekey = null)", app)
+        self.assertIn("link.takeIf { !it.ekey.isNullOrBlank() }", app)
         # 拿到链立刻播：落地/切歌不预解析下一首打别的平台，
         # 无缝确保只在曲尾窗口（ticker）触发。
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
@@ -5997,6 +5999,29 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         client = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
                         "network/source/ResolveClient.kt")
         self.assertIn("return resolved", client)
+
+
+    def test_encrypted_chain_decrypts_in_datasource(self):
+        # ekey 加密流解密接线：UrlResolver 按 URL 登记 ekey，三处播放器
+        # 传 ekeyFor，DataSource 读路径按绝对偏移就地解密（seek 对齐）。
+        resolver = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                          "core/player/playback/UrlResolver.kt")
+        self.assertIn("fun ekeyFor(url: String)", resolver)
+        self.assertIn("ekeyByUrl[entry.url] = ekey", resolver)
+        header = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                        "core/player/audio/HeaderAwareDataSources.kt")
+        self.assertIn("Qmc2Decryptor.fromEkey(it)", header)
+        self.assertIn("decryptor?.decrypt(buffer, offset, count, readPosition)", header)
+        self.assertIn("readPosition = dataSpec.position", header)
+        for rel in ("ExoMusicPlayer.kt", "DjPlayer.kt", "DualEarPlayer.kt"):
+            src = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player" / rel)
+            self.assertIn("ekeyFor = { uri -> urlResolver.ekeyFor(uri.toString()) }", src, rel)
+        decryptor = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                           "core/player/audio/Qmc2Decryptor.kt")
+        self.assertIn("MAP_MAX_KEY = 300", decryptor)
+        self.assertIn("SEGMENT = 5_120L", decryptor)
+        self.assertIn("QQMusic EncV2,Key:", decryptor)
+
 
 
 if __name__ == "__main__":

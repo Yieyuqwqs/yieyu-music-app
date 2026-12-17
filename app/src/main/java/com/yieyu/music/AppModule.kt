@@ -287,14 +287,16 @@ abstract class AppModule {
                                 (it.expiresAt ?: Long.MAX_VALUE) >
                                 System.currentTimeMillis()
                         }
-                        // 谁能出声放谁：明文首链立刻播停请求；加密链先验
-                        // 真实字节头，真音频（ekey 误报）立刻播，非音频是
-                        // 死链只作兜底继续计划，探不到不堵首链。
+                        // 谁能出声放谁：明文首链立刻播停请求；加密链验真实
+                        // 字节头分流：真音频是 ekey 误报、摘掉 ekey 明文播，
+                        // 非音频带 ekey 就加密流解密播（不再当死链回头请求
+                        // 别的平台），没 ekey 解不开才作兜底继续计划。
                         val playable = usable?.let { link ->
                             link.takeUnless { it.encrypted }
                                 ?: when (probeEncryptedHead(link)) {
-                                    false -> null
-                                    else -> link
+                                    true -> link.copy(ekey = null)
+                                    false -> link.takeIf { !it.ekey.isNullOrBlank() }
+                                    null -> link
                                 }
                         }
                         if (usable != null) {
@@ -302,7 +304,10 @@ abstract class AppModule {
                                 resolvedUrl = it
                                 resolvedAttempt = attempt
                             }
-                            resolvedUrl?.let { break }
+                            when (resolvedUrl) {
+                                null -> Unit
+                                else -> break
+                            }
                             deadLinkFallback = deadLinkFallback ?: usable
                             deadLinkAttempt = deadLinkAttempt ?: attempt
                             prunedChannels += attempt.channel

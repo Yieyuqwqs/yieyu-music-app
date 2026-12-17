@@ -420,6 +420,15 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun backupUrlFor(url: String): String? = backupByUrl[url]
 
+    /** 直链 → ekey（加密流解密按 URL 取，只在内存旁表走，不落盘不进日志） */
+    private val ekeyByUrl = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > CAPACITY * 2
+    }
+
+    @Synchronized
+    fun ekeyFor(url: String): String? = ekeyByUrl[url]
+
     /** 只查直链缓存，给播放器的 DataSource 用（绝不阻塞、绝不联网）。智能离线缓存不在这里顶替：
      * peek 命中离线文件会让播放器绕过联网解析直接播本地文件（旧版口径是联网直链优先）。 */
     @Synchronized
@@ -558,13 +567,17 @@ class UrlResolver @Inject constructor(
                         aliasGenUnchanged
                 }?.let { cached ->
                     putWithDowngradeAlias(songKey, quality, cached)
-                } ?: cached.takeIf { it.headers.isNotEmpty() }?.let {
+                } ?: cached.takeIf { it.headers.isNotEmpty() || !it.ekey.isNullOrBlank() }?.let {
                     // 不写缓存也要登记请求头：调用方拿到的是裸 URL （CachedUrlRef 只带 url），
                     // 头只走这张旁表进 DataSource；不登记哔哩/酷狗类直链必 403，表现为「拿到链播不出」。
                     synchronized(this@UrlResolver) {
                         headersByUrl[it.url] = it.headers
                         it.backupUrl?.let { backup ->
                             headersByUrl[backup] = it.headers
+                        }
+                        it.ekey?.takeIf { ekey -> ekey.isNotBlank() }?.let { ekey ->
+                            ekeyByUrl[it.url] = ekey
+                            it.backupUrl?.let { backup -> ekeyByUrl[backup] = ekey }
                         }
                     }
                 }
@@ -836,6 +849,7 @@ class UrlResolver @Inject constructor(
         cache.clear()
         headersByUrl.clear()
         backupByUrl.clear()
+        ekeyByUrl.clear()
         // 不清 locks：在飞请求还握着旧锁，清掉会让新请求建新锁并行打两次网络。
         // 锁条目在 refs 归零时自回收，不会无界增长。
     }
@@ -869,6 +883,7 @@ class UrlResolver @Inject constructor(
         old?.takeIf { it.url != value?.url }?.let {
             headersByUrl.remove(it.url)
             backupByUrl.remove(it.url)
+            ekeyByUrl.remove(it.url)
         }
         value?.let { entry ->
             cache[key] = entry
@@ -882,12 +897,21 @@ class UrlResolver @Inject constructor(
                 ?.takeIf { it.isNotBlank() && it != entry.url }
                 ?.let { backupByUrl[entry.url] = it }
                 ?: backupByUrl.remove(entry.url)
+            entry.ekey
+                ?.takeIf { it.isNotBlank() }
+                ?.let { ekey ->
+                    ekeyByUrl[entry.url] = ekey
+                    entry.backupUrl?.let { backup -> ekeyByUrl[backup] = ekey }
+                    Unit
+                }
+                ?: ekeyByUrl.remove(entry.url)
             Unit
         } ?: run {
             cache.remove(key)
             old?.let {
                 headersByUrl.remove(it.url)
                 backupByUrl.remove(it.url)
+                ekeyByUrl.remove(it.url)
             }
         }
     }

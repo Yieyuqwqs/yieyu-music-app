@@ -402,6 +402,7 @@ class DualEarPlayer @Inject constructor(
             val dataSourceFactory = HeaderAwareDataSources.create(
                 context = appContext,
                 headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
+                ekeyFor = { uri -> urlResolver.ekeyFor(uri.toString()) },
                 // 流量计量：双耳播放同样是真实播放流量，按这只耳朵的歌归因
                 onNetworkBytes = { bytes ->
                     dataUsage.record(

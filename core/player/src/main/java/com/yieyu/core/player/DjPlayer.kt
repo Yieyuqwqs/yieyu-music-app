@@ -317,6 +317,7 @@ class DjPlayer @Inject constructor(
             val dataSourceFactory = HeaderAwareDataSources.create(
                 context = appContext,
                 headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
+                ekeyFor = { uri -> urlResolver.ekeyFor(uri.toString()) },
             )
             val player = ExoPlayer.Builder(appContext)
                 .setRenderersFactory(factory)

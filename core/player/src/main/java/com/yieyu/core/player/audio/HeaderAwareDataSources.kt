@@ -149,6 +149,8 @@ internal fun observeRangeResponse(
 internal class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
     private val headersFor: (Uri) -> Map<String, String>,
+    /** 直链 → ekey：非空走加密流解密（坤音同链），空走明文原样 */
+    private val ekeyFor: (Uri) -> String? = { null },
     /** 网络字节计量回调（流量报告）：只计 http/https 读到的字节，本地文件不计。 */
     private val onNetworkBytes: ((Long) -> Unit)? = null,
     /** 已全关（见类注释）：只保留签名兼容，传入不使用 */
@@ -165,6 +167,10 @@ internal class HeaderInjectingDataSource(
 ) : DataSource {
 
     private var delegate: DataSource? = null
+
+    /** 本次 open 的解密器与绝对读位置：seek 重开按 DataSpec.position 对齐分段 */
+    private var decryptor: Qmc2Decryptor? = null
+    private var readPosition: Long = 0L
 
     /** 当前 delegate 是否走网络（本地文件读字节不算流量） */
     @Volatile
@@ -193,6 +199,8 @@ internal class HeaderInjectingDataSource(
         delegate = null
         val scheme = dataSpec.uri.scheme?.lowercase()
         delegateIsNetwork = scheme == "http" || scheme == "https"
+        decryptor = ekeyFor(dataSpec.uri)?.let { Qmc2Decryptor.fromEkey(it) }
+        readPosition = dataSpec.position
         // 主链失败原样上抛（无备用切换，旧版口径），进播放器自愈链
         val length = openDelegate(dataSpec)
         // 观测式 Range 校验：只计数上报不拦截，open 结果原样返回；
@@ -245,6 +253,10 @@ internal class HeaderInjectingDataSource(
         val current = delegate ?: throw IOException("DataSource 未 open")
         // 中途断流原样上抛，不切备用链续读（旧版口径，见类注释）
         val read = current.read(buffer, offset, length)
+        read.takeIf { it > 0 }?.let { count ->
+            decryptor?.decrypt(buffer, offset, count, readPosition)
+            readPosition += count
+        }
         read.takeIf { it > 0 && delegateIsNetwork }?.let {
             // 只聚合不落盘：攒够阈值才经 dispatcher 移线程上报；
             // 计量失败绝不打断播放
@@ -301,10 +313,12 @@ object HeaderAwareDataSources {
         onNetworkBytes: ((Long) -> Unit)? = null,
         okHttpClient: OkHttpClient? = null,
         backupUrlFor: ((Uri) -> String?)? = null,
+        ekeyFor: (Uri) -> String? = { null },
     ): DataSource.Factory = DataSource.Factory {
         HeaderInjectingDataSource(
             onNetworkBytes = onNetworkBytes,
             backupUrlFor = backupUrlFor,
+            ekeyFor = ekeyFor,
             headerRegistry = sharedHeaderRegistry,
             factoryFor = { headers ->
                 // 显式 UA 优先：headers 里的 User-Agent 不被默认 UA 覆盖
