@@ -55,6 +55,8 @@ class ResolveClient internal constructor(
     private val settings: RemoteApiSettings,
     accountStore: PlatformAccountStore?,
     private val directResolver: DirectPlayResolver?,
+    // 与 @Inject 次构造区分 JVM 签名：可空与非空在 JVM 同签名，不加标记编译撞车
+    @Suppress("UNUSED_PARAMETER") testMarker: Unit? = null,
 ) {
     @Inject
     constructor(
