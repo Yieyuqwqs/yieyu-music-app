@@ -3572,6 +3572,26 @@ class ExoMusicPlayer @Inject constructor(
             }
         }
         aliveCurrent(gen, songKey) ?: return
+        // 计划走完仍播不出：跨平台同曲尾部再走一遍（解析失败时已走过
+        // 的靠 claim 名额挡住不重复打），限流时不打候选网关。
+        Unit.takeUnless {
+            DefinitiveResolveFailure.isRateLimited(lastResolveError ?: message)
+        }?.let {
+            urlResolver.invalidate(songKey, qualityFor(song))
+            val cross = try {
+                urlResolver.resolveCrossTail(song, qualityFor(song))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            cross?.let { cached ->
+                aliveCurrent(gen, songKey) ?: return
+                rebuildCurrent(resolvedUrl = cached.url)
+                return
+            }
+        }
+        aliveCurrent(gen, songKey) ?: return
         // 候选序列已走完，这里只剩收尾：全失败不假播，跳歌或报错停下
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)
     }

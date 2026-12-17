@@ -161,4 +161,32 @@ class HeaderAwareDataSourcesTest {
             ),
         )
     }
+
+    @Test
+    fun streamDecryptPolicy_plainHeadNeverBlindDecrypts() {
+        // ekey 误报明文链：首块真音频头必须明文播，盲解就是垃圾
+        val flac = "fLaC".toByteArray() + ByteArray(12)
+        assertEquals(
+            StreamDecryptPolicy.Decision.PLAIN,
+            StreamDecryptPolicy.decide(flac, verifiedEncrypted = null),
+        )
+        val encrypted = ByteArray(16) { (it * 37 + 11).toByte() }
+        assertEquals(
+            StreamDecryptPolicy.Decision.DECRYPT,
+            StreamDecryptPolicy.decide(encrypted, verifiedEncrypted = null),
+        )
+        // 已验结论复用：seek 重开不重新猜
+        assertEquals(
+            StreamDecryptPolicy.Decision.PLAIN,
+            StreamDecryptPolicy.decide(encrypted, verifiedEncrypted = false),
+        )
+        assertEquals(
+            StreamDecryptPolicy.Decision.DECRYPT,
+            StreamDecryptPolicy.decide(flac, verifiedEncrypted = true),
+        )
+        assertEquals(
+            StreamDecryptPolicy.Decision.UNDECIDED,
+            StreamDecryptPolicy.decide(ByteArray(2), verifiedEncrypted = null),
+        )
+    }
 }

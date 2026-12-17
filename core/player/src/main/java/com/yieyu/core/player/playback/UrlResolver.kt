@@ -789,6 +789,23 @@ class UrlResolver @Inject constructor(
         return null
     }
 
+    /** 流失败计划走完后的跨平台尾部：原平台拿到链但播不出（解密后
+     * 仍非音频/拉流死）时走同曲候选，同一回合只走一遍（claim 名额），
+     * 限流/换服务关时不走。成功写回原曲键，候选队列续试照旧。 */
+    suspend fun resolveCrossTail(
+        song: Song,
+        quality: AudioQuality,
+    ): CachedUrl? {
+        provider.failurePolicy().switchServiceActive.takeUnless { it }
+            ?.let { return null }
+        val songKey = "${song.source.name}|${song.id}"
+        val cached = crossSourceResolve(
+            song, quality, cause = null, claimTail = true,
+        ) ?: return null
+        putWithDowngradeAlias(songKey, quality, cached)
+        return cached
+    }
+
     /** 候选链拉流失败续试队列下一个候选；队列空/全失败返回 null，
      * 播放器如实收尾（不假播、不重走坏链）。成功结果写回原曲键。 */
     suspend fun resolveNextCandidate(

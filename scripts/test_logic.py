@@ -5989,6 +5989,9 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertIn("sniffHead", app)
         self.assertIn("link.copy(ekey = null)", app)
         self.assertIn("link.takeIf { !it.ekey.isNullOrBlank() }", app)
+        # 解密后验头：解不开的链不许停计划冒充能播，继续试下一通道
+        self.assertIn("EncryptedHeadVerdict.DEAD", app)
+        self.assertIn("decryptHeadIsAudio", app)
         # 拿到链立刻播：落地/切歌不预解析下一首打别的平台，
         # 无缝确保只在曲尾窗口（ticker）触发。
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
@@ -6015,6 +6018,13 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
                         "core/player/audio/HeaderAwareDataSources.kt")
         self.assertIn("Qmc2Decryptor.fromEkey(it)", header)
         self.assertIn("decryptor?.decrypt(buffer, offset, count, readPosition)", header)
+        # 探不到头时不盲解：拉流首块按真实字节分流明文/加密
+        self.assertIn("StreamDecryptPolicy.decide", header)
+        player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                        "core/player/ExoMusicPlayer.kt")
+        # 流失败计划走完也要走跨平台尾部，不直接收尾解析不了
+        self.assertIn("resolveCrossTail", player)
+        self.assertIn("fun resolveCrossTail", resolver)
         self.assertIn("readPosition = dataSpec.position", header)
         for rel in ("ExoMusicPlayer.kt", "DjPlayer.kt", "DualEarPlayer.kt"):
             src = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player" / rel)

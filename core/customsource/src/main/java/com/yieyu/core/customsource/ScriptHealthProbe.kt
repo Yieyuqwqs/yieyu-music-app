@@ -2,6 +2,7 @@ package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.util.AudioHeadSniff
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.asBit
@@ -44,42 +45,12 @@ data class ScriptProbeFacts(
         31 * httpCode + head.contentHashCode()
 }
 
-/** 音频头识别结果：格式名 + 是否真音频头（占位/HTML/JSON 都不算） */
-enum class AudioHeadKind(val label: String) {
-    FLAC("FLAC"),
-    MP3("MP3"),
-    OGG("Ogg"),
-    M4A("M4A"),
-    WAV("WAV"),
-    UNKNOWN("未知"),
-    ;
-
-    val isAudio: Boolean get() = this != UNKNOWN
-}
+/** 音频头识别口径在 domain（探活/解析验头/拉流分流共用），这里只留旧名。 */
+typealias AudioHeadKind = com.yieyu.core.domain.util.AudioHeadKind
 
 object ScriptHealthScorer {
 
-    /** 按真实格式魔数识别音频头：fLaC / ID3 / 帧同步 / OggS / ftyp / RIFF */
-    fun sniffHead(head: ByteArray): AudioHeadKind = when {
-        head.startsWithAscii("fLaC") -> AudioHeadKind.FLAC
-        head.startsWithAscii("ID3") -> AudioHeadKind.MP3
-        head.startsWithAscii("OggS") -> AudioHeadKind.OGG
-        head.size >= 8 && head.copyOfRange(4, 8).contentEquals("ftyp".toByteArray()) ->
-            AudioHeadKind.M4A
-        head.startsWithAscii("RIFF") -> AudioHeadKind.WAV
-        // MP3 帧同步：11 位同步头且层/码率位合法（防随机字节误认）
-        head.size >= 2 &&
-            (head[0].toInt() and 0xFF) == 0xFF &&
-            (head[1].toInt() and 0xE0) == 0xE0 &&
-            (head[1].toInt() and 0x06) != 0 -> AudioHeadKind.MP3
-        else -> AudioHeadKind.UNKNOWN
-    }
-
-    private fun ByteArray.startsWithAscii(prefix: String): Boolean {
-        val bytes = prefix.toByteArray(Charsets.US_ASCII)
-        return size >= bytes.size &&
-            copyOfRange(0, bytes.size).contentEquals(bytes)
-    }
+    fun sniffHead(head: ByteArray): AudioHeadKind = AudioHeadSniff.sniffHead(head)
 
     /** 评分 0..100（纯函数）：出链且头是真音频、大小与时长码率合理、响应快 = 高分；HTTP 失败/非音频头（占位、
      * 错误页）直接低分。只展示，不参与任何排序/解析决策。 */

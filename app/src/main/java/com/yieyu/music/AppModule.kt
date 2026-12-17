@@ -16,11 +16,12 @@ import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
-import com.yieyu.core.customsource.ScriptHealthScorer
+import com.yieyu.core.domain.util.AudioHeadSniff
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
+import com.yieyu.core.player.audio.Qmc2Decryptor
 import com.yieyu.core.player.playback.DefinitiveResolveFailure
 import com.yieyu.core.player.playback.ResolveRace
 import dagger.Binds
@@ -90,9 +91,24 @@ abstract class AppModule {
             ResolveChannel.GATEWAY -> null
         }
 
-        /** 加密链真实字节验头：真音频头 true、非音频 false、探不到 null。
-         * 只探加密链（明文首链即播不加请求）；Range 只读 16 字节。 */
-        private suspend fun probeEncryptedHead(link: PlayUrl): Boolean? =
+        /** 加密链验头结论：明文能播 / 解密后能播 / 解不开死链 / 探不到 */
+        private enum class EncryptedHeadVerdict { PLAIN, ENCRYPTED, DEAD, UNKNOWN }
+
+        /** 解密探到的头字节再验：解出真音频头才算这条链能出声。 */
+        private fun decryptHeadIsAudio(link: PlayUrl, head: ByteArray): Boolean =
+            link.ekey?.takeIf { it.isNotBlank() }
+                ?.let { Qmc2Decryptor.fromEkey(it) }
+                ?.let { decryptor ->
+                    val copy = head.copyOf()
+                    decryptor.decrypt(copy, 0, copy.size, 0L)
+                    AudioHeadSniff.sniffHead(copy).isAudio
+                } ?: false
+
+        /** 加密链真实字节验头：只探加密链（明文首链即播不加请求），
+         * Range 只读 16 字节。非音频头必须解密后验出真音频头才停计划，
+         * 解不开（ekey 缺失/派生失败/解密后仍非音频）作死链继续计划，
+         * 不冒充能播把别的通道堵死。探不到交拉流层首块分流。 */
+        private suspend fun probeEncryptedHead(link: PlayUrl): EncryptedHeadVerdict =
             withContext(Dispatchers.IO) {
                 runCatching {
                     val conn = URL(link.url).openConnection() as HttpURLConnection
@@ -112,9 +128,15 @@ abstract class AppModule {
                                 }
                             }
                         }
-                        ScriptHealthScorer.sniffHead(head).isAudio
+                        when {
+                            AudioHeadSniff.sniffHead(head).isAudio ->
+                                EncryptedHeadVerdict.PLAIN
+                            decryptHeadIsAudio(link, head) ->
+                                EncryptedHeadVerdict.ENCRYPTED
+                            else -> EncryptedHeadVerdict.DEAD
+                        }
                     }.also { conn.disconnect() }
-                }.getOrNull()
+                }.getOrNull() ?: EncryptedHeadVerdict.UNKNOWN
             }
 
         @Provides
@@ -289,14 +311,17 @@ abstract class AppModule {
                         }
                         // 谁能出声放谁：明文首链立刻播停请求；加密链验真实
                         // 字节头分流：真音频是 ekey 误报、摘掉 ekey 明文播，
-                        // 非音频带 ekey 就加密流解密播（不再当死链回头请求
-                        // 别的平台），没 ekey 解不开才作兜底继续计划。
+                        // 解密后验出真音频头才停请求解密播，解不开作死链
+                        // 兜底继续计划试别的通道，探不到交拉流首块分流。
                         val playable = usable?.let { link ->
                             link.takeUnless { it.encrypted }
                                 ?: when (probeEncryptedHead(link)) {
-                                    true -> link.copy(ekey = null)
-                                    false -> link.takeIf { !it.ekey.isNullOrBlank() }
-                                    null -> link
+                                    EncryptedHeadVerdict.PLAIN ->
+                                        link.copy(ekey = null)
+                                    EncryptedHeadVerdict.ENCRYPTED ->
+                                        link.takeIf { !it.ekey.isNullOrBlank() }
+                                    EncryptedHeadVerdict.DEAD -> null
+                                    EncryptedHeadVerdict.UNKNOWN -> link
                                 }
                         }
                         if (usable != null) {
@@ -310,7 +335,9 @@ abstract class AppModule {
                             }
                             deadLinkFallback = deadLinkFallback ?: usable
                             deadLinkAttempt = deadLinkAttempt ?: attempt
-                            prunedChannels += attempt.channel
+                            // 内梯通道一次已试完各档才剪；直连低档可能明文照试
+                            attempt.channel.takeIf { it.internalLadder }
+                                ?.let { prunedChannels += it }
                         }
                         failures += "${attempt.channel.label}@${attempt.quality.label}：" +
                             "暂无可用解析"

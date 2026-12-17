@@ -1178,4 +1178,24 @@ class UrlResolverTest {
         assertTrue(calls <= 1 + UrlResolver.MAX_AUTO_CROSS_TRIES)
         assertTrue(seen.size >= 2)
     }
+
+    @Test
+    fun resolveCrossTail_streamDeadAfterPlan_triesOtherPlatformOnce() = runBlocking {
+        // 原平台拿到链但拉流死（解密后仍播不出）：计划走完后跨平台
+        // 尾部必须还能走，不能直接收尾；同一回合只走一遍防刷请求。
+        val target = Song(
+            id = "wy2", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.NETEASE,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                ResolvedSource("https://x/${song.source.name}.mp3")
+            },
+            searchStub(),
+        )
+        val cross = resolver.resolveCrossTail(target, AudioQuality.HIGH)
+        assertTrue(cross != null)
+        assertTrue(cross!!.actualSource != MusicPlatform.NETEASE)
+        assertNull(resolver.resolveCrossTail(target, AudioQuality.HIGH))
+    }
 }
