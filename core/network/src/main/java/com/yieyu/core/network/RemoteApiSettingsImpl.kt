@@ -5,14 +5,13 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.yieyu.core.domain.repository.RemoteApiSettings
-import com.yieyu.core.domain.util.ObfuscatedStrings
 import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 夜雨解析外部网关地址 / 密钥配置：API URL 预填本机 127.0.0.1:1101。 */
+/** 夜雨解析配置：默认内置公开服务，亲手填的自定义网关不覆盖。 */
 @Singleton
 class RemoteApiSettingsImpl @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -24,17 +23,31 @@ class RemoteApiSettingsImpl @Inject constructor(
      * 读按未填处理（回退 API_KEY），写则明确报错，绝不悄悄退回明文落盘、也不假装保存成功。 */
     private val credentialPrefs: SharedPreferences? by lazy { openCredentialPrefs() }
 
-    override fun baseUrl(): String {
-        // 用户显式保存的地址优先；没填预填本机外部网关，不落废网关。
-        val stored = prefs.getString(KEY_BASE_URL, null)
-        return stored?.takeIf { storedGatewayCustomized() }
-            ?.let(::normalize) ?: DEFAULT_BASE_URL
-    }
+    override fun baseUrl(): String = selection().baseUrl
 
-    override fun apiKey(): String =
-        cleanCredential(prefs.getString(KEY_API_KEY, null)
-            // 构建期注入的默认密钥以编码形态进 BuildConfig（dex 不落明文，见 build.gradle.kts）
-            ?: ExternalStrings.apiKey)
+    override fun apiKey(): String = selection().apiKey
+
+    override fun customBaseUrl(): String =
+        selection().takeIf { it.customized }?.baseUrl.orEmpty()
+
+    override fun customApiKey(): String =
+        selection().takeIf { it.customized }?.apiKey.orEmpty()
+
+    override fun usesBuiltInGateway(): Boolean = selection().builtIn
+
+    private fun selection(): SourceProtocol.GatewaySelection =
+        SourceProtocol.effectiveGateway(
+            storedBase = prefs.getString(KEY_BASE_URL, null),
+            explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
+            factoryBase = ExternalStrings.baseUrl,
+            legacyBase = LEGACY_LOOPBACK_BASE,
+            publicBase = DEFAULT_BASE_URL,
+            publicToken = DEFAULT_API_KEY,
+            storedApiKey = prefs.contains(KEY_API_KEY).takeIf { it }
+                ?.let { cleanCredential(prefs.getString(KEY_API_KEY, null).orEmpty()) },
+            hasCompanionConfig = hasExplicitCompanionConfig() ||
+                gatewayCardKey().isNotEmpty(),
+        )
 
     override fun gatewayCardKey(): String = cleanCredential(
         credentialPrefs?.getString(KEY_GATEWAY_CARD_KEY, null).orEmpty(),
@@ -57,23 +70,10 @@ class RemoteApiSettingsImpl @Inject constructor(
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
 
-    /** 用户是否亲手配置过自建网关：改过地址、或只改了 KEY/卡密/密钥形态。
-     * 只改密钥没填地址时走预填的本机外部网关。 */
-    override fun isCustomized(): Boolean =
-        storedGatewayCustomized() || hasStoredCredentialConfig() ||
-            gatewayCardKey().isNotEmpty()
+    override fun isCustomized(): Boolean = selection().customized
 
-    /** 落盘地址本身算不算用户显式保存的网关（旧预填本地地址的识别在此） */
-    private fun storedGatewayCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
-        storedBase = prefs.getString(KEY_BASE_URL, null),
-        explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
-        defaultBase = ExternalStrings.baseUrl,
-        legacyFactoryBase = LEGACY_LOOPBACK_BASE,
-        hasExplicitCompanionConfig = hasExplicitCompanionConfig(),
-    )
-
-    /** 旧版本已保存用户的补救信号（新版本靠 [KEY_BASE_URL_EXPLICIT] 标记，不需要猜）：
-     * 同批落盘的密钥配置与出厂默认不同，说明用户是冲着这个网关配的——填了本地地址 + 自己的 KEY。 */
+    /** 旧版本已保存用户的补救信号：配套密钥配置与出厂默认不同，
+     * 说明旧预填地址是冲着用户自己的网关配的，不能迁移到内置服务。 */
     private fun hasExplicitCompanionConfig(): Boolean =
         hasStoredCredentialConfig() || allowCleartext()
 
@@ -98,16 +98,15 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) {
         prefs.edit().apply {
-            // 地址清空 = 回到预填本机网关；填旧默认云端地址也按没填处理
-            val normalized = normalize(baseUrl)
+            // 地址清空 = 回到内置服务；填旧出厂地址也按没填处理
+            val normalized = SourceProtocol.normalizeBase(baseUrl.trim())
             val custom = normalized.takeIf {
-                baseUrl.isNotBlank() &&
-                    it != normalize(ExternalStrings.baseUrl)
+                it.isNotBlank() &&
+                    it != SourceProtocol.normalizeBase(ExternalStrings.baseUrl)
             }
             custom?.let {
                 putString(KEY_BASE_URL, it)
-                // 显式保存标记：区分「用户亲手填的 http://127.0.0.1:1101」与旧版出厂预填落盘的同名地址—
-                // —前者必须真正生效、不回落云端、远程配置不许覆盖（见 isCustomizedGateway）
+                // 显式标记区分亲手填的旧预填地址与出厂落盘的同名地址
                 putBoolean(KEY_BASE_URL_EXPLICIT, true)
             }
             listOf(KEY_BASE_URL, KEY_BASE_URL_EXPLICIT)
@@ -119,13 +118,14 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun reset() {
-        // 只清夜雨解析外部网关配置；卡密一并清除，回到预填本机网关
+        // 只清自定义网关配置；卡密一并清除，回到内置夜雨解析
         prefs.edit()
             .remove(KEY_BASE_URL)
             .remove(KEY_BASE_URL_EXPLICIT)
             .remove(KEY_API_KEY)
             .remove(KEY_HEADER)
             .remove(KEY_IN_QUERY)
+            .remove(KEY_ALLOW_CLEARTEXT)
             .apply()
         credentialPrefs?.edit()?.remove(KEY_GATEWAY_CARD_KEY)?.apply()
     }
@@ -171,10 +171,6 @@ class RemoteApiSettingsImpl @Inject constructor(
         } ?: RemoteApiSettings.DEFAULT_KEY_HEADER
     }
 
-    /** 空白/非法一律预填本机网关；返回的地址不带结尾斜杠 */
-    private fun normalize(url: String): String =
-        SourceProtocol.normalizeBase(url.trim()).ifBlank { DEFAULT_BASE_URL }
-
     private companion object {
         const val PREFS = "remote_api"
 
@@ -193,10 +189,11 @@ class RemoteApiSettingsImpl @Inject constructor(
         /** 公网明文 http 开关：默认关。 */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
-        /** API URL 预填：用户自己的本机外部网关 */
-        val DEFAULT_BASE_URL: String get() = SensitiveStrings.legacyLoopbackGateway
+        val DEFAULT_BASE_URL: String get() = SensitiveStrings.publicGatewayBase
 
-        /** 旧版出厂默认（本机 LX-Source 网关），仅作迁移识别 */
+        val DEFAULT_API_KEY: String get() = SensitiveStrings.publicGatewayToken
+
+        /** 旧版出厂预填与凭据型自定义配置的原配对地址 */
         val LEGACY_LOOPBACK_BASE: String get() = SensitiveStrings.legacyLoopbackGateway
 
         const val MAX_CREDENTIAL_LENGTH = 1024

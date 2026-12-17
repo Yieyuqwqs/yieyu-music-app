@@ -42,6 +42,53 @@ object SourceProtocol {
     fun gatewayKeyValue(gatewayCardKey: String, apiKey: String): String =
         gatewayCardKey.trim().ifBlank { apiKey.trim() }
 
+    data class GatewaySelection(
+        val baseUrl: String,
+        val apiKey: String,
+        val customized: Boolean,
+        val builtIn: Boolean,
+    )
+
+    /** 新装与旧出厂预填走内置服务；显式地址或配套凭据原样保留。 */
+    fun effectiveGateway(
+        storedBase: String?,
+        explicitSaved: Boolean,
+        factoryBase: String,
+        legacyBase: String,
+        publicBase: String,
+        publicToken: String,
+        storedApiKey: String?,
+        hasCompanionConfig: Boolean,
+    ): GatewaySelection {
+        val addressCustom = isCustomizedGateway(
+            storedBase,
+            explicitSaved,
+            factoryBase,
+            legacyBase,
+            hasCompanionConfig,
+        )
+        return listOf(
+            GatewaySelection(
+                normalizeBase(storedBase.orEmpty()),
+                storedApiKey.orEmpty(),
+                customized = true,
+                builtIn = false,
+            ) to addressCustom,
+            GatewaySelection(
+                legacyBase,
+                storedApiKey.orEmpty(),
+                customized = true,
+                builtIn = false,
+            ) to hasCompanionConfig,
+            GatewaySelection(
+                publicBase,
+                publicToken,
+                customized = false,
+                builtIn = true,
+            ) to true,
+        ).first { it.second }.first
+    }
+
     /** 落盘的 BASE_URL 算不算「用户显式保存的自建网关」。 */
     fun isCustomizedGateway(
         storedBase: String?,
@@ -98,14 +145,14 @@ object SourceProtocol {
 
     // ------------------------------------------------------------ 夜雨解析 403 文案
 
-    /** 自建网关 403 的可操作文案：先核对卡密/API_KEY，再给直连/脚本两条路。 */
+    /** 网关 403 的可操作文案：自定义配置可核对或恢复内置服务。 */
     fun gatewayForbiddenMessage(platform: MusicPlatform, serverMessage: String?): String {
         val server = serverMessage?.lineSequence()?.firstOrNull()?.trim()
             ?.take(80)?.takeIf { it.isNotEmpty() }
         return buildString {
-            append("${platform.label}经夜雨解析自建网关取链被拒绝（403")
+            append("${platform.label}经夜雨解析取链被拒绝（403")
             server?.let { append("，服务端提示：$it") }
-            append("）。到 设置 → 夜雨解析 核对 API URL、夜雨解析卡密与 API_KEY；")
+            append("）。到 设置 → 夜雨解析 核对自定义网关配置或恢复默认；")
             append("也可以改走个人登录直连或自定义音源脚本。")
         }
     }

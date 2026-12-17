@@ -43,7 +43,7 @@ data class ResolvedPlay(
     val ekey: String? = null,
 )
 
-/** 夜雨解析「id → 直链」：只走用户填的外部 LX 网关，API URL 预填本机 127.0.0.1:1101。 */
+/** 夜雨解析「id → 直链」：默认内置公开 LX 网关，自定义网关优先。 */
 @Singleton
 class ResolveClient @Inject constructor(
     private val client: OkHttpClient,
@@ -96,8 +96,8 @@ class ResolveClient @Inject constructor(
         songId: String,
         quality: AudioQuality,
     ): ResolvedPlay {
-        // 没填地址用预填的本机外部网关，不走内嵌、不落废网关
-        val base = settings.baseUrl().ifBlank { SensitiveStrings.legacyLoopbackGateway }
+        // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
+        val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
         return resolveByLxSource(base, platform, songId, quality)
     }
 
@@ -158,11 +158,11 @@ class ResolveClient @Inject constructor(
         val code = SourceProtocol.lxPlatformOf(platform)
             ?: throw SourceError(
                 400,
-                "夜雨解析自建网关不支持${platform.label}，请走个人登录直连或自定义音源脚本",
+                "夜雨解析不支持${platform.label}，请走个人登录直连或自定义音源脚本",
             )
         val id = platform.normalizeMusicId(songId).idOrThrow(platform)
         gatewayKey().takeIf { it.isNotBlank() }
-            ?: throw SourceError(401, "夜雨解析还没填 API KEY/卡密，去「夜雨解析」设置里填你的卡密")
+            ?: throw SourceError(401, "自定义夜雨解析还没填 API KEY/卡密，去「夜雨解析」设置里填你的卡密或恢复默认")
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
             val body = getJson(
@@ -250,7 +250,7 @@ class ResolveClient @Inject constructor(
             throw e
         } catch (e: IOException) {
             if (!currentCoroutineContext().isActive) throw CancellationException(e.message)
-            throw SourceError(503, "连不上夜雨解析自建网关：${e.message ?: "网络错误"}", e)
+            throw SourceError(503, "连不上夜雨解析：${e.message ?: "网络错误"}", e)
         }
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: throw SourceError(

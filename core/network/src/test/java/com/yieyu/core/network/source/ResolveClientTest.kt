@@ -3,6 +3,7 @@ package com.yieyu.core.network.source
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.util.SensitiveStrings
 import java.net.SocketException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -26,7 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** 夜雨解析守卫：只走外部 LX 网关（API URL 预填本机），没填卡密如实报错；
+/** 夜雨解析守卫：默认走内置公开 LX 网关，自定义网关没填卡密如实报错；
  * 限流如实上抛、瞬时断连同档只重试一次、无串行锁。 */
 class ResolveClientTest {
 
@@ -88,9 +89,30 @@ class ResolveClientTest {
             .resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals(1, gateway.requests.size)
-        assertEquals("127.0.0.1", gateway.requests[0].url.host)
-        assertEquals(1101, gateway.requests[0].url.port)
+        assertEquals("47.93.170.110", gateway.requests[0].url.host)
+        assertEquals(8080, gateway.requests[0].url.port)
         assertEquals("/api/v0/url/wy/123/320k", gateway.requests[0].url.encodedPath)
+    }
+
+    @Test
+    fun builtInGateway_requestCarriesPublicToken(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val resolved = client(
+            FakeSettings(
+                SensitiveStrings.publicGatewayBase,
+                key = SensitiveStrings.publicGatewayToken,
+            ),
+            gateway,
+        ).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
+        assertEquals("https://cdn.example.com/a.mp3", resolved.url)
+        assertEquals(1, gateway.requests.size)
+        assertEquals("47.93.170.110", gateway.requests[0].url.host)
+        assertEquals(8080, gateway.requests[0].url.port)
+        assertEquals(
+            SensitiveStrings.publicGatewayToken,
+            gateway.requests[0].header("X-Request-Key"),
+        )
+        assertNull(gateway.requests[0].url.queryParameter("key"))
     }
 
     @Test
@@ -112,7 +134,8 @@ class ResolveClientTest {
         val resolved = client(FakeSettings("", cardKey = "card-1"), gateway)
             .resolve(MusicPlatform.KUWO, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
-        assertEquals("127.0.0.1", gateway.requests[0].url.host)
+        assertEquals("47.93.170.110", gateway.requests[0].url.host)
+        assertEquals(8080, gateway.requests[0].url.port)
         assertEquals("card-1", gateway.requests[0].header("X-Request-Key"))
         assertEquals(1, gateway.requests.size)
     }

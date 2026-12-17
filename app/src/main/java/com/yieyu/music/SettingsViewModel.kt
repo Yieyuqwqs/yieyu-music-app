@@ -49,6 +49,7 @@ data class SettingsUiState(
     /** 是否允许明文 http（默认关；打开才放行自建无证书网关） */
     val allowCleartext: Boolean = false,
     val customized: Boolean = false,
+    val builtInGateway: Boolean = true,
     val platform: String = "",
     /** 当前平台能力说明（可搜索/可播放等，与真实接入程度对齐） */
     val platformNote: String = "",
@@ -141,13 +142,14 @@ class SettingsViewModel @Inject constructor(
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     private fun load() = SettingsUiState(
-        baseUrl = remoteApi.baseUrl(),
-        apiKey = remoteApi.apiKey(),
+        baseUrl = remoteApi.customBaseUrl(),
+        apiKey = remoteApi.customApiKey(),
         gatewayCardKey = remoteApi.gatewayCardKey(),
         keyHeader = remoteApi.keyHeader(),
         keyInQuery = remoteApi.keyInQuery(),
         allowCleartext = remoteApi.allowCleartext(),
         customized = remoteApi.isCustomized(),
+        builtInGateway = remoteApi.usesBuiltInGateway(),
         platform = sourceSettings.platform().label,
         platformNote = sourceSettings.platform().capabilityNote,
         remoteVersion = remoteConfig.config.value.version,
@@ -487,7 +489,7 @@ class SettingsViewModel @Inject constructor(
             .onSuccess {
                 val seq = _state.value.messageSeq
                 _state.value = load().copy(
-                    message = "已恢复打包时的默认配置",
+                    message = "已恢复内置夜雨解析",
                     messageAnchor = SettingsMessageAnchor.API,
                     messageSeq = seq + 1,
                     testingConnection = _state.value.testingConnection,

@@ -126,12 +126,65 @@ class CleartextPolicyTest {
     }
 
     @Test
+    fun builtInGateway_isExactHostAndPortOnly() {
+        assertFalse(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "47.93.170.110",
+                port = 8080,
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "47.93.170.110",
+                port = 8081,
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "47.93.170.110",
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "47.93.170.111",
+                port = 8080,
+            ),
+        )
+    }
+
+    @Test
     fun shouldBlockUrl_judgesWholeUrl() {
         assertFalse(CleartextPolicy.shouldBlockUrl("http://127.0.0.1:1101/api/v0/", false))
         assertFalse(CleartextPolicy.shouldBlockUrl("http://192.168.1.10:1101/song.mp3", false))
         assertFalse(CleartextPolicy.shouldBlockUrl("https://cdn.example.com/song.mp3", false))
         assertTrue(CleartextPolicy.shouldBlockUrl("http://cdn.example.com/song.mp3", false))
         assertFalse(CleartextPolicy.shouldBlockUrl("http://cdn.example.com/song.mp3", true))
+        assertFalse(
+            CleartextPolicy.shouldBlockUrl(
+                "http://47.93.170.110:8080/api/v0/url/wy/1/128k",
+                false,
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlockUrl(
+                "http://47.93.170.110:8081/api/v0/url/wy/1/128k",
+                false,
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlockUrl(
+                "http://47.93.170.110/api/v0/url/wy/1/128k",
+                false,
+            ),
+        )
         // 非 http(s) / 解析不出 host：拦
         assertTrue(CleartextPolicy.shouldBlockUrl("file:///tmp/song.mp3", true))
         assertTrue(CleartextPolicy.shouldBlockUrl("not a url", true))
@@ -161,6 +214,14 @@ class CleartextPolicyTest {
             "http://nas.local/song.mp3",
             CleartextPolicy.toHttps("http://nas.local/song.mp3"),
         )
+        assertEquals(
+            "http://47.93.170.110:8080/api/v1/file/song.mp3",
+            CleartextPolicy.toHttps("http://47.93.170.110:8080/api/v1/file/song.mp3"),
+        )
+        assertEquals(
+            "https://47.93.170.110:8081/api/v1/file/song.mp3",
+            CleartextPolicy.toHttps("http://47.93.170.110:8081/api/v1/file/song.mp3"),
+        )
         // 已是 https 不动
         assertEquals(
             "https://cdn.example.com/song.mp3",
@@ -174,6 +235,6 @@ class CleartextPolicyTest {
         assertTrue("错误文案必须包含地址，否则用户不知道拦的是哪条", text.contains("http://example.com/song.mp3"))
         assertTrue("错误文案必须告诉用户怎么放行", text.contains("允许明文 http"))
         assertTrue("错误文案必须说明原因", text.contains("替换"))
-        assertTrue("错误文案必须说明本地网关不用开开关", text.contains("127.0.0.1"))
+        assertTrue("错误文案必须说明内置网关不用开开关", text.contains("内置夜雨解析"))
     }
 }

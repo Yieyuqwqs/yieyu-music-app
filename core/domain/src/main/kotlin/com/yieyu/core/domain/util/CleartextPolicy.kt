@@ -10,15 +10,27 @@ object CleartextPolicy {
      * 所以只对这一个域名精确放行明文，其余公网 http 仍按用户开关决定。 */
     val CLEARTEXT_WHITELIST_HOSTS: Set<String> = setOf("mobilecdn.kugou.com")
 
+    // 内置夜雨解析只放行预置地址的 host 与 port，换端口仍按公网明文拦截。
+    private val builtInGatewayEndpoint: Pair<String, Int>
+        get() = runCatching { java.net.URI(SensitiveStrings.publicGatewayBase) }
+            .getOrNull()
+            ?.let { it.host.orEmpty().lowercase() to it.port }
+            ?: ("" to -1)
+
+    private fun isBuiltInGateway(host: String, port: Int): Boolean =
+        (host.trim().lowercase() to port) == builtInGatewayEndpoint
+
     /** 是否应当拦截这一跳请求 */
     fun shouldBlock(
         isHttps: Boolean,
         allowCleartext: Boolean,
         host: String = "",
+        port: Int = -1,
     ): Boolean {
         val h = host.trim().lowercase()
         return !isHttps && !allowCleartext &&
-            h !in CLEARTEXT_WHITELIST_HOSTS && !isLocalOrPrivateHost(h)
+            h !in CLEARTEXT_WHITELIST_HOSTS &&
+            !isBuiltInGateway(h, port) && !isLocalOrPrivateHost(h)
     }
 
     /** 按完整 URL 判定（回退直链等只有字符串的场合）；解析不出 host 按公网处理 */
@@ -26,7 +38,12 @@ object CleartextPolicy {
         val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return true
         val scheme = uri.scheme?.lowercase() ?: return true
         return scheme != "https" && (scheme != "http" ||
-            shouldBlock(isHttps = false, allowCleartext = allowCleartext, host = uri.host.orEmpty()))
+            shouldBlock(
+                isHttps = false,
+                allowCleartext = allowCleartext,
+                host = uri.host.orEmpty(),
+                port = uri.port,
+            ))
     }
 
     /** 本机/局域网主机：localhost（含 *.localhost）、.local（mDNS 局域网名）、
@@ -80,11 +97,11 @@ object CleartextPolicy {
                 (value and 0xFFC0) == 0xFE80 || (value and 0xFE00) == 0xFC00
             } == true
 
-    /** 直链统一走 https（公网 CDN 实测同样 206）；本地/局域网无 https 可升，原样保留。 */
+    /** 直链统一走 https；本地/局域网与内置夜雨解析精确端点无 https 可升。 */
     fun toHttps(url: String): String = when {
         !url.startsWith("http://", ignoreCase = true) -> url
-        runCatching { java.net.URI(url).host }.getOrNull()
-            ?.let(::isLocalOrPrivateHost) == true -> url
+        runCatching { java.net.URI(url) }.getOrNull()
+            ?.let { isLocalOrPrivateHost(it.host.orEmpty()) || isBuiltInGateway(it.host.orEmpty(), it.port) } == true -> url
         else -> "https://" + url.substring("http://".length)
     }
 
@@ -92,6 +109,6 @@ object CleartextPolicy {
     fun explain(url: String): String =
         "已拦截明文 http 请求：$url\n" +
             "原因：这是公网地址，http 不加密，直链可能被替换（听到的就不是你点的那首歌）。\n" +
-            "本地/局域网网关（127.0.0.1、localhost、192.168.x.x 等）不用开开关、自动放行；" +
-            "公网地址只有 http 时，到 设置 → 解析服务 打开「允许明文 http」。"
+            "内置夜雨解析与本地/局域网网关不用开开关、自动放行；" +
+            "其他公网地址只有 http 时，到 设置 → 夜雨解析 打开「允许明文 http」。"
 }

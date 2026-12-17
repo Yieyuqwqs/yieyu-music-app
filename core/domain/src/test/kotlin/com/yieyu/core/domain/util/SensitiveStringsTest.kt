@@ -11,6 +11,8 @@ class SensitiveStringsTest {
     fun gatewayAndProtocolFields_decodeToInventoryValues() {
         assertEquals("https://c.wwwweb.top", SensitiveStrings.gatewayDefault)
         assertEquals("http://127.0.0.1:1101", SensitiveStrings.legacyLoopbackGateway)
+        assertEquals("http://47.93.170.110:8080", SensitiveStrings.publicGatewayBase)
+        assertEquals("bzv13ikh1YU2lwexjverzMDG", SensitiveStrings.publicGatewayToken)
         assertEquals("X-Request-Key", SensitiveStrings.gatewayKeyHeader)
         assertEquals("ekey", SensitiveStrings.ekeyField)
         assertEquals("authst", SensitiveStrings.authstField)

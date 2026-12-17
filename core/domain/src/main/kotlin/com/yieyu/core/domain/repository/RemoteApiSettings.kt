@@ -1,6 +1,6 @@
 package com.yieyu.core.domain.repository
 
-/** 夜雨解析外部网关配置：API URL 预填本机 127.0.0.1:1101，API KEY 用户填卡密。 */
+/** 夜雨解析配置：默认内置公开服务，亲手填的自定义网关优先。 */
 interface RemoteApiSettings {
     fun baseUrl(): String
     fun apiKey(): String
@@ -10,14 +10,21 @@ interface RemoteApiSettings {
     fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean)
     fun reset()
 
+    /** 设置页只回显用户亲手填的地址，内置地址只作占位。 */
+    fun customBaseUrl(): String = baseUrl().takeIf { isCustomized() }.orEmpty()
+
+    /** 设置页只回显用户亲手填的密钥，内置 Token 永不进界面。 */
+    fun customApiKey(): String = apiKey().takeIf { isCustomized() }.orEmpty()
+
+    fun usesBuiltInGateway(): Boolean = !isCustomized()
+
     /** 用户自填的夜雨解析卡密；未填返回空串，调用方此时回退 [apiKey]。 */
     fun gatewayCardKey(): String = ""
 
     /** 保存夜雨解析卡密；空串 = 清除（回退 API_KEY） */
     fun updateGatewayCardKey(value: String) = Unit
 
-    /** 是否允许公网明文 http（默认 false）。本机/局域网 http（127.0.0.1、localhost、
-     * 192.168.x.x 等自建网关）自动放行、不看这个开关——流量不出本机/内网，没有公网中间人。 */
+    /** 是否允许其他公网明文 http。内置夜雨解析精确端点与本机/局域网自动放行。 */
     fun allowCleartext(): Boolean = false
 
     /** 保存明文开关 */

@@ -9,7 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 
 /** 明文 http 守卫的拦截器层策略本体在 domain 的 [CleartextPolicy]，
- * 与 player 直链播放共用同一口径：本机/局域网 http 自动放行，公网 http 默认拦。 */
+ * 与 player 直链播放共用同一口径：内置精确端点与本机/局域网放行，其他公网默认拦。 */
 
 /** 原始请求的主机名标记：重定向后靠它判断「是不是换了主机」 */
 class OriginalHostTag(val host: String)
@@ -23,7 +23,7 @@ class CleartextGuardInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
         val url = request.url
-        CleartextPolicy.shouldBlock(url.isHttps, allowCleartext(), url.host)
+        CleartextPolicy.shouldBlock(url.isHttps, allowCleartext(), url.host, url.port)
             .takeIf { it }
             ?.let { throw IOException(CleartextPolicy.explain(url.toString())) }
         val original = request.tag(OriginalHostTag::class.java)

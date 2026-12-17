@@ -975,19 +975,19 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
 }
 
-/** 夜雨解析设置展开区：API URL 预填本机外部网关，API_KEY/卡密用户填。 */
+/** 夜雨解析设置展开区：内置服务直接用，自定义网关可选。 */
 @Composable
 private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val tokens = LocalYieYuTokens.current
     SettingRows(
         listOf(
-            SettingRow.Title(id = "resolver.service.title", text = "夜雨解析 · 外部网关"),
+            SettingRow.Title(id = "resolver.service.title", text = "夜雨解析 · 内置服务"),
             // 密码/地址字段走 Custom：显隐状态有安全语义，不进描述符压扁
             SettingRow.Custom(id = "resolver.baseurl.custom") {
                 SettingsTechField(
-                    label = "API URL（夜雨解析外部网关）",
+                    label = "API URL（自定义网关可选）",
                     value = state.baseUrl,
-                    placeholder = com.yieyu.core.domain.util.SensitiveStrings.legacyLoopbackGateway,
+                    placeholder = com.yieyu.core.domain.util.SensitiveStrings.publicGatewayBase,
                     onChange = viewModel::onBaseUrl,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -999,7 +999,10 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.local.note",
-                text = "默认走你填的外部网关，API KEY 填你的卡密。",
+                text = listOf(
+                    "正在使用你填的自定义网关，内置夜雨解析不会覆盖它。",
+                    "内置夜雨解析已启用，打开就能用；想用自己的网关再填下面地址和密钥。",
+                )[state.builtInGateway.compareTo(false)],
             ),
             SettingRow.Custom(id = "resolver.allowhttp.custom") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1017,18 +1020,18 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.cleartext.note",
-                text = "这个开关只管公网 http。本地/局域网网关（127.0.0.1、localhost、" +
-                    "192.168.x.x 等）不用开，自动放行；只有公网地址没有 https、" +
+                text = "内置夜雨解析地址自动放行。这个开关只管其他公网 http；" +
+                    "本地/局域网网关也不用开。只有其他公网地址没有 https、" +
                     "只有 http 时才需要打开（明文直链可能被替换，所以默认关）。",
-                altText = "已打开：公网 http 地址和明文直链也能连。注意公网 http 不加密，" +
-                    "直链可能被中间人替换；只用本地/局域网网关的话可以关掉，不影响本地网关。",
+                altText = "已打开：其他公网 http 地址和明文直链也能连。注意公网 http 不加密，" +
+                    "直链可能被中间人替换；只用内置或本地网关的话可以关掉。",
                 useAlt = state.allowCleartext,
             ),
             SettingRow.Custom(id = "resolver.apikey.custom") {
                 SettingsTechField(
-                    label = "API_KEY（夜雨解析密钥）",
+                    label = "API_KEY（自定义网关密钥）",
                     value = state.apiKey,
-                    placeholder = "没配密钥可留空",
+                    placeholder = "内置服务不用填，自定义网关再填",
                     onChange = viewModel::onApiKey,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -1041,9 +1044,9 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Custom(id = "resolver.cardkey.custom") {
                 SettingsTechField(
-                    label = "夜雨解析卡密（自建网关要求卡密时填）",
+                    label = "夜雨解析卡密（自定义网关要求卡密时填）",
                     value = state.gatewayCardKey,
-                    placeholder = "自己填，应用不内置；没卡密可留空",
+                    placeholder = "内置服务不用填，自定义网关再填",
                     onChange = viewModel::onGatewayCardKey,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -1056,7 +1059,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.cardkey.note",
-                text = "卡密加密存本机，只发给上面填的自建网关；留空用 API_KEY。",
+                text = "卡密加密存本机，只发给自定义网关；留空用 API_KEY。",
             ),
             SettingRow.Note(
                 id = "resolver.platform.note",
@@ -1500,7 +1503,7 @@ private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
         )
         ResolveChannel.GATEWAY -> ResolveChannelMeta(
             title = "夜雨解析",
-            description = "走你填的外部 LX 网关（网易云/酷我/酷狗）；API URL 预填本机地址",
+            description = "内置夜雨解析打开就能用（网易云/酷我/酷狗）；也可改用自己的 LX 网关",
             platforms = listOf("网易云", "酷我", "酷狗"),
         )
         ResolveChannel.CUSTOM -> ResolveChannelMeta(

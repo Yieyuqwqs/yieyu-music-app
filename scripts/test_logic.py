@@ -591,11 +591,13 @@ def is_local_or_private_host(host):
     return _is_private_ipv4(h)
 
 
-def should_block_cleartext(is_https, allow_cleartext, host=""):
+def should_block_cleartext(is_https, allow_cleartext, host="", port=-1):
     if is_https or allow_cleartext:
         return False
     h = (host or "").strip().lower()
-    if h == "mobilecdn.kugou.com":  # 唯一白名单：酷狗搜索元数据
+    if h == "mobilecdn.kugou.com":  # 酷狗搜索元数据精确域名
+        return False
+    if h == "47.93.170.110" and port == 8080:  # 内置夜雨解析精确端点
         return False
     return not is_local_or_private_host(h)
 
@@ -675,9 +677,12 @@ def is_error_placeholder(url):
 def to_https(url):
     if not url.lower().startswith("http://"):
         return url
-    host = urlparse(url).hostname
+    parsed = urlparse(url)
+    host = parsed.hostname
     if host and is_local_or_private_host(host):
         return url  # 本机网关无 TLS，硬升 https 必失败
+    if host == "47.93.170.110" and parsed.port == 8080:
+        return url  # 内置夜雨解析精确端点无 TLS
     return "https://" + url[len("http://"):]
 
 
@@ -703,6 +708,18 @@ def is_customized_gateway(stored, explicit_saved, default_base, legacy_base, com
     if stored_n == normalize_base(legacy_base):
         return explicit_saved or companion
     return True
+
+
+def effective_gateway(stored, explicit_saved, factory_base, legacy_base,
+                      public_base, public_token, stored_api_key, companion):
+    stored_n = normalize_base(stored or "")
+    address_custom = is_customized_gateway(
+        stored, explicit_saved, factory_base, legacy_base, companion)
+    if address_custom:
+        return stored_n, stored_api_key or "", True, False
+    if companion:
+        return legacy_base, stored_api_key or "", True, False
+    return public_base, public_token, False, True
 
 
 def lx_key_header(api_key, key_header, key_in_query):
@@ -957,6 +974,12 @@ class GatewayProtocolTest(unittest.TestCase):
                          "https://cdn.example.com/a.mp3")
         self.assertEqual(to_https("https://cdn.example.com/a.mp3"),
                          "https://cdn.example.com/a.mp3")
+        self.assertEqual(
+            to_https("http://47.93.170.110:8080/api/v1/file/a.mp3"),
+            "http://47.93.170.110:8080/api/v1/file/a.mp3")
+        self.assertEqual(
+            to_https("http://47.93.170.110:8081/api/v1/file/a.mp3"),
+            "https://47.93.170.110:8081/api/v1/file/a.mp3")
 
     def test_rate_limit_detection_stops_ladder(self):
         self.assertTrue(is_rate_limited(429, None))
@@ -966,24 +989,74 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertFalse(is_rate_limited(403, "卡密无效"))
 
     def test_default_external_gateway_no_embedded(self):
-        # 只留删 IKUN：默认走预填的外部网关，没填卡密如实报错，不走内嵌
+        # 只留删 IKUN：默认走内置公开网关，自定义网关没填卡密如实报错
         src = src_of(RESOLVE_CLIENT_KT)
         self.assertNotIn("resolveEmbedded", src)
         self.assertNotIn("neteaseEnhancePlayerUrl", src)
         self.assertNotIn("kuwoAntiUrl", src)
-        self.assertIn("legacyLoopbackGateway", src)
+        self.assertIn("publicGatewayBase", src)
         self.assertIn("还没填 API KEY/卡密", src)
         self.assertNotIn("gatewayDefault", src)
         self.assertNotIn("ikun", src.lower())
         settings_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/RemoteApiSettingsImpl.kt")
-        self.assertIn("DEFAULT_BASE_URL: String get() = SensitiveStrings.legacyLoopbackGateway", settings_src)
+        self.assertIn("SensitiveStrings.publicGatewayBase", settings_src)
+        self.assertIn("SensitiveStrings.publicGatewayToken", settings_src)
+        self.assertIn("SensitiveStrings.legacyLoopbackGateway", settings_src)
         self.assertNotIn("gatewayDefault", settings_src)
+        inventory = src_of(ROOT / "scripts/sensitive_strings.json")
+        self.assertIn('"name": "publicGatewayBase"', inventory)
+        self.assertIn('"value": "http://47.93.170.110:8080"', inventory)
+        self.assertIn('"name": "publicGatewayToken"', inventory)
+        self.assertIn('"value": "bzv13ikh1YU2lwexjverzMDG"', inventory)
 
     def test_default_gateway_settings_ui_copy(self):
         ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
-        self.assertIn("夜雨解析 · 外部网关", ui)
-        self.assertIn("默认走你填的外部网关", ui)
+        self.assertIn("夜雨解析 · 内置服务", ui)
+        self.assertIn("内置夜雨解析已启用", ui)
+        self.assertIn("打开就能用", ui)
+        self.assertIn("自定义网关", ui)
+        self.assertIn("SensitiveStrings.publicGatewayBase", ui)
+        self.assertNotIn("publicGatewayToken", ui)
+        self.assertNotIn("bzv13ikh1YU2lwexjverzMDG", ui)
         self.assertNotIn("留空走内嵌原生", ui)
+
+    def test_effective_gateway_builtin_and_custom(self):
+        factory = "https://c.wwwweb.top"
+        legacy = "http://127.0.0.1:1101"
+        public = "http://47.93.170.110:8080"
+        built_in = (public, "public-token", False, True)
+        self.assertEqual(
+            effective_gateway(None, False, factory, legacy, public,
+                              "public-token", None, False),
+            built_in)
+        self.assertEqual(
+            effective_gateway(legacy, False, factory, legacy, public,
+                              "public-token", None, False),
+            built_in)
+        self.assertEqual(
+            effective_gateway(factory, True, factory, legacy, public,
+                              "public-token", None, False),
+            built_in)
+        self.assertEqual(
+            effective_gateway("", False, factory, legacy, public,
+                              "public-token", "", False),
+            built_in)
+        self.assertEqual(
+            effective_gateway(legacy, True, factory, legacy, public,
+                              "public-token", "user-key", True),
+            (legacy, "user-key", True, False))
+        self.assertEqual(
+            effective_gateway(legacy, False, factory, legacy, public,
+                              "public-token", "", True),
+            (legacy, "", True, False))
+        self.assertEqual(
+            effective_gateway("https://gateway.example.com", True, factory,
+                              legacy, public, "public-token", "", False),
+            ("https://gateway.example.com", "", True, False))
+        self.assertEqual(
+            effective_gateway(None, False, factory, legacy, public,
+                              "public-token", "user-key", True),
+            (legacy, "user-key", True, False))
 
     def test_gateway_key_card_priority(self):
         self.assertEqual(gateway_key_value(" card ", "api"), "card")
@@ -1049,7 +1122,7 @@ class GatewayProtocolTest(unittest.TestCase):
 
     def test_external_unsupported_explicit(self):
         src = src_of(RESOLVE_CLIENT_KT)
-        self.assertIn("夜雨解析自建网关不支持", src)
+        self.assertIn("夜雨解析不支持", src)
         self.assertIn("个人登录直连或自定义音源脚本", src)
         self.assertNotIn("ResolveKind", src)
         self.assertNotIn("detect(", src)
@@ -1094,8 +1167,20 @@ class CleartextPolicyTest(unittest.TestCase):
         self.assertFalse(should_block_cleartext(True, False, "example.com"))
         self.assertFalse(should_block_cleartext(False, True, "example.com"))
         self.assertFalse(should_block_cleartext(False, False, "mobilecdn.kugou.com"))
+        self.assertFalse(
+            should_block_cleartext(False, False, "47.93.170.110", 8080))
+        self.assertTrue(
+            should_block_cleartext(False, False, "47.93.170.110", 8081))
+        self.assertTrue(
+            should_block_cleartext(False, False, "47.93.170.110"))
+        self.assertTrue(
+            should_block_cleartext(False, False, "47.93.170.111", 8080))
         src = src_of(CLEARTEXT_KT)
         self.assertIn('setOf("mobilecdn.kugou.com")', src)
+        self.assertIn("SensitiveStrings.publicGatewayBase", src)
+        self.assertIn("port: Int = -1", src)
+        guard = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/net/CleartextGuard.kt")
+        self.assertIn("url.port", guard)
 
 
 class LyricCenterMathTest(unittest.TestCase):
@@ -2161,7 +2246,8 @@ class P0WiringTest(unittest.TestCase):
         self.assertIsNotNone(module)
         nsc = src_of(ROOT / "app/src/main/res/xml/network_security_config.xml")
         self.assertIn("mobilecdn.kugou.com", nsc)
-        self.assertIn('includeSubdomains="false"', nsc)
+        self.assertIn("47.93.170.110", nsc)
+        self.assertGreaterEqual(nsc.count('includeSubdomains="false"'), 2)
 
     def test_backup_format_whitelist(self):
         src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt")

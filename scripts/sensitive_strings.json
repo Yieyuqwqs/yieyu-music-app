@@ -102,6 +102,14 @@
    "value": "http://127.0.0.1:1101"
   },
   {
+   "name": "publicGatewayBase",
+   "value": "http://47.93.170.110:8080"
+  },
+  {
+   "name": "publicGatewayToken",
+   "value": "bzv13ikh1YU2lwexjverzMDG"
+  },
+  {
    "name": "mobilecdnKugouSearchSong",
    "value": "http://mobilecdn.kugou.com/api/v3/search/song"
   },

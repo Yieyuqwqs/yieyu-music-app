@@ -350,6 +350,97 @@ class SourceMapperTest {
         assertEquals("api-key", SourceProtocol.gatewayKeyValue("", "api-key"))
     }
 
+    @Test
+    fun effectiveGateway_builtInForNewAndLegacyFactoryPrefill() {
+        fun select(
+            storedBase: String?,
+            explicitSaved: Boolean = false,
+            storedApiKey: String? = null,
+            companion: Boolean = false,
+        ) = SourceProtocol.effectiveGateway(
+            storedBase = storedBase,
+            explicitSaved = explicitSaved,
+            factoryBase = "https://c.wwwweb.top",
+            legacyBase = "http://127.0.0.1:1101",
+            publicBase = "http://47.93.170.110:8080",
+            publicToken = "public-token",
+            storedApiKey = storedApiKey,
+            hasCompanionConfig = companion,
+        )
+
+        val fresh = select(null)
+        assertEquals("http://47.93.170.110:8080", fresh.baseUrl)
+        assertEquals("public-token", fresh.apiKey)
+        assertTrue(fresh.builtIn)
+        assertFalse(fresh.customized)
+
+        val legacyPrefill = select("http://127.0.0.1:1101")
+        assertEquals(fresh, legacyPrefill)
+
+        val oldFactory = select("https://c.wwwweb.top", explicitSaved = true)
+        assertEquals(fresh, oldFactory)
+
+        val savedBlank = select("", storedApiKey = "")
+        assertEquals(fresh, savedBlank)
+    }
+
+    @Test
+    fun effectiveGateway_explicitCustomNeverOverwritten() {
+        fun select(
+            storedBase: String?,
+            explicitSaved: Boolean = false,
+            storedApiKey: String? = null,
+            companion: Boolean = false,
+        ) = SourceProtocol.effectiveGateway(
+            storedBase = storedBase,
+            explicitSaved = explicitSaved,
+            factoryBase = "https://c.wwwweb.top",
+            legacyBase = "http://127.0.0.1:1101",
+            publicBase = "http://47.93.170.110:8080",
+            publicToken = "public-token",
+            storedApiKey = storedApiKey,
+            hasCompanionConfig = companion,
+        )
+
+        val explicitLocal = select(
+            "http://127.0.0.1:1101",
+            explicitSaved = true,
+            storedApiKey = "user-key",
+            companion = true,
+        )
+        assertEquals("http://127.0.0.1:1101", explicitLocal.baseUrl)
+        assertEquals("user-key", explicitLocal.apiKey)
+        assertTrue(explicitLocal.customized)
+        assertFalse(explicitLocal.builtIn)
+
+        val legacyWithCard = select(
+            "http://127.0.0.1:1101",
+            storedApiKey = "",
+            companion = true,
+        )
+        assertEquals("http://127.0.0.1:1101", legacyWithCard.baseUrl)
+        assertEquals("", legacyWithCard.apiKey)
+        assertTrue(legacyWithCard.customized)
+
+        val customBlankKey = select(
+            "https://gateway.example.com",
+            explicitSaved = true,
+            storedApiKey = "",
+        )
+        assertEquals("https://gateway.example.com", customBlankKey.baseUrl)
+        assertEquals("", customBlankKey.apiKey)
+        assertTrue(customBlankKey.customized)
+
+        val credentialOnly = select(
+            null,
+            storedApiKey = "user-key",
+            companion = true,
+        )
+        assertEquals("http://127.0.0.1:1101", credentialOnly.baseUrl)
+        assertEquals("user-key", credentialOnly.apiKey)
+        assertTrue(credentialOnly.customized)
+    }
+
     /** LX 密钥二选一：请求头形态与 query 形态绝不同时发 */
     @Test
     fun lxKey_headerOrQueryExclusively() {
