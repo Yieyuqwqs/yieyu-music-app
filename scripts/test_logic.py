@@ -3848,9 +3848,10 @@ class ScriptCleartextUpgradeGuardTest(unittest.TestCase):
         self.assertIn("CleartextPolicy.toHttps(url)", protocol)
         resolver = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
                           "core/customsource/CustomSourceResolver.kt")
-        self.assertIn("CleartextPolicy.toHttps(result.url)", resolver)
-        self.assertIn("fallbackUrl = result.url.takeIf { it != https }",
-                      resolver)
+        # 金标原样：脚本只收 URL，不升 https、不存 fallback
+        self.assertNotIn("toHttps(result.url)", resolver)
+        self.assertIn("url = result.url,", resolver)
+        self.assertIn("LxProtocol.validatePlayUrl(result.url)", resolver)
 
     def test_probe_detaches_base_guard_but_keeps_blocklist(self):
         sandbox = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
@@ -5974,8 +5975,8 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
 
 class ResolveRequestBudgetGuardTest(unittest.TestCase):
     def test_host_dispatch_total_capped(self):
-        # 谁能出声放谁 + 总量封顶：网关梯子≤3、脚本一源一派发、脚本派发≤6、
-        # 跨平台候选≤3 且单通道。单首宿主派发上限 = 原平台(3+6+1)+候选(3×6)=28。
+        # 真退金标（2026-12-17 夜雨拍板）：脚本派发封顶撤掉，
+        # 梯子全档逐档试；网关梯子与跨平台候选口径不变。
         def const_of(path, name):
             text = src_of(ROOT / path)
             at = text.find(name + " = ")
@@ -5986,21 +5987,20 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
                     break
                 digits += ch
             return int(digits)
-        script_dispatches = const_of(
-            "core/customsource/src/main/java/com/yieyu/core/customsource/CustomSourceResolver.kt",
-            "MAX_SCRIPT_DISPATCHES")
+        resolver_src = src_of(
+            ROOT / "core/customsource/src/main/java/com/yieyu/core/customsource/CustomSourceResolver.kt")
+        self.assertNotIn("MAX_SCRIPT_DISPATCHES", resolver_src)
+        self.assertNotIn("dispatchBudget", resolver_src)
+        self.assertNotIn("take(maxWords", resolver_src)
         ladder_rungs = const_of(
             "core/customsource/src/main/java/com/yieyu/core/customsource/LxProtocol.kt",
             "MAX_LADDER_RUNGS")
         cross_tries = const_of(
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt",
             "MAX_AUTO_CROSS_TRIES")
-        self.assertLessEqual(script_dispatches, 6)
         self.assertLessEqual(ladder_rungs, 9)
         self.assertLessEqual(cross_tries, 3)
-        total = (3 + script_dispatches + 1) + cross_tries * script_dispatches
-        self.assertLessEqual(total, 28)
-        # 候选续试入口存在：拉流死不收尾
+        self.assertIn("qualityLadder(quality, declared?.qualitys", resolver_src)
         resolver = src_of(
             ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
         self.assertIn("resolveNextCandidate", resolver)
@@ -6042,34 +6042,34 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
 
 
     def test_encrypted_chain_decrypts_in_datasource(self):
-        # ekey 加密流解密接线：UrlResolver 按 URL 登记 ekey，三处播放器
-        # 传 ekeyFor，DataSource 读路径按绝对偏移就地解密（seek 对齐）。
-        resolver = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
-                          "core/player/playback/UrlResolver.kt")
-        self.assertIn("fun ekeyFor(url: String)", resolver)
-        self.assertIn("ekeyByUrl[entry.url] = ekey", resolver)
+        # 真退金标：流层解密分流全撤，链是什么字节就播什么字节；
+        # LX encrypted=false 首档直交，不认 ekey。
         header = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
                         "core/player/audio/HeaderAwareDataSources.kt")
-        self.assertIn("Qmc2Decryptor.fromEkey(it)", header)
-        self.assertIn("decryptor?.decrypt(buffer, offset, count, readPosition)", header)
-        # 探不到头时不盲解：拉流首块按真实字节分流明文/加密
-        self.assertIn("StreamDecryptPolicy.decide", header)
+        self.assertNotIn("Qmc2Decryptor", header)
+        self.assertNotIn("StreamDecryptPolicy", header)
+        self.assertNotIn("ekeyFor", header)
+        self.assertNotIn("decryptor", header)
+        self.assertIn("LegacyStreamingPolicy", header)
+        self.assertIn("val read = current.read(buffer, offset, length)", header)
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
                         "core/player/ExoMusicPlayer.kt")
-        # 金标原样：流失败同通道降档梯子，不自动跨平台尾部
         self.assertNotIn("resolveCrossTail", player)
         self.assertNotIn("resolveNextCandidate", player)
         self.assertIn("degradeQuality", player)
+        resolver = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                          "core/player/playback/UrlResolver.kt")
         self.assertIn("fun resolveCrossTail", resolver)
-        self.assertIn("readPosition = dataSpec.position", header)
         for rel in ("ExoMusicPlayer.kt", "DjPlayer.kt", "DualEarPlayer.kt"):
             src = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player" / rel)
-            self.assertIn("ekeyFor = { uri -> urlResolver.ekeyFor(uri.toString()) }", src, rel)
-        decryptor = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
-                           "core/player/audio/Qmc2Decryptor.kt")
-        self.assertIn("MAP_MAX_KEY = 300", decryptor)
-        self.assertIn("SEGMENT = 5_120L", decryptor)
-        self.assertIn("QQMusic EncV2,Key:", decryptor)
+            self.assertNotIn("ekeyFor", src, rel)
+        client = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                        "network/source/ResolveClient.kt")
+        lx = client.split("private suspend fun resolveByLxSource")[1]
+        self.assertIn("encrypted = false", lx)
+        self.assertNotIn("hasEkey(ekey)", lx)
+        self.assertFalse((ROOT / "core/player/src/main/java/com/yieyu/core/"
+                          "player/audio/Qmc2Decryptor.kt").exists())
 
 
 

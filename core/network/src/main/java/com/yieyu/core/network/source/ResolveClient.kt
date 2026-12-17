@@ -341,19 +341,15 @@ class ResolveClient internal constructor(
             val ext = body["ext"] as? JsonObject
             val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull
             val expi = (ext?.get("expi") as? JsonPrimitive)?.longOrNull
-            // LX 网关同样原样透传 ekey（data 对象或 ext 里，字符串才收）；
-            // 带 ekey 即按加密链兜底排序，不因通道不同提权
-            val ekey = (data as? JsonObject)?.rawString(SensitiveStrings.ekeyField)
-                ?: ext?.rawString(SensitiveStrings.ekeyField)
             val https = SourceProtocol.toHttps(url!!)
             ResolvedPlay(
                 url = https,
                 // 没回报实际音质时以这一档为准（同 IKUN 的理由）
                 quality = SourceProtocol.qualityOf(qual ?: word, tier),
                 expiresAtMs = SourceProtocol.expiresAtFromExpi(expi, System.currentTimeMillis()),
-                encrypted = SourceProtocol.hasEkey(ekey),
+                // 金标原样：LX 不认 ekey，首档拿到链直接交播放器
+                encrypted = false,
                 fallbackUrl = url.takeIf { it != https },
-                ekey = ekey,
             )
         }
     }

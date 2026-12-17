@@ -291,7 +291,6 @@ class ExoMusicPlayer @Inject constructor(
     private val httpFactory = HeaderAwareDataSources.create(
         context = appContext,
         headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
-        ekeyFor = { uri -> urlResolver.ekeyFor(uri.toString()) },
         // 主链 403/断流时 DataSource 层直接切同流备用 CDN，不整首重解析
         backupUrlFor = { uri -> urlResolver.backupUrlFor(uri.toString()) },
         // 流量计量：播放流真实字节，按实际播的平台归因（换源后算实际平台）；

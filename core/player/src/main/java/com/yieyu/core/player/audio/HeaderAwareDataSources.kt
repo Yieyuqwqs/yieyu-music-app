@@ -9,7 +9,6 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import com.yieyu.core.domain.util.AudioHeadSniff
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.domain.util.RangeResponseValidator
 import java.io.IOException
@@ -68,41 +67,6 @@ internal class HeaderRegistry(
 
     companion object {
         const val DEFAULT_CAPACITY = 128
-    }
-}
-
-/** 拉流解密分流（纯逻辑，单测守）：ekey 在场不等于真加密，首块真实
- * 字节是真音频头就明文播，非音频才解密；已验结论按 URL 复用。 */
-internal object StreamDecryptPolicy {
-
-    enum class Decision { PLAIN, DECRYPT, UNDECIDED }
-
-    fun decide(head: ByteArray, verifiedEncrypted: Boolean?): Decision = when {
-        verifiedEncrypted == false -> Decision.PLAIN
-        verifiedEncrypted == true -> Decision.DECRYPT
-        head.size < 4 -> Decision.UNDECIDED
-        AudioHeadSniff.sniffHead(head).isAudio -> Decision.PLAIN
-        else -> Decision.DECRYPT
-    }
-}
-
-/** URL → 是否真加密（首块验过才登记，跨 DataSource 实例复用） */
-internal class StreamKindRegistry(
-    private val capacity: Int = HeaderRegistry.DEFAULT_CAPACITY,
-) {
-    private val encryptedByUrl =
-        object : LinkedHashMap<String, Boolean>(32, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, Boolean>?,
-            ): Boolean = size > capacity
-        }
-
-    @Synchronized
-    fun verified(url: String): Boolean? = encryptedByUrl[url]
-
-    @Synchronized
-    fun record(url: String, encrypted: Boolean) {
-        encryptedByUrl[url] = encrypted
     }
 }
 
@@ -185,8 +149,6 @@ internal fun observeRangeResponse(
 internal class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
     private val headersFor: (Uri) -> Map<String, String>,
-    /** 直链 → ekey：非空走加密流解密（坤音同链），空走明文原样 */
-    private val ekeyFor: (Uri) -> String? = { null },
     /** 网络字节计量回调（流量报告）：只计 http/https 读到的字节，本地文件不计。 */
     private val onNetworkBytes: ((Long) -> Unit)? = null,
     /** 已全关（见类注释）：只保留签名兼容，传入不使用 */
@@ -194,7 +156,6 @@ internal class HeaderInjectingDataSource(
     backupUrlFor: ((Uri) -> String?)? = null,
     /** 请求头登记表；生产路径传共享实例，跨 DataSource 实例保留旧头 */
     private val headerRegistry: HeaderRegistry = HeaderRegistry(),
-    private val streamKindRegistry: StreamKindRegistry = StreamKindRegistry(),
     /** 计量回调的执行方式；默认移到后台单线程，单测可注入同步执行 */
     private val meteringDispatcher: ((Long) -> Unit, Long) -> Unit =
         { callback, bytes -> HeaderAwareDataSources.dispatchMetering(callback, bytes) },
@@ -204,12 +165,6 @@ internal class HeaderInjectingDataSource(
 ) : DataSource {
 
     private var delegate: DataSource? = null
-
-    /** 本次 open 的解密器与绝对读位置：seek 重开按 DataSpec.position 对齐分段 */
-    private var decryptor: Qmc2Decryptor? = null
-    private var readPosition: Long = 0L
-    private var openUrl: String = ""
-    private var verifiedEncrypted: Boolean? = null
 
     /** 当前 delegate 是否走网络（本地文件读字节不算流量） */
     @Volatile
@@ -238,12 +193,6 @@ internal class HeaderInjectingDataSource(
         delegate = null
         val scheme = dataSpec.uri.scheme?.lowercase()
         delegateIsNetwork = scheme == "http" || scheme == "https"
-        openUrl = dataSpec.uri.toString()
-        verifiedEncrypted = streamKindRegistry.verified(openUrl)
-        decryptor = ekeyFor(dataSpec.uri)
-            ?.takeUnless { verifiedEncrypted == false }
-            ?.let { Qmc2Decryptor.fromEkey(it) }
-        readPosition = dataSpec.position
         // 主链失败原样上抛（无备用切换，旧版口径），进播放器自愈链
         val length = openDelegate(dataSpec)
         // 观测式 Range 校验：只计数上报不拦截，open 结果原样返回；
@@ -295,35 +244,7 @@ internal class HeaderInjectingDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val current = delegate ?: throw IOException("DataSource 未 open")
         // 中途断流原样上抛，不切备用链续读（旧版口径，见类注释）
-        var read = current.read(buffer, offset, length)
-        // 首块分流：ekey 误报的明文链不能盲解成垃圾。首读不足 16 字节
-        // 先补读到能验头再返回（DataSource 允许一次返回多块）。
-        Unit.takeIf {
-            read > 0 && readPosition == 0L && decryptor != null &&
-                verifiedEncrypted == null
-        }?.let {
-            while (read in 1 until minOf(length, 16)) {
-                val more = current.read(buffer, offset + read, length - read)
-                more.takeIf { it > 0 }?.let { read += it } ?: break
-            }
-            val head = buffer.copyOfRange(offset, offset + minOf(read, 16))
-            when (StreamDecryptPolicy.decide(head, verifiedEncrypted)) {
-                StreamDecryptPolicy.Decision.PLAIN -> {
-                    verifiedEncrypted = false
-                    streamKindRegistry.record(openUrl, encrypted = false)
-                    decryptor = null
-                }
-                StreamDecryptPolicy.Decision.DECRYPT -> {
-                    verifiedEncrypted = true
-                    streamKindRegistry.record(openUrl, encrypted = true)
-                }
-                StreamDecryptPolicy.Decision.UNDECIDED -> Unit
-            }
-        }
-        read.takeIf { it > 0 }?.let { count ->
-            decryptor?.decrypt(buffer, offset, count, readPosition)
-            readPosition += count
-        }
+        val read = current.read(buffer, offset, length)
         read.takeIf { it > 0 && delegateIsNetwork }?.let {
             // 只聚合不落盘：攒够阈值才经 dispatcher 移线程上报；
             // 计量失败绝不打断播放
@@ -362,7 +283,6 @@ object HeaderAwareDataSources {
 
     /** 共享请求头登记表：DataSource 实例随媒体源重建，旧头要跨实例保留 */
     private val sharedHeaderRegistry = HeaderRegistry()
-    private val sharedStreamKindRegistry = StreamKindRegistry()
 
     /** 计量回调专用后台单线程：流量落盘（同步锁/持久化）不在 Loader 线程做。单线程保证上报顺序；daemon 不挡进程退出，
      * 退出时未上报的余量最多丢一个聚合窗口，流量报告可接受。 */
@@ -385,14 +305,11 @@ object HeaderAwareDataSources {
         onNetworkBytes: ((Long) -> Unit)? = null,
         okHttpClient: OkHttpClient? = null,
         backupUrlFor: ((Uri) -> String?)? = null,
-        ekeyFor: (Uri) -> String? = { null },
     ): DataSource.Factory = DataSource.Factory {
         HeaderInjectingDataSource(
             onNetworkBytes = onNetworkBytes,
             backupUrlFor = backupUrlFor,
-            ekeyFor = ekeyFor,
             headerRegistry = sharedHeaderRegistry,
-            streamKindRegistry = sharedStreamKindRegistry,
             factoryFor = { headers ->
                 // 显式 UA 优先：headers 里的 User-Agent 不被默认 UA 覆盖
                 val fallback = userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT

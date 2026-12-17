@@ -163,30 +163,42 @@ class HeaderAwareDataSourcesTest {
     }
 
     @Test
-    fun streamDecryptPolicy_plainHeadNeverBlindDecrypts() {
-        // ekey 误报明文链：首块真音频头必须明文播，盲解就是垃圾
-        val flac = "fLaC".toByteArray() + ByteArray(12)
-        assertEquals(
-            StreamDecryptPolicy.Decision.PLAIN,
-            StreamDecryptPolicy.decide(flac, verifiedEncrypted = null),
+    fun legacyStreamingPolicy_goldenValues() {
+        assertTrue(LegacyStreamingPolicy.ALLOW_CROSS_PROTOCOL_REDIRECTS)
+        assertEquals(20_000, LegacyStreamingPolicy.CONNECT_TIMEOUT_MS)
+        assertEquals(25_000, LegacyStreamingPolicy.READ_TIMEOUT_MS)
+    }
+
+    @Test
+    fun headerRegistry_emptyFreshKeepsOld() {
+        val registry = HeaderRegistry()
+        assertEquals(mapOf("Referer" to "a"), registry.effective("u", mapOf("Referer" to "a")))
+        assertEquals(mapOf("Referer" to "a"), registry.effective("u", emptyMap()))
+        assertEquals(1, registry.size())
+    }
+
+    @Test
+    fun headerRegistry_freshOverridesOld() {
+        val registry = HeaderRegistry()
+        registry.effective("u", mapOf("Referer" to "a"))
+        assertEquals(mapOf("Referer" to "b"), registry.effective("u", mapOf("Referer" to "b")))
+        assertEquals(emptyMap<String, String>(), registry.effective("v", emptyMap()))
+    }
+
+    @Test
+    fun requestHeaderPolicy_explicitUaWins() {
+        val resolved = RequestHeaderPolicy.resolve(
+            mapOf("user-agent" to "explicit", "Referer" to "r"), "fallback",
         )
-        val encrypted = ByteArray(16) { (it * 37 + 11).toByte() }
-        assertEquals(
-            StreamDecryptPolicy.Decision.DECRYPT,
-            StreamDecryptPolicy.decide(encrypted, verifiedEncrypted = null),
-        )
-        // 已验结论复用：seek 重开不重新猜
-        assertEquals(
-            StreamDecryptPolicy.Decision.PLAIN,
-            StreamDecryptPolicy.decide(encrypted, verifiedEncrypted = false),
-        )
-        assertEquals(
-            StreamDecryptPolicy.Decision.DECRYPT,
-            StreamDecryptPolicy.decide(flac, verifiedEncrypted = true),
-        )
-        assertEquals(
-            StreamDecryptPolicy.Decision.UNDECIDED,
-            StreamDecryptPolicy.decide(ByteArray(2), verifiedEncrypted = null),
-        )
+        assertEquals("explicit", resolved.userAgent)
+        assertEquals(mapOf("Referer" to "r"), resolved.properties)
+    }
+
+    @Test
+    fun requestHeaderPolicy_fallbackUaWhenBlank() {
+        val resolved = RequestHeaderPolicy.resolve(mapOf("User-Agent" to " "), "fallback")
+        assertEquals("fallback", resolved.userAgent)
+        assertEquals(emptyMap<String, String>(), resolved.properties)
+        assertEquals("fallback", RequestHeaderPolicy.resolve(emptyMap(), "fallback").userAgent)
     }
 }
