@@ -143,9 +143,8 @@ class ResolveClientTest {
     }
 
     @Test
-    fun qishuiEncrypted_returnsFirstTierNoLadderWalk(): Unit = runBlocking {
-        // 汽水网关链恒 CENC 加密、组装层必然拒绝：第一档加密就
-        // 返回，不降档逐档打满整条梯子才报错
+    fun qishuiEncrypted_ladderWalksAllTiersFallback(): Unit = runBlocking {
+        // 金标原样：加密档存兜底继续降档找明文，全程加密才交兜底
         val gateway = RecordingGateway { request, _ ->
             jsonResponse(
                 request,
@@ -155,7 +154,7 @@ class ResolveClientTest {
         val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
             .resolve(MusicPlatform.QISHUI, "123", AudioQuality.MASTER)
         assertTrue(resolved.encrypted)
-        assertEquals(1, gateway.requests.size)
+        assertEquals(5, gateway.requests.size)
     }
 
     @Test

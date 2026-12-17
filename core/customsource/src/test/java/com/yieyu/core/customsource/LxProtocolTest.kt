@@ -26,9 +26,9 @@ class LxProtocolTest {
 
     @Test
     fun qualityLadder_downgradesWithinDeclared() {
-        // 一源一派发：只派最高可用档，脚本内部自己降档
+        // 金标原样：声明档全梯子逐档试
         assertEquals(
-            listOf("flac"),
+            listOf("flac", "320k", "128k"),
             LxProtocol.qualityLadder(AudioQuality.FLAC, listOf("128k", "320k", "flac", "flac24bit")),
         )
         assertEquals(
@@ -92,13 +92,13 @@ class LxProtocolTest {
             "master", "atmos_plus", "atmos", "hires",
             "flac24bit", "flac", "320k", "128k",
         )
-        // 一源一派发：只派最高声明档，不逐档重派刷请求
+        // 金标原样：声明档全梯子逐档试
         assertEquals(
-            listOf("master"),
+            listOf("master", "atmos_plus", "atmos", "hires", "flac24bit", "flac", "320k", "128k"),
             LxProtocol.qualityLadder(AudioQuality.MASTER, declared),
         )
         assertEquals(
-            listOf("flac24bit"),
+            listOf("flac24bit", "flac", "320k", "128k"),
             LxProtocol.qualityLadder(AudioQuality.FLAC_24BIT, declared),
         )
         assertEquals("master", LxProtocol.qualityWord(AudioQuality.MASTER))
