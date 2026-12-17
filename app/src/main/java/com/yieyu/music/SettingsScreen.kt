@@ -100,7 +100,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     GESTURE_SKIP("摇一摇与手势切歌", "Shake & air gestures"),
     FOCUS_STATS("专注与统计", "Focus & stats"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
-    RESOLVER("第三方解析服务", "Resolver service"),
+    RESOLVER("夜雨解析", "Yieyu resolve"),
     LOCAL_MUSIC("本地音乐", "Local music"),
     DOWNLOAD("下载设置", "Downloads"),
     CACHE("缓存设置", "Cache"),
@@ -256,7 +256,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.RESOLVER,
                 "",
-                "解析 BASE_URL API_KEY 网关 热更新 远程配置 自定义音源 JS 脚本 优先级",
+                "夜雨解析 API URL API_KEY 卡密 网关 自定义音源 JS 脚本 优先级",
                 Icons.Filled.Extension,
             ),
         ),

@@ -78,7 +78,7 @@ object LogRedactor {
         listOf("x-request-key"),
         listOf("api", "key"),
         listOf(SensitiveStrings.authstField),
-        // 网关卡密的各种键名：IKUN 请求体的 authst、设置项 gatewayCardKey/cardKey、中文「卡密」
+        // 卡密的各种键名：QQ musickey 字段、设置项 gatewayCardKey/cardKey、中文「卡密」
         listOf("gateway", "card", "key"),
         listOf("card", "key"),
         listOf("卡密"),

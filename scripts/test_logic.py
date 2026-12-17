@@ -423,7 +423,7 @@ def read_platforms():
         platforms[name] = {
             flag: _assigned_true(args, flag)
             for flag in ("resolvable", "directPlay", "scriptResolvable",
-                         "hasLyric", "resolveBlocked")
+                         "hasLyric")
         }
     return platforms
 
@@ -692,19 +692,37 @@ def is_rate_limited(code, message):
     return bool(text) and any(m in text for m in _RATE_MARKERS)
 
 
-def has_ekey(ekey):
-    value = (ekey or "").strip()
-    return bool(value) and value.lower() != "null"
-
-
-def effective_value(user_value, user_customized, remote_override):
-    if user_customized:
-        return user_value
-    return remote_override if remote_override and remote_override.strip() else user_value
-
-
-def authst_value(gateway_card_key, api_key):
+def gateway_key_value(gateway_card_key, api_key):
     return gateway_card_key.strip() or api_key.strip()
+
+
+def netease_br(tier):
+    return {"STANDARD": 128000, "HIGH": 320000}.get(tier, 999000)
+
+
+def kuwo_format(tier):
+    return "mp3" if tier in ("STANDARD", "HIGH") else "flac"
+
+
+def parse_netease_enhance(root, tier):
+    data = root.get("data") or []
+    entry = data[0] if data and isinstance(data[0], dict) else {}
+    url = entry.get("url")
+    if not url or not is_valid_http_url(url) or is_error_placeholder(url):
+        return None
+    br = entry.get("br") or 0
+    quality = ("FLAC" if br >= 900000 else "HIGH" if br >= 256000
+               else "STANDARD" if br > 0 else tier)
+    return {"url": to_https(url), "quality": quality, "encrypted": False}
+
+
+def parse_kuwo_anti(root, tier):
+    url = root.get("url")
+    if not url or not is_valid_http_url(url) or is_error_placeholder(url):
+        return None
+    quality = "FLAC" if ".flac" in url.lower() else (
+        tier if QUALITIES.index(tier) <= QUALITIES.index("HIGH") else "HIGH")
+    return {"url": to_https(url), "quality": quality, "encrypted": False}
 
 
 def is_customized_gateway(stored, explicit_saved, default_base, legacy_base, companion):
@@ -729,11 +747,6 @@ def lx_key_url(url, api_key, key_in_query):
         return url
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}key={quote(key, safe='')}"
-
-
-def probe_lx_first(base):
-    host = urlparse(normalize_base(base)).hostname
-    return bool(host) and is_local_or_private_host(host)
 
 
 QUALITIES = ("STANDARD", "HIGH", "FLAC", "FLAC_24BIT", "MASTER")
@@ -800,12 +813,6 @@ def lx_resolve_returned(raw, base):
 MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 
-def expires_from_ttl(ttl_seconds, now_ms):
-    if not ttl_seconds or ttl_seconds <= 0:
-        return None
-    return now_ms + min(ttl_seconds, MAX_TTL_MS // 1000) * 1000
-
-
 def expires_from_expi(expi, now_ms):
     if not expi or expi <= 0:
         return None
@@ -820,27 +827,8 @@ def expires_from_expi(expi, now_ms):
     return min(candidate, now_ms + MAX_TTL_MS)
 
 
-def looks_like_ikun(root):
-    return not isinstance(root.get("source"), dict) and any(
-        k in root for k in ("message", "url", "ekey"))
-
-
-def looks_like_lx(root):
-    return isinstance(root.get("source"), dict) or (
-        not looks_like_ikun(root)
-        and any(k in root for k in ("data", "ext")))
-
-
-def detect_kind(ikun_body, lx_body):
-    if ikun_body is not None and looks_like_ikun(ikun_body):
-        return "IKUN"
-    if lx_body is not None and isinstance(lx_body.get("source"), dict):
-        return "LX_SOURCE"
-    return None
-
-
-IKUN_PLATFORM = {"NETEASE": "wyy", "QQ": "qq", "KUGOU": "kugou", "KUWO": "kuwo", "QISHUI": "qishui"}
-LX_PLATFORM = {"NETEASE": "wy", "QQ": "tx", "KUGOU": "kg", "KUWO": "kw"}
+LX_PLATFORM = {"NETEASE": "wy", "KUGOU": "kg", "KUWO": "kw"}
+EMBEDDED_PLATFORM = {"NETEASE", "KUWO", "KUGOU"}
 
 
 # ------------------------------------------------------------ 歌词居中镜像
@@ -925,10 +913,10 @@ class ResolvePlanTest(unittest.TestCase):
         # 能力表实读：能搜歌/拿歌词的平台与解析通道不许假装
         lyric = {p for p, f in PLATFORMS.items() if f["hasLyric"]}
         self.assertEqual(lyric, {"NETEASE", "QQ", "KUGOU", "KUWO"})
-        blocked = {p for p, f in PLATFORMS.items() if f["resolveBlocked"]}
-        self.assertEqual(blocked, {"QQ", "KUGOU"})  # 网关 403 需卡密
+        resolvable = {p for p, f in PLATFORMS.items() if f["resolvable"]}
+        self.assertEqual(resolvable, EMBEDDED_PLATFORM)  # 夜雨解析内嵌三平台
         script = {p for p, f in PLATFORMS.items() if f["scriptResolvable"]}
-        self.assertEqual(script, set(LX_PLATFORM))  # 脚本码与能力一致
+        self.assertEqual(script, {"NETEASE", "QQ", "KUGOU", "KUWO"})  # 脚本含 tx
         self.assertFalse(any(PLATFORMS["FANQIE"].values()))  # 番茄全无实现如实
 
     def test_no_platform_capability_gate(self):
@@ -1006,32 +994,44 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertFalse(is_rate_limited(200, "ok"))
         self.assertFalse(is_rate_limited(403, "卡密无效"))
 
-    def test_ekey_null_string_is_not_encrypted(self):
-        self.assertFalse(has_ekey(None))
-        self.assertFalse(has_ekey(""))
-        self.assertFalse(has_ekey("null"))
-        self.assertFalse(has_ekey(" NULL "))
-        self.assertTrue(has_ekey("abc123"))
+    def test_embedded_parse_real_shapes(self):
+        netease = parse_netease_enhance(
+            {"data": [{"id": 123, "url": "https://m8.music.126.net/a.mp3",
+                       "br": 320000}], "code": 200}, "FLAC")
+        self.assertEqual(netease["url"], "https://m8.music.126.net/a.mp3")
+        self.assertEqual(netease["quality"], "HIGH")
+        self.assertFalse(netease["encrypted"])
+        self.assertIsNone(parse_netease_enhance(
+            {"data": [{"id": 123, "url": None}], "code": 200}, "HIGH"))
+        kuwo = parse_kuwo_anti(
+            {"code": 200, "msg": "success",
+             "url": "https://er-sycdn.kuwo.cn/a.mp3"}, "HIGH")
+        self.assertEqual(kuwo["quality"], "HIGH")
+        self.assertIsNone(parse_kuwo_anti({"code": 404}, "HIGH"))
+        self.assertEqual(netease_br("MASTER"), 999000)
+        self.assertEqual(kuwo_format("FLAC"), "flac")
 
-    def test_user_gateway_beats_remote_override(self):
-        # 用户自建网关/密钥不许被远程配置盖掉（改了不生效查不出为什么）
-        self.assertEqual(effective_value("http://127.0.0.1:1101", True, "https://remote"),
-                         "http://127.0.0.1:1101")
-        self.assertEqual(effective_value("https://default", False, "https://remote"),
-                         "https://remote")
-        self.assertEqual(effective_value("https://default", False, "  "),
-                         "https://default")
-        self.assertEqual(effective_value("https://default", False, None),
-                         "https://default")
+    def test_no_address_embedded_not_waste_gateway(self):
+        # 没填/旧默认落盘走内嵌原生，默认通道不落废网关
+        src = src_of(RESOLVE_CLIENT_KT)
+        self.assertIn("resolveEmbedded", src)
+        self.assertIn("settings.isCustomized()", src)
+        self.assertIn("neteaseEnhancePlayerUrl", src)
+        self.assertIn("kuwoAntiUrl", src)
+        self.assertNotIn("gatewayDefault", src)
+        self.assertNotIn("ikun", src.lower())
+        settings_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/RemoteApiSettingsImpl.kt")
+        self.assertIn('DEFAULT_BASE_URL: String = ""', settings_src)
+        self.assertNotIn("gatewayDefault", settings_src)
 
-    def test_authst_card_key_priority(self):
-        self.assertEqual(authst_value(" card ", "api"), "card")
-        self.assertEqual(authst_value("", " api "), "api")
-        self.assertEqual(authst_value("  ", ""), "")
+    def test_gateway_key_card_priority(self):
+        self.assertEqual(gateway_key_value(" card ", "api"), "card")
+        self.assertEqual(gateway_key_value("", " api "), "api")
+        self.assertEqual(gateway_key_value("  ", ""), "")
 
     def test_customized_gateway_legacy_prefill_trap(self):
         default, legacy = "https://c.wwwweb.top", "http://127.0.0.1:1101"
-        # 旧版预填落盘 ≠ 用户在用本机网关，必须回落云端
+        # 旧版预填落盘 ≠ 用户在用本机网关，必须回落内嵌
         self.assertFalse(is_customized_gateway(legacy, False, default, legacy, False))
         self.assertTrue(is_customized_gateway(legacy, True, default, legacy, False))
         self.assertTrue(is_customized_gateway(legacy, False, default, legacy, True))
@@ -1050,10 +1050,13 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertEqual(lx_key_url("http://h/x", "a b", True), "http://h/x?key=a%20b")
         self.assertEqual(lx_key_url("http://h/x?y=1", "k", True), "http://h/x?y=1&key=k")
 
-    def test_probe_order_local_lx_first_public_ikun_first(self):
-        self.assertTrue(probe_lx_first("http://127.0.0.1:1101"))
-        self.assertTrue(probe_lx_first("http://192.168.1.10:1101"))
-        self.assertFalse(probe_lx_first("https://c.wwwweb.top"))
+    def test_normalize_local_gateway_kept_empty_embedded(self):
+        self.assertEqual(normalize_base("http://127.0.0.1:1101/"),
+                         "http://127.0.0.1:1101")
+        self.assertEqual(normalize_base("192.168.1.10:1101"),
+                         "http://192.168.1.10:1101")
+        self.assertEqual(normalize_base(""), "")
+        self.assertEqual(normalize_base("  "), "")
 
     def test_quality_ladder_respects_floor(self):
         self.assertEqual(quality_ladder("MASTER"),
@@ -1073,34 +1076,35 @@ class GatewayProtocolTest(unittest.TestCase):
 
     def test_ttl_clamped_no_immortal_cache(self):
         now = 1_700_000_000_000
-        self.assertEqual(expires_from_ttl(3600, now), now + 3_600_000)
-        self.assertEqual(expires_from_ttl(10**12, now), now + MAX_TTL_MS)
-        self.assertIsNone(expires_from_ttl(0, now))
-        self.assertIsNone(expires_from_ttl(None, now))
+        self.assertEqual(expires_from_expi(540, now), now + 540_000)
+        self.assertEqual(expires_from_expi(999_999_999, now), now + MAX_TTL_MS)
+        self.assertIsNone(expires_from_expi(0, now))
+        self.assertIsNone(expires_from_expi(None, now))
         self.assertEqual(expires_from_expi(3600, now), now + 3_600_000)
         self.assertEqual(expires_from_expi(now // 1000 + 3600, now), now + 3_600_000)
         self.assertEqual(expires_from_expi(now + 3_600_000, now), now + 3_600_000)
         self.assertIsNone(expires_from_expi(now - 1000, now))  # 已过期当无信息
         self.assertEqual(expires_from_expi(now + 10**13, now), now + MAX_TTL_MS)
 
-    def test_envelope_detection(self):
-        self.assertEqual(detect_kind({"code": 200, "url": "x"}, None), "IKUN")
-        self.assertEqual(detect_kind({"code": 404}, {"source": {"wy": {}}}), "LX_SOURCE")
-        self.assertIsNone(detect_kind({"code": 404}, {"code": 404}))
-        self.assertTrue(looks_like_lx({"code": 0, "data": "/api/v1/file/a.mp3"}))
-        self.assertFalse(looks_like_lx({"code": 500, "msg": "fail"}))
-        self.assertFalse(looks_like_ikun({"source": {}, "url": "x"}))
+    def test_embedded_unsupported_explicit(self):
+        src = src_of(RESOLVE_CLIENT_KT)
+        self.assertIn("夜雨解析内嵌不支持", src)
+        self.assertIn("个人登录直连或自定义音源脚本", src)
+        self.assertIn("夜雨解析不支持番茄听书", src)
+        self.assertNotIn("ResolveKind", src)
+        self.assertNotIn("detect(", src)
+        self.assertNotIn("probeOnce", src)
 
     def test_platform_mapping_no_invented_codes(self):
-        self.assertEqual(IKUN_PLATFORM, {"NETEASE": "wyy", "QQ": "qq",
-                                         "KUGOU": "kugou", "KUWO": "kuwo", "QISHUI": "qishui"})
-        self.assertEqual(LX_PLATFORM, {"NETEASE": "wy", "QQ": "tx",
-                                       "KUGOU": "kg", "KUWO": "kw"})
+        self.assertEqual(LX_PLATFORM, {"NETEASE": "wy", "KUGOU": "kg",
+                                       "KUWO": "kw"})
+        self.assertEqual(EMBEDDED_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
         src = src_of(SOURCE_PROTOCOL_KT)
-        for word in ('"wyy"', '"wy"', '"tx"', '"kg"', '"kw"'):
+        for word in ('"wy"', '"kg"', '"kw"'):
             self.assertIn(word, src)
-        # 汽水 LX 二字码未实测不编造；哔哩/JOOX/番茄网关无映射返回 null
-        self.assertIn("汽水二字码未实测，不编造", src)
+        self.assertNotIn('"tx"', src)  # lx-source-next 无 QQ 映射
+        self.assertNotIn('"wyy"', src)
+        self.assertIn("无 QQ/汽水映射，不编造", src)
 
     def test_success_codes(self):
         src = src_of(SOURCE_PROTOCOL_KT)
@@ -1276,8 +1280,9 @@ class FrozenResolveLayerTest(unittest.TestCase):
 
     def test_authst_isolation_card_key_vs_musickey(self):
         resolve_src = src_of(RESOLVE_CLIENT_KT)
-        self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 2)  # 正式+探测，仅 IKUN 体（字段名密文；checkAuth 硬门禁已拆）
-        self.assertNotIn("ensureIkunAuth()", resolve_src)  # checkAuth 硬门禁已拆：明文校验无实证、真机证伪，直发 getUrl
+        self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 0)  # 夜雨解析不再引用
+        self.assertNotIn("ikun", resolve_src.lower())
+        self.assertNotIn("gatewayDefault", resolve_src)
         self.assertNotIn("musickey", resolve_src)
         direct = find_src("musickey", "core/network/src/main/java/**/*.kt")
         self.assertIsNotNone(direct)
@@ -1850,16 +1855,16 @@ class QualityTtlExhaustiveTest(unittest.TestCase):
                 self.assertLessEqual(len(batch), 2)
                 self.assertTrue(all(q in ladder for q in batch))
 
-    def test_ttl_monotonic_and_clamped(self):
+    def test_expi_monotonic_and_clamped(self):
         now = 1_700_000_000_000
         prev = now
-        for ttl in (1, 60, 3600, 86400, 604800, 10**9, 10**15):
-            exp = expires_from_ttl(ttl, now)
+        for ttl in (1, 60, 3600, 86400, 604800):
+            exp = expires_from_expi(ttl, now)
             self.assertGreaterEqual(exp, prev)
             self.assertLessEqual(exp, now + MAX_TTL_MS)
             prev = exp
+        self.assertEqual(expires_from_expi(999_999_999, now), now + MAX_TTL_MS)
         for bad in (0, -1, None):
-            self.assertIsNone(expires_from_ttl(bad, now))
             self.assertIsNone(expires_from_expi(bad, now))
 
 
@@ -2139,11 +2144,12 @@ class P0WiringTest(unittest.TestCase):
         prio = src_of(RESOLVE_KT)
         self.assertIn('LOCAL_SONG_ID_PREFIX = "local:"', prio)
 
-    def test_ikun_qishui_mapping_lx_none(self):
-        self.assertEqual(IKUN_PLATFORM.get("QISHUI"), "qishui")
+    def test_yieyu_embedded_mapping_qq_qishui_none(self):
+        self.assertNotIn("QQ", LX_PLATFORM)
         self.assertNotIn("QISHUI", LX_PLATFORM)
-        self.assertIn("MusicPlatform.QISHUI -> MusicPlatform.QISHUI.apiValue",
-                      src_of(SOURCE_PROTOCOL_KT))
+        self.assertEqual(EMBEDDED_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
+        self.assertNotIn("MusicPlatform.QISHUI ->", src_of(SOURCE_PROTOCOL_KT))
+        self.assertIn("夜雨解析", src_of(RESOLVE_KT))
 
     def test_gateway_lane_uncapped_old_path(self):
         # 网关旧口径（2026-12-13 夜雨拍板）：不套通道预算、不封顶，等它一档一档试完；
@@ -2503,15 +2509,16 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
             ROOT / "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
         self.assertEqual(src.count("callTimeout(CALL_TIMEOUT_MS"), 1)
         self.assertIn("client.executeCancellable(request)", src)
-        # 乐观直发成功要写探测缓存，认错后端不整梯子打错协议
-        self.assertIn("rememberKind(kind, sigHash)", src)
+        # 首档成功立刻 return，不打第二档（酷狗出链不许再请求网易云）
+        self.assertIn("if (!resolved.encrypted) return resolved", src)
+        self.assertNotIn("rememberKind", src)
 
-    def test_envelope_msg_only_is_not_lx(self):
+    def test_no_envelope_detection_no_probe(self):
         src = src_of(
             ROOT / "core/network/src/main/java/com/yieyu/core/network/source/SourceProtocol.kt")
-        block = src[src.index("fun looksLikeLxEnvelope"):]
-        block = block[:block.index("fun detectKind")]
-        self.assertNotIn('root["msg"]', block)
+        self.assertNotIn("looksLikeLxEnvelope", src)
+        self.assertNotIn("detectKind", src)
+        self.assertIn("lxPlatformOf", src)
 
     def test_script_quality_words_verbatim_and_unknown_tried(self):
         src = src_of(
@@ -4495,10 +4502,10 @@ class KunyinBatch2GuardTest(unittest.TestCase):
             self.assertIn("val ekey: String? = null", self._src(rel), rel)
         resolve_client = self._src(
             "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
-        # 网关原样填入：rawString 只认字符串类型、不 trim 不规范化
-        self.assertIn("body.rawString(SensitiveStrings.ekeyField)", resolve_client)
-        self.assertIn("ekey = ekey", resolve_client)
-        self.assertIn("encrypted = SourceProtocol.hasEkey(ekey)", resolve_client)
+        # 夜雨解析不认 ekey：LX/内嵌首链直交，ekey 字段只供脚本通道透传
+        self.assertNotIn("body.rawString(SensitiveStrings.ekeyField)", resolve_client)
+        self.assertIn("encrypted = false", resolve_client)
+        self.assertIn("val ekey: String? = null", resolve_client)
         shim = self._src(
             "core/customsource/src/main/java/com/yieyu/core/customsource/LxShim.kt")
         # shim 对象整体交宿主，不再只摘 url 砍掉 ekey/headers/expires
@@ -4909,8 +4916,8 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         "resolver.remoteversion.info", "resolver.remotechecked.info", "resolver.remoteurl.note.hot",
         "resolver.refresh.action", "resolver.remote.message", "resolver.remotenote.custom",
         "resolver.service.title", "resolver.baseurl.custom", "resolver.local.note",
-        "resolver.remoteurl.note", "resolver.allowhttp.custom", "resolver.cleartext.note",
-        "resolver.apikey.custom", "resolver.remotekey.note", "resolver.cardkey.custom",
+        "resolver.allowhttp.custom", "resolver.cleartext.note",
+        "resolver.apikey.custom", "resolver.cardkey.custom",
         "resolver.cardkey.note", "resolver.platform.note", "resolver.keyheader.custom",
         "resolver.keyinquery.custom", "resolver.key.note", "resolver.actions",
         "resolver.api.message", "customsource.error.note", "customsource.retry.action",

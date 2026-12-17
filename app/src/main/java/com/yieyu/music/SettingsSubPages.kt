@@ -913,8 +913,8 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             SettingRow.Toggle(
                 id = "resolver.total.toggle",
                 title = "启用第三方解析",
-                hint = "关闭后 IKUN/本地网关与自定义源脚本均不参与播放地址解析，" +
-                    "个人账号解析（平台直连）不受影响",
+                hint = "关闭后夜雨解析与自定义源脚本均不参与播放地址解析，" +
+                    "个人登录直连不受影响",
                 checked = appPrefs.thirdPartyResolveEnabled,
                 onChange = { value ->
                     AppPrefs.update { it.copy(thirdPartyResolveEnabled = value) }
@@ -975,19 +975,19 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
 }
 
-/** 网关脚本设置展开区：BASE_URL/API_KEY/卡密等字段原样收在这里（原页顶平铺）。 */
+/** 夜雨解析设置展开区：API URL/API_KEY/卡密。没填地址走内嵌原生。 */
 @Composable
 private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val tokens = LocalYieYuTokens.current
     SettingRows(
         listOf(
-            SettingRow.Title(id = "resolver.service.title", text = "脚本设置 · 网关"),
+            SettingRow.Title(id = "resolver.service.title", text = "夜雨解析 · 自建网关（可选）"),
             // 密码/地址字段走 Custom：显隐状态有安全语义，不进描述符压扁
             SettingRow.Custom(id = "resolver.baseurl.custom") {
                 SettingsTechField(
-                    label = "BASE_URL（解析服务地址）",
+                    label = "API URL（夜雨解析自建网关，可选）",
                     value = state.baseUrl,
-                    placeholder = "解析服务地址（不用填结尾斜杠）",
+                    placeholder = "留空走内嵌原生（网易云/酷我/酷狗）",
                     onChange = viewModel::onBaseUrl,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -999,19 +999,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.local.note",
-                text = "用自己电脑/手机上跑的本地网关：直接填 ${com.yieyu.core.domain.util.SensitiveStrings.legacyLoopbackGateway}" +
-                    "（局域网网关填电脑的内网地址，如 http://192.168.1.10:1101），" +
-                    "点下面「应用」保存后就走它，不会被远程配置覆盖，也不用开下面的开关。",
-            ),
-            SettingRow.Note(
-                id = "resolver.remoteurl.note",
-                // 用户自定义优先：远程下发不覆盖，别再报「不生效」吓人
-                text = "已被远程配置覆盖：实际使用 ${state.remoteOverrideBaseUrl}，这里填的地址当前不生效；" +
-                    "填入自己的地址并点「应用」后，你的地址优先",
-                altText = "远程配置下发了地址 ${state.remoteOverrideBaseUrl}，但你已保存的自定义地址优先，" +
-                    "实际使用上面填的地址",
-                useAlt = state.customized,
-                visible = state.remoteOverrideBaseUrl != null,
+                text = "留空即内嵌原生，不用填 127。填自建 LX 网关地址则走它。",
             ),
             SettingRow.Custom(id = "resolver.allowhttp.custom") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1038,7 +1026,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             ),
             SettingRow.Custom(id = "resolver.apikey.custom") {
                 SettingsTechField(
-                    label = "API_KEY（解析服务密钥）",
+                    label = "API_KEY（夜雨解析密钥）",
                     value = state.apiKey,
                     placeholder = "没配密钥可留空",
                     onChange = viewModel::onApiKey,
@@ -1051,19 +1039,9 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
                     isPassword = true,
                 )
             },
-            SettingRow.Note(
-                id = "resolver.remotekey.note",
-                // 自定义网关只用用户自己的密钥，远程密钥不会发过去
-                text = "已被远程配置覆盖：实际使用远程下发的 API_KEY，这里填的密钥当前不生效；" +
-                    "保存自定义解析地址后改用你填的密钥",
-                altText = "远程配置下发了 API_KEY，但你用的是自定义解析地址，实际使用上面填的密钥，" +
-                    "远程密钥不会发给你的网关",
-                useAlt = state.customized,
-                visible = state.remoteOverrideApiKey,
-            ),
             SettingRow.Custom(id = "resolver.cardkey.custom") {
                 SettingsTechField(
-                    label = "网关卡密（QQ/酷狗等取链被要求卡密时填）",
+                    label = "夜雨解析卡密（自建网关要求卡密时填）",
                     value = state.gatewayCardKey,
                     placeholder = "自己填，应用不内置；没卡密可留空",
                     onChange = viewModel::onGatewayCardKey,
@@ -1078,8 +1056,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.cardkey.note",
-                text = "网关卡密加密保存在本机，不进备份、不进日志，只发给上面配置的解析网关。" +
-                    "留空时继续用上面的 API_KEY；点「应用」保存，「恢复默认」会清除卡密。",
+                text = "卡密加密存本机，只发给上面填的自建网关；留空用 API_KEY。",
             ),
             SettingRow.Note(
                 id = "resolver.platform.note",
@@ -1087,7 +1064,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             ),
             SettingRow.Custom(id = "resolver.keyheader.custom") {
                 SettingsTechField(
-                    label = "KEY_HEADER（仅 LX-Source 网关用）",
+                    label = "KEY_HEADER（自建 LX 网关用）",
                     value = state.keyHeader,
                     placeholder = RemoteApiSettings.DEFAULT_KEY_HEADER,
                     onChange = viewModel::onKeyHeader,
@@ -1115,10 +1092,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.key.note",
-                text = "上面两项只对 LX-Source 网关有用，是密钥的两种送法、二选一：" +
-                    "默认把 API_KEY 放请求头里（头名一般填 ${com.yieyu.core.domain.util.SensitiveStrings.gatewayKeyHeader}）；" +
-                    "网关要求把密钥放网址里时打开 KEY_IN_QUERY，改走 ?key=，两种不会同时发。" +
-                    "探测和取链都按这个形态带密钥。IKUN 系不用管这两项，密钥走请求体。",
+                text = "密钥两种送法二选一：默认请求头，打开 KEY_IN_QUERY 改走 ?key=。",
             ),
             SettingRow.Actions(
                 id = "resolver.actions",
@@ -1519,16 +1493,15 @@ private data class ResolveChannelMeta(
 private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
     when (channel) {
         ResolveChannel.DIRECT -> ResolveChannelMeta(
-            title = "个人账号解析 · 内置直连",
+            title = "个人登录直连",
             description = "客户端直连平台官方接口取链，匿名优先、登录只作增强" +
                 "（QQ 需登录，JOOX 需服务区网络+账号）；网易云/酷我不走此通道",
             platforms = listOf("QQ音乐", "酷狗", "哔哩哔哩", "汽水", "JOOX"),
         )
         ResolveChannel.GATEWAY -> ResolveChannelMeta(
-            title = "IKUN / 本地网关解析",
-            description = "展开「脚本设置」填 BASE_URL 解析服务（IKUN 系或自建 LX-Source 本地网关）；" +
-                "汽水仅 IKUN 系有映射且网关链加密不可播，LX 本地网关无汽水映射",
-            platforms = listOf("QQ音乐", "酷狗", "酷我", "网易云", "汽水"),
+            title = "夜雨解析",
+            description = "默认内嵌原生（网易云/酷我/酷狗）；展开可填自建 LX 网关 API URL（可选）",
+            platforms = listOf("网易云", "酷我", "酷狗"),
         )
         ResolveChannel.CUSTOM -> ResolveChannelMeta(
             title = "自定义源脚本",
@@ -2110,7 +2083,7 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
             ),
             SettingRow.Note(
                 id = "backup.exclude.note",
-                text = "不会导出：解析服务地址与密钥、网关卡密、cookie/登录态、背景图/视频壁纸/字体文件、" +
+                text = "不会导出：夜雨解析地址与密钥、卡密、cookie/登录态、背景图/视频壁纸/字体文件、" +
                     "下载任务与目录授权、播放队列、听歌统计、智能缓存与录音文件本体。",
             ),
             SettingRow.Action(

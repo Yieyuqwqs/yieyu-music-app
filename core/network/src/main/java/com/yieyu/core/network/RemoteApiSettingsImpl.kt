@@ -12,7 +12,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 网关地址 / 密钥的运行时配置（优先于 BuildConfig 里打包的默认值）。 */
+/** 夜雨解析自建网关地址 / 密钥的运行时配置（可选；没填走内嵌原生）。 */
 @Singleton
 class RemoteApiSettingsImpl @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -25,11 +25,11 @@ class RemoteApiSettingsImpl @Inject constructor(
     private val credentialPrefs: SharedPreferences? by lazy { openCredentialPrefs() }
 
     override fun baseUrl(): String {
-        // 只看落盘地址本身算不算用户显式保存（见 storedGatewayCustomized）：
-        // 用户显式保存的地址（含 http://127.0.0.1:1101 本地网关）原样生效，不回落云端。
+        // 只有用户显式保存的自建地址才生效；没填返回空串走内嵌原生，
+        // 不回落任何默认云端地址（旧默认地址落盘也按没填处理）。
         val stored = prefs.getString(KEY_BASE_URL, null)
         return stored?.takeIf { storedGatewayCustomized() }
-            ?.let(::normalize) ?: normalize(ExternalStrings.baseUrl)
+            ?.let(::normalize) ?: DEFAULT_BASE_URL
     }
 
     override fun apiKey(): String =
@@ -37,26 +37,13 @@ class RemoteApiSettingsImpl @Inject constructor(
             // 构建期注入的默认密钥以编码形态进 BuildConfig（dex 不落明文，见 build.gradle.kts）
             ?: ExternalStrings.apiKey)
 
-    override fun gatewayCardKey(): String {
-        val stored = cleanCredential(
-            credentialPrefs?.getString(KEY_GATEWAY_CARD_KEY, null).orEmpty(),
-        )
-        // 旧版卡密存在明文 prefs 的 authst 键里（最初能播版本就是这么存的）：升级后加密存储为空时把旧值搬过来，
-        // 否则老用户填过的卡密等于没填、QQ/酷狗恒回 403。搬完删明文；加密存储不可用时先用旧值不丢卡密。
-        val legacy = cleanCredential(prefs.getString(KEY_LEGACY_AUTHST, null).orEmpty())
-            .takeIf { it.isNotEmpty() } ?: return stored
-        stored.takeIf { it.isNotEmpty() }?.let {
-            prefs.edit().remove(KEY_LEGACY_AUTHST).apply()
-            return it
-        }
-        runCatching { updateGatewayCardKey(legacy) }
-            .onSuccess { prefs.edit().remove(KEY_LEGACY_AUTHST).apply() }
-        return legacy
-    }
+    override fun gatewayCardKey(): String = cleanCredential(
+        credentialPrefs?.getString(KEY_GATEWAY_CARD_KEY, null).orEmpty(),
+    )
 
     override fun updateGatewayCardKey(value: String) {
         val store = credentialPrefs
-            ?: throw IllegalStateException("加密存储不可用，网关卡密未保存（不会明文保存）")
+            ?: throw IllegalStateException("加密存储不可用，夜雨解析卡密未保存（不会明文保存）")
         val cleaned = cleanCredential(value)
         store.edit().apply {
             cleaned.takeIf { it.isNotEmpty() }
@@ -71,8 +58,8 @@ class RemoteApiSettingsImpl @Inject constructor(
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
 
-    /** 用户是否亲手配置过网关（远程配置据此决定能不能覆盖，见 ResolveClient 的
-     * effectiveBaseUrl/effectiveApiKey）：改过地址、或只改了 KEY/卡密/密钥形态。 */
+    /** 用户是否亲手配置过自建网关：改过地址、或只改了 KEY/卡密/密钥形态。
+     * 只改密钥没填地址时 baseUrl 为空，仍走内嵌原生。 */
     override fun isCustomized(): Boolean =
         storedGatewayCustomized() || hasStoredCredentialConfig() ||
             gatewayCardKey().isNotEmpty()
@@ -112,11 +99,8 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) {
         prefs.edit().apply {
-            // 地址清空 = 回到默认：以前会把默认地址当"用户自定义"存下来，
-            // 之后默认地址变更也跟不上，isCustomized 还一直是 true。
+            // 地址清空 = 回到内嵌原生；填旧默认云端地址也按没填处理
             val normalized = normalize(baseUrl)
-            // 空白或与默认相同 = 回到默认：设置页预填默认地址点保存，
-            // 不能把默认值当用户自定义落盘（远程改默认跟不上）
             val custom = normalized.takeIf {
                 baseUrl.isNotBlank() &&
                     it != normalize(ExternalStrings.baseUrl)
@@ -136,15 +120,13 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun reset() {
-        // 只清解析服务相关配置；网关卡密一并清除（恢复默认 = 回到未填，
-        // authst 回退 API_KEY/打包默认），不留一份用户以为已清掉的凭据
+        // 只清夜雨解析自建网关配置；卡密一并清除，回到内嵌原生
         prefs.edit()
             .remove(KEY_BASE_URL)
             .remove(KEY_BASE_URL_EXPLICIT)
             .remove(KEY_API_KEY)
             .remove(KEY_HEADER)
             .remove(KEY_IN_QUERY)
-            .remove(KEY_LEGACY_AUTHST)
             .apply()
         credentialPrefs?.edit()?.remove(KEY_GATEWAY_CARD_KEY)?.apply()
     }
@@ -190,12 +172,9 @@ class RemoteApiSettingsImpl @Inject constructor(
         } ?: RemoteApiSettings.DEFAULT_KEY_HEADER
     }
 
-    /** 空白/非法一律回落默认；返回的地址**不带**结尾斜杠（拼接由协议层统一负责） */
-    private fun normalize(url: String): String {
-        val candidate = url.trim().ifBlank { ExternalStrings.baseUrl.trim() }
-        val normalized = SourceProtocol.normalizeBase(candidate)
-        return normalized.ifBlank { DEFAULT_BASE_URL }
-    }
+    /** 空白/非法一律空串（走内嵌）；返回的地址不带结尾斜杠 */
+    private fun normalize(url: String): String =
+        SourceProtocol.normalizeBase(url.trim()).ifBlank { DEFAULT_BASE_URL }
 
     private companion object {
         const val PREFS = "remote_api"
@@ -203,9 +182,6 @@ class RemoteApiSettingsImpl @Inject constructor(
         /** 网关卡密的加密偏好文件（独立于明文 [PREFS]，备份白名单不读） */
         const val CREDENTIAL_PREFS = "gateway_credentials"
         const val KEY_GATEWAY_CARD_KEY = "gateway_card_key"
-
-        /** 旧版明文卡密键（authst），仅作升级迁移读取，搬完即删 */
-        val KEY_LEGACY_AUTHST: String get() = SensitiveStrings.authstField
 
         const val KEY_BASE_URL = "base_url"
 
@@ -218,9 +194,8 @@ class RemoteApiSettingsImpl @Inject constructor(
         /** 公网明文 http 开关：默认关。 */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
-        /** 默认解析服务。以前默认是本机 LX-Source 网关（`http://127.0.0.1:1101`），
-         * 但手机上没有那个网关，装完就是"连不上解析服务" —— 这才是"放不了歌"最省事的复现条件。 */
-        val DEFAULT_BASE_URL: String get() = SensitiveStrings.gatewayDefault
+        /** 默认无自建网关地址：没填走夜雨解析内嵌原生 */
+        const val DEFAULT_BASE_URL: String = ""
 
         /** 旧版出厂默认（本机 LX-Source 网关），仅作迁移识别 */
         val LEGACY_LOOPBACK_BASE: String get() = SensitiveStrings.legacyLoopbackGateway

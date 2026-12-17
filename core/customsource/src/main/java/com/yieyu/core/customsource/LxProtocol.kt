@@ -301,7 +301,7 @@ object LxProtocol {
         val headers: Map<String, String> = emptyMap(),
         val expiresAtMs: Long? = null,
     ) {
-        /** 是否按加密链处理：与网关 hasEkey 同口径（非空且不是字符串 "null"）。只决定排序兜底，
+        /** 是否按加密链处理：非空且不是字符串 "null"。只决定排序兜底，
          * 带 ekey 不提权。 */
         val encrypted: Boolean
             get() = ekey?.trim().let { !it.isNullOrEmpty() && !it.equals("null", true) }

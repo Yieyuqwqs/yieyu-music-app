@@ -600,6 +600,14 @@
   {
    "name": "kugouKuGooField",
    "value": "KuGoo"
+  },
+  {
+   "name": "neteaseEnhancePlayerUrl",
+   "value": "https://music.163.com/api/song/enhance/player/url"
+  },
+  {
+   "name": "kuwoAntiUrl",
+   "value": "https://antiserver.kuwo.cn/anti.s"
   }
  ]
 }

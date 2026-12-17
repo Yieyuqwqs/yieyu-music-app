@@ -8,12 +8,12 @@ import com.yieyu.core.domain.model.Song
  * 能用由平台能力标记决定，不能用的不进计划、不白打请求；永不并行竞速。 */
 enum class ResolveChannel(
     val label: String,
-    /** 通道内部自带降档梯子：一次调用从请求档逐档往下试完（网关 ResolveClient.resolveLadder、
+    /** 通道内部自带降档梯子：一次调用从请求档逐档往下试完（夜雨解析 ResolveClient.resolveLadder、
      * 脚本 CustomSourceResolver 的音质梯子）。 */
     val internalLadder: Boolean = false,
 ) {
-    DIRECT("平台直连"),
-    GATEWAY("解析网关", internalLadder = true),
+    DIRECT("个人登录直连"),
+    GATEWAY("夜雨解析", internalLadder = true),
     CUSTOM("自定义音源", internalLadder = true),
     ;
 
@@ -39,7 +39,7 @@ enum class ResolveChannel(
 const val CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS = 30_000L
 
 /** 这个平台在某条通道上到底有没有实现：直连看 [MusicPlatform.directPlay]，
- * 网关看 [MusicPlatform.resolvable]（IKUN/LX 映射）。 */
+ * 夜雨解析看 [MusicPlatform.resolvable]（内嵌/自建 LX 映射）。 */
 fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (channel) {
     ResolveChannel.DIRECT -> directPlay
     ResolveChannel.GATEWAY -> resolvable

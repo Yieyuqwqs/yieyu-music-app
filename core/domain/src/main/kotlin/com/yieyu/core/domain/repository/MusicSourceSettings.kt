@@ -18,17 +18,15 @@ enum class MusicPlatform(
     val label: String,
     val apiValue: String,
     val searchLevel: PlatformSearchLevel = PlatformSearchLevel.NONE,
-    /** 解析服务（IKUN / LX-Source）是否有这个平台的 platform code 映射 */
+    /** 夜雨解析是否有这个平台的映射（内嵌原生或自建 LX 网关） */
     val resolvable: Boolean = false,
-    /** 解析映射存在，但默认解析服务实测拒绝（403），文案要如实 */
-    val resolveBlocked: Boolean = false,
     /** 客户端直连官方接口可取播放直链（DIRECT 解析通道，见 DirectPlayResolver） */
     val directPlay: Boolean = false,
     /** JS 自定义音源有这个平台的落雪码（wy/tx/kg/kw，见 LxProtocol.codeOf） */
     val scriptResolvable: Boolean = false,
     /** 客户端直连有歌词接口（见各 PlatformSearchProvider.lyric 覆写） */
     val hasLyric: Boolean = false,
-    /** 解析服务要的 musicId 取自歌曲 id 的哪种形态。这是最容易埋雷的一处：
+    /** 夜雨解析要的 musicId 取自歌曲 id 的哪种形态。这是最容易埋雷的一处：
      * 不同平台的"id"根本不是同一种东西。 */
     val musicIdKind: MusicIdKind = MusicIdKind.PLAIN_ID,
 ) {
@@ -39,13 +37,13 @@ enum class MusicPlatform(
     ),
     QQ(
         "QQ音乐", "qq",
-        searchLevel = PlatformSearchLevel.DEGRADED, resolvable = true, resolveBlocked = true,
+        searchLevel = PlatformSearchLevel.DEGRADED,
         directPlay = true, scriptResolvable = true, hasLyric = true,
         musicIdKind = MusicIdKind.QQ_SONGMID,
     ),
     KUGOU(
         "酷狗音乐", "kugou",
-        searchLevel = PlatformSearchLevel.FULL, resolvable = true, resolveBlocked = true,
+        searchLevel = PlatformSearchLevel.FULL, resolvable = true,
         directPlay = true, scriptResolvable = true, hasLyric = true,
         musicIdKind = MusicIdKind.KUGOU_HASH,
     ),
@@ -61,7 +59,7 @@ enum class MusicPlatform(
     FANQIE("番茄听书", "fanqie"),
     QISHUI(
         "汽水音乐", "qishui",
-        searchLevel = PlatformSearchLevel.FULL, resolvable = true, directPlay = true,
+        searchLevel = PlatformSearchLevel.FULL, directPlay = true,
     ),
     BILIBILI(
         "哔哩哔哩", "bilibili",
@@ -86,7 +84,7 @@ enum class MusicPlatform(
         }
 }
 
-/** 解析服务要求的 id 形态 */
+/** 夜雨解析要求的 id 形态 */
 enum class MusicIdKind {
     /** 直接就是数字/字符串 id（网易云、酷我） */
     PLAIN_ID,
@@ -94,7 +92,7 @@ enum class MusicIdKind {
     /** QQ 音乐的 songmid：14 位大小写敏感的字母数字，**不能改写大小写** */
     QQ_SONGMID,
 
-    /** 酷狗的音乐 hash：解析服务只认小写 */
+    /** 酷狗的音乐 hash：夜雨解析只认小写 */
     KUGOU_HASH,
 }
 

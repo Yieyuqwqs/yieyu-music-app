@@ -42,7 +42,7 @@ enum class SettingsMessageAnchor {
 data class SettingsUiState(
     val baseUrl: String = "",
     val apiKey: String = "",
-    /** 网关卡密（用户自填，加密存本机；只在本页密码框里回显，不进备份/日志） */
+    /** 夜雨解析卡密（用户自填，加密存本机；只在本页密码框里回显，不进备份/日志） */
     val gatewayCardKey: String = "",
     val keyHeader: String = "X-API-KEY",
     val keyInQuery: Boolean = false,
@@ -57,8 +57,7 @@ data class SettingsUiState(
     val remoteNote: String? = null,
     val remoteChecked: String = "从未",
     val remoteUrl: String = "",
-    /** 远程配置下发的解析地址（原始值）。是否实际生效看 [customized]：用户已保存自定义地址时用户优先、
-     * 远程不覆盖（见 SourceProtocol.effectiveBaseUrl）。 */
+    /** 远程配置下发的解析地址（原始值，仅展示；夜雨解析只认用户填的地址，没填走内嵌）。 */
     val remoteOverrideBaseUrl: String? = null,
     /** 远程配置是否下发了 API_KEY（只报有无，不把密钥本身进 UI 状态；生效规则同上） */
     val remoteOverrideApiKey: Boolean = false,
@@ -210,7 +209,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     /** 只刷新只读字段，保留用户正在编辑、还没保存的输入。以前任何操作都整表 load()，
-     * 改了 BASE_URL/API_KEY/网关卡密没点应用，拨一下播放开关或拉一次远程配置，输入就被持久层的值抹掉了。 */
+     * 改了 API URL/API_KEY/卡密没点应用，拨一下播放开关或拉一次远程配置，输入就被持久层的值抹掉了。 */
     private fun refreshReadOnly(
         message: String? = null,
         autoDismiss: Boolean = true,
@@ -483,7 +482,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun resetApi() {
-        // reset() 同时清除网关卡密（见 RemoteApiSettingsImpl），重读后卡密框为空
+        // reset() 同时清除夜雨解析卡密（见 RemoteApiSettingsImpl），重读后卡密框为空
         catching { remoteApi.reset() }
             .onSuccess {
                 val seq = _state.value.messageSeq

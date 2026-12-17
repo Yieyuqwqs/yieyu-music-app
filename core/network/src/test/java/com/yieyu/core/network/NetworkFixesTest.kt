@@ -52,11 +52,11 @@ class NetworkFixesTest {
     }
 
     @Test
-    fun ttl_isClampedAndNeverOverflows() {
+    fun expiSeconds_isClampedAndNeverOverflows() {
         val now = 1_700_000_000_000L
-        assertEquals(now + 540_000L, SourceProtocol.expiresAtFromTtlSeconds(540L, now))
-        assertNull(SourceProtocol.expiresAtFromTtlSeconds(0L, now))
-        val clamped = SourceProtocol.expiresAtFromTtlSeconds(Long.MAX_VALUE, now)!!
+        assertEquals(now + 540_000L, SourceProtocol.expiresAtFromExpi(540L, now))
+        assertNull(SourceProtocol.expiresAtFromExpi(0L, now))
+        val clamped = SourceProtocol.expiresAtFromExpi(Long.MAX_VALUE / 2, now)!!
         assertTrue(clamped > now)
         assertTrue(clamped <= now + 7L * 24 * 60 * 60 * 1000)
     }

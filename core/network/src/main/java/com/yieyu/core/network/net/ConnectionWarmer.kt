@@ -3,8 +3,6 @@ package com.yieyu.core.network.net
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.util.SensitiveStrings
-import com.yieyu.core.network.config.RemoteConfigRepository
-import com.yieyu.core.network.source.SourceProtocol
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -29,7 +27,7 @@ object WarmupPolicy {
     fun shouldWarm(lastWarmMs: Long, nowMs: Long): Boolean =
         lastWarmMs <= 0L || nowMs - lastWarmMs >= MIN_INTERVAL_MS
 
-    /** 本次要预热的 https host 列表：用户配置的解析网关排第一（点歌解析最先打它），平台域名随后；去重、
+    /** 本次要预热的 https host 列表：用户配置的自建网关排第一，平台域名随后；去重、
      * 封顶。 */
     fun hostsToWarm(gatewayBaseUrl: String?, platformHosts: List<String>): List<String> {
         val gatewayHost = gatewayBaseUrl
@@ -44,13 +42,12 @@ object WarmupPolicy {
     }
 }
 
-/** DNS/TCP/TLS 预连接：App 启动（首帧后空闲）时对解析网关与主要平台 API 域名各发一个无头 HEAD，
+/** DNS/TCP/TLS 预连接：App 启动（首帧后空闲）时对自建网关（填了才）与主要平台 API 域名各发一个无头 HEAD，
  * 把连接提前建好放进全 App 共用的 OkHttp 连接池。 */
 @Singleton
 class ConnectionWarmer @Inject constructor(
     client: OkHttpClient,
     private val settings: RemoteApiSettings,
-    private val remoteConfig: RemoteConfigRepository,
 ) {
 
     /** 派生 client：共享连接池与调度器，拦截器全摘（见类注释） */
@@ -72,13 +69,9 @@ class ConnectionWarmer @Inject constructor(
         WarmupPolicy.shouldWarm(last, nowMs).takeIf { it } ?: return
         lastWarmMs.compareAndSet(last, nowMs).takeIf { it } ?: return
         val hosts = WarmupPolicy.hostsToWarm(
-            // 预热实际生效的网关（用户自定义 > 远程覆盖 > 默认，与 ResolveClient 同口径）
+            // 只预热用户填的自建网关；没填走内嵌原生，不预热废网关
             gatewayBaseUrl = runCatching {
-                SourceProtocol.effectiveBaseUrl(
-                    userBaseUrl = settings.baseUrl(),
-                    userCustomized = settings.isCustomized(),
-                    remoteOverride = remoteConfig.baseUrlOverride(),
-                )
+                settings.baseUrl().takeIf { settings.isCustomized() && it.isNotBlank() }
             }.getOrNull(),
             platformHosts = PLATFORM_HOSTS,
         )
