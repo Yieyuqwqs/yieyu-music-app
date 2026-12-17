@@ -1325,6 +1325,10 @@ class FrozenResolveLayerTest(unittest.TestCase):
         self.assertNotIn("Mutex", src)
         self.assertNotIn("Semaphore", src)
         self.assertIn("SourceProtocol.ladder(quality, null)", src)  # 无 minQuality 地板
+        self.assertIn("trial = SourceProtocol.isTrialQuality(qual)", src)
+        self.assertIn("val completePlain = !resolved.encrypted && !resolved.trial", src)
+        self.assertIn("deferredFallback = deferredFallback ?: resolved", src)
+        self.assertIn("deferredFallback?.let { return it }", src)
 
     def test_authst_isolation_card_key_vs_musickey(self):
         resolve_src = src_of(RESOLVE_CLIENT_KT)
@@ -2559,7 +2563,7 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
         self.assertEqual(src.count("callTimeout(CALL_TIMEOUT_MS"), 1)
         self.assertIn("client.executeCancellable(request)", src)
         # 首档成功立刻 return，不打第二档（酷狗出链不许再请求网易云）
-        self.assertIn("if (!resolved.encrypted) return resolved", src)
+        self.assertIn("val completePlain = !resolved.encrypted && !resolved.trial", src)
         self.assertNotIn("rememberKind", src)
 
     def test_no_envelope_detection_no_probe(self):
@@ -6090,8 +6094,8 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertIn("ladder + unknown", proto)
         client = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
                         "network/source/ResolveClient.kt")
-        self.assertIn("encryptedFallback", client)
-        self.assertIn("if (!resolved.encrypted) return resolved", client)
+        self.assertIn("deferredFallback", client)
+        self.assertIn("val completePlain = !resolved.encrypted && !resolved.trial", client)
 
 
     def test_encrypted_chain_decrypts_in_datasource(self):

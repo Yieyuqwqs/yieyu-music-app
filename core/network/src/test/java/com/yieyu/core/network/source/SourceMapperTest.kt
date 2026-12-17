@@ -589,8 +589,8 @@ class SourceMapperTest {
                 SourceError(503, "连不上", java.net.SocketTimeoutException()),
             ),
         )
-        // 服务端/反代回的 HTTP 503（无 cause）同样值得重试
-        assertTrue(SourceProtocol.isTransientGatewayError(SourceError(503, "HTTP 503")))
+        // 服务端回的 HTTP 503（无 cause）是该档不可用，梯子继续降档，不当瞬时 IO 停梯子
+        assertFalse(SourceProtocol.isTransientGatewayError(SourceError(503, "HTTP 503")))
         // 裸 IO 异常（未包装时）也认
         assertTrue(SourceProtocol.isTransientGatewayError(java.net.UnknownHostException("x")))
         // 确定性失败不重试

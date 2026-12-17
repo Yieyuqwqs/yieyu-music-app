@@ -125,12 +125,14 @@ object SourceProtocol {
 
     /** 失败是不是「瞬时 IO」：连接被重置、连不上、DNS 抖动、读超时。 */
     fun isTransientGatewayError(error: Throwable?): Boolean = when (error) {
-        // execute() 把 IOException 统一包成 503 并保留 cause；
-        // 无 cause 的 503 是服务端/反代回的 HTTP 503，同样值得重试
-        is SourceError -> error.code == 503 &&
-            (error.cause == null || isTransientIo(error.cause))
+        // execute() 把 IOException 包成 503 并保留 cause；无 cause 的 HTTP 503 是该档不可用，梯子继续降档
+        is SourceError -> error.code == 503 && isTransientIo(error.cause)
         else -> isTransientIo(error)
     }
+
+    /** LX ext.qual=temp 是试听链，不是完整歌曲链。 */
+    fun isTrialQuality(word: String?): Boolean =
+        word?.trim()?.lowercase() == "temp"
 
     private fun isTransientIo(error: Throwable?): Boolean = when (error) {
         // SocketException 覆盖 connection reset / connect 失败；

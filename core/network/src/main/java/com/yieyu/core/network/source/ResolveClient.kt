@@ -41,6 +41,8 @@ data class ResolvedPlay(
     val headers: Map<String, String> = emptyMap(),
     /** 原样回报的 ekey（不规范化/不解析/不按平台分支）；只透传，不落盘不进日志 */
     val ekey: String? = null,
+    /** LX ext.qual=temp 的试听链；梯子只作最后兜底 */
+    val trial: Boolean = false,
 )
 
 /** 夜雨解析「id → 直链」：默认内置公开 LX 网关，自定义网关优先。 */
@@ -101,7 +103,7 @@ class ResolveClient @Inject constructor(
         return resolveByLxSource(base, platform, songId, quality)
     }
 
-    /** 降档梯子（外部 LX）：串行逐档试，明文优先、加密只作兜底、鉴权/参数错误立即抛。 */
+    /** 降档梯子（外部 LX）：串行逐档试，完整明文首链即停，加密与试听只作兜底。 */
     private suspend fun resolveLadder(
         platform: MusicPlatform,
         quality: AudioQuality,
@@ -122,7 +124,7 @@ class ResolveClient @Inject constructor(
             }
         }
         var lastError: SourceError? = null
-        var encryptedFallback: ResolvedPlay? = null
+        var deferredFallback: ResolvedPlay? = null
         for (tier in tiers) {
             val resolved = try {
                 attempt(tier)
@@ -142,10 +144,11 @@ class ResolveClient @Inject constructor(
                 lastError = e
                 continue
             }
-            if (!resolved.encrypted) return resolved
-            encryptedFallback = encryptedFallback ?: resolved
+            val completePlain = !resolved.encrypted && !resolved.trial
+            completePlain.takeIf { it }?.let { return resolved }
+            deferredFallback = deferredFallback ?: resolved
         }
-        encryptedFallback?.let { return it }
+        deferredFallback?.let { return it }
         throw lastError ?: SourceError(502, "解析失败")
     }
 
@@ -191,8 +194,9 @@ class ResolveClient @Inject constructor(
                 url = https,
                 quality = SourceProtocol.qualityOf(qual ?: word, tier),
                 expiresAtMs = SourceProtocol.expiresAtFromExpi(expi, System.currentTimeMillis()),
-                // 金标原样：LX 不认 ekey，首档拿到链直接交播放器
+                // 金标原样：LX 不认 ekey；temp 不是完整链，只进梯子兜底
                 encrypted = false,
+                trial = SourceProtocol.isTrialQuality(qual),
                 fallbackUrl = url.takeIf { it != https },
             )
         }

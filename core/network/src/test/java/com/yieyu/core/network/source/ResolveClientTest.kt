@@ -328,6 +328,65 @@ class ResolveClientTest {
     }
 
     @Test
+    fun masterUnavailable_tempDeferred_fullFlacWins(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "master" -> jsonResponse(request, """{"code":503,"msg":"Service Unavailable"}""", 503)
+                "flac24bit" -> jsonResponse(
+                    request,
+                    """{"code":0,"data":"https://cdn.example.com/trial.mp3","ext":{"qual":"temp"}}""",
+                )
+                else -> jsonResponse(
+                    request,
+                    """{"code":0,"data":"https://cdn.example.com/full.flac","ext":{"qual":"flac"}}""",
+                )
+            }
+        }
+        val resolved = client(
+            FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true), gateway,
+        ).resolve(MusicPlatform.NETEASE, "436514312", AudioQuality.MASTER)
+        assertEquals("https://cdn.example.com/full.flac", resolved.url)
+        assertEquals(AudioQuality.FLAC, resolved.quality)
+        assertFalse(resolved.trial)
+        assertEquals(
+            listOf("master", "flac24bit", "flac"),
+            gateway.requests.map { it.url.encodedPath.substringAfterLast('/') },
+        )
+    }
+
+    @Test
+    fun onlyTempTiers_trialReturnedAsLastFallback(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":0,"data":"https://cdn.example.com/trial.mp3","ext":{"qual":"temp"}}""",
+            )
+        }
+        val resolved = client(
+            FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true), gateway,
+        ).resolve(MusicPlatform.NETEASE, "436514312", AudioQuality.MASTER)
+        assertEquals("https://cdn.example.com/trial.mp3", resolved.url)
+        assertTrue(resolved.trial)
+        assertEquals(5, gateway.requests.size)
+    }
+
+    @Test
+    fun completeFirstTier_stopsWithoutLowerRequests(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":0,"data":"https://cdn.example.com/full.flac","ext":{"qual":"flac"}}""",
+            )
+        }
+        val resolved = client(
+            FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true), gateway,
+        ).resolve(MusicPlatform.NETEASE, "436514312", AudioQuality.FLAC)
+        assertEquals("https://cdn.example.com/full.flac", resolved.url)
+        assertFalse(resolved.trial)
+        assertEquals(1, gateway.requests.size)
+    }
+
+    @Test
     fun firstTierSuccess_stopsImmediatelyOneRequest(): Unit = runBlocking {
         // 验收：首链成功立刻停，不打第二档、不回头请求别的平台
         val external = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
