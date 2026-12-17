@@ -97,12 +97,36 @@ class ResolveClientTest {
     fun noKey_explicitErrorNoRequest(): Unit = runBlocking {
         val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
         val error = runCatching {
-            client(FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true), gateway)
+            client(FakeSettings("http://127.0.0.1:1101", customized = true), gateway)
                 .resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
         }.exceptionOrNull()
         assertTrue(error is SourceError)
         assertEquals(401, (error as SourceError).code)
         assertTrue(error.message.contains("API KEY/卡密"))
+        assertEquals(0, gateway.requests.size)
+    }
+
+    @Test
+    fun blankAddress_cardKeyOnlyUsesDefaultGateway(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val resolved = client(FakeSettings("", cardKey = "card-1"), gateway)
+            .resolve(MusicPlatform.KUWO, "123", AudioQuality.HIGH)
+        assertEquals("https://cdn.example.com/a.mp3", resolved.url)
+        assertEquals("127.0.0.1", gateway.requests[0].url.host)
+        assertEquals("card-1", gateway.requests[0].header("X-Request-Key"))
+        assertEquals(1, gateway.requests.size)
+    }
+
+    @Test
+    fun defaultGateway_qqUnsupportedExplicit(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val error = runCatching {
+            client(FakeSettings("", key = "user-key"), gateway)
+                .resolve(MusicPlatform.QQ, "mid123", AudioQuality.HIGH)
+        }.exceptionOrNull()
+        assertTrue(error is SourceError)
+        assertEquals(400, (error as SourceError).code)
+        assertTrue(error.message.contains("个人登录直连"))
         assertEquals(0, gateway.requests.size)
     }
 

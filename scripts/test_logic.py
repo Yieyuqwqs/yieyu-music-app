@@ -979,6 +979,12 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertIn("DEFAULT_BASE_URL: String get() = SensitiveStrings.legacyLoopbackGateway", settings_src)
         self.assertNotIn("gatewayDefault", settings_src)
 
+    def test_default_gateway_settings_ui_copy(self):
+        ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        self.assertIn("夜雨解析 · 外部网关", ui)
+        self.assertIn("默认走你填的外部网关", ui)
+        self.assertNotIn("留空走内嵌原生", ui)
+
     def test_gateway_key_card_priority(self):
         self.assertEqual(gateway_key_value(" card ", "api"), "card")
         self.assertEqual(gateway_key_value("", " api "), "api")
