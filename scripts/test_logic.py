@@ -775,7 +775,8 @@ def lx_quality_ladder(requested, declared):
     cap = LX_QUALITY_RANK[want]
     usable = sorted((w for w in known if LX_QUALITY_RANK[w] <= cap),
                     key=lambda w: -LX_QUALITY_RANK[w])
-    return usable or [min(known, key=lambda w: LX_QUALITY_RANK[w])]
+    # 一源一派发：脚本内部自己降档，宿主只派最高可用档一次
+    return (usable or [min(known, key=lambda w: LX_QUALITY_RANK[w])])[:1]
 
 
 def lx_resolve_returned(raw, base):
@@ -1511,9 +1512,9 @@ class ScriptStreamingTest(unittest.TestCase):
                 "flac24bit", "flac", "320k", "128k"]
 
     def test_quality_words_verbatim_not_collapsed(self):
-        self.assertEqual(lx_quality_ladder("MASTER", self.DECLARED), self.DECLARED)
+        self.assertEqual(lx_quality_ladder("MASTER", self.DECLARED), ["master"])
         self.assertEqual(lx_quality_ladder("FLAC_24BIT", self.DECLARED),
-                         ["flac24bit", "flac", "320k", "128k"])
+                         ["flac24bit"])
         self.assertEqual(lx_quality_ladder("STANDARD", self.DECLARED), ["128k"])
         proto = src_of(find_src("object LxProtocol",
                                 "core/customsource/src/main/java/**/*.kt"))
@@ -2451,9 +2452,11 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
 
     def test_encrypted_gateway_does_not_cut_off_later_channels(self):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
-        # 加密链先记兜底、继续串行试明文通道，全失败才用加密链
-        self.assertIn("encryptedFallback", src)
-        self.assertIn("usable.encrypted", src)
+        # 夜雨定死：首个可用链（含加密链）立刻播、停一切后续请求；
+        # 拉流死了按 attempt 续走剩余计划，后续通道不被截走
+        self.assertNotIn("encryptedFallback", src)
+        self.assertIn("if (usable != null) {", src)
+        self.assertIn("attempt = resolvedAttempt", src)
 
     def test_gateway_uncapped_direct_custom_budgeted(self):
         # 网关旧口径不封顶（夜雨拍板）；直连/自定义仍有通道预算，
@@ -4481,9 +4484,9 @@ class KunyinBatch2GuardTest(unittest.TestCase):
         self.assertIn("fun sanitizeReturnedHeaders", sandbox)
         app_module = self._src("app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertIn("ekey = playUrl.ekey", app_module)
-        # 加密链排序不变：仍只作全计划兜底，不因带 ekey 提权
-        self.assertIn("!usable.encrypted", app_module)
-        self.assertIn("encryptedFallback", app_module)
+        # 首个可用链立刻播不暂存兜底（夜雨定死），ekey 只透传不提权
+        self.assertNotIn("encryptedFallback", app_module)
+        self.assertIn("if (usable != null) {", app_module)
         resolver = self._src(
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
         self.assertGreaterEqual(resolver.count("ekey = resolved.ekey"), 2)
@@ -5941,7 +5944,7 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
 
 class ResolveRequestBudgetGuardTest(unittest.TestCase):
     def test_host_dispatch_total_capped(self):
-        # 谁能出声放谁 + 总量封顶：网关梯子≤3、脚本梯子≤3、脚本派发≤6、
+        # 谁能出声放谁 + 总量封顶：网关梯子≤3、脚本一源一派发、脚本派发≤6、
         # 跨平台候选≤3 且单通道。单首宿主派发上限 = 原平台(3+6+1)+候选(3×6)=28。
         def const_of(path, name):
             text = src_of(ROOT / path)
@@ -5963,7 +5966,7 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt",
             "MAX_AUTO_CROSS_TRIES")
         self.assertLessEqual(script_dispatches, 6)
-        self.assertLessEqual(ladder_rungs, 3)
+        self.assertLessEqual(ladder_rungs, 1)
         self.assertLessEqual(cross_tries, 3)
         total = (3 + script_dispatches + 1) + cross_tries * script_dispatches
         self.assertLessEqual(total, 28)
@@ -5972,6 +5975,20 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
             ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
         self.assertIn("resolveNextCandidate", resolver)
         self.assertIn("resolveCandidate", resolver)
+
+    def test_first_playable_url_stops_all_requests(self):
+        # 夜雨定死：拿到能播的链接立刻播、停止请求别的平台。
+        # 组装层首个可用链（含加密链）必须 break，不许暂存兜底再试别的；
+        # 脚本一源一派发，首链后请求计数不再增加。
+        app = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertNotIn("encryptedFallback", app)
+        self.assertIn("if (usable != null) {", app)
+        proto = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                       "core/customsource/LxProtocol.kt")
+        self.assertIn("MAX_LADDER_RUNGS = 1", proto)
+        client = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                        "network/source/ResolveClient.kt")
+        self.assertIn("return resolved", client)
 
 
 if __name__ == "__main__":

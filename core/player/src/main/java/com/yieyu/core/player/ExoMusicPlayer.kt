@@ -1363,6 +1363,8 @@ class ExoMusicPlayer @Inject constructor(
             songs.indexOfFirst { it === song },
             songs.indexOfFirst { it.id == song.id && it.source == song.source },
         ).firstOrNull { it >= 0 }?.coerceAtLeast(0) ?: 0
+        // 手动点歌是明确意图：跨平台尾部名额重置，不被预热回合吃掉
+        urlResolver.resetCrossTail(keyOf(song))
         setQueue(songs, index)
     }
 
@@ -1742,6 +1744,7 @@ class ExoMusicPlayer @Inject constructor(
             return
         }
         abandonRecoveryForManualMove()
+        urlResolver.resetCrossTail(keyOf(queue[index]))
         exoPlayer.seekTo(index, 0L)
         updateState {
             it.copy(

@@ -595,9 +595,9 @@ class UrlResolver @Inject constructor(
         }
     }
 
-    /** 已走过跨平台尾部的歌（songKey）：降档梯子逐档重解析时尾部只走一遍，
-     * 不拿每一档重复打候选平台的网关请求。 */
-    private val crossTailTried = mutableSetOf<String>()
+    /** 已走过跨平台尾部的歌（songKey → 时刻）：同一失败回合内尾部只走一遍，
+     * 不拿每一档重复打候选网关；名额带过期，用户隔一会儿再点还能跨。 */
+    private val crossTailTried = mutableMapOf<String, Long>()
 
     /** 跨平台候选队列剩余项（songKey → 未试候选）：候选链拉流死了续试下一个，
      * 谁能出声放谁，不再一死收尾。队列有界（MAX_AUTO_CROSS_TRIES）。 */
@@ -613,7 +613,11 @@ class UrlResolver @Inject constructor(
     @Synchronized
     private fun claimCrossTail(songKey: String): Boolean {
         crossTailTried.takeIf { it.size >= CAPACITY }?.clear()
-        return crossTailTried.add(songKey)
+        val now = System.currentTimeMillis()
+        val fresh = crossTailTried[songKey]
+            ?.let { now - it < CROSS_TAIL_CLAIM_TTL_MS } ?: false
+        fresh.takeUnless { it }?.let { crossTailTried[songKey] = now }
+        return !fresh
     }
 
     /** 强制跨平台换源解析（不先试原平台）：手动换源入口（用户在歌曲菜单主动换版本）。播放失败自愈不再自动调用它（旧
@@ -923,6 +927,9 @@ class UrlResolver @Inject constructor(
 
         /** 自动跨平台尾部软截止：到点不再开新候选（在飞不打断） */
         const val CROSS_TAIL_SOFT_DEADLINE_MS = 60_000L
+
+        /** 尾部名额有效期：同回合不重复跨，过期后用户再点可再跨 */
+        const val CROSS_TAIL_CLAIM_TTL_MS = 90_000L
 
         /** 尾部软截止判定（纯函数，单测守）：仅自动尾部吃截止，手动换源不吃；从尾部开始（含搜索）满 60s 即到点。 */
         fun crossTailDeadlineExceeded(

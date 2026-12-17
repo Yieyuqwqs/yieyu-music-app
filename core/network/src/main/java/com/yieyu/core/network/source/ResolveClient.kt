@@ -289,7 +289,7 @@ class ResolveClient internal constructor(
         // 否则 200 的成功响应会被绝对地址判据逐档误杀（见 absoluteGatewayUrl）
         val url = SourceProtocol.absoluteGatewayUrl(base, body.str("url"))
         if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-            throw SourceError(502, "解析服务没返回可用直链（占位音频或形态不合法，这首/这档没有可用直链）", definitive = true)
+            throw SourceError(502, "解析服务没返回可用直链（错误占位音频或形态不合法，这首/这档没有可用直链）", definitive = true)
         }
         // ekey 原样填入：字符串就原样收（含空串/空白），非字符串忽略；
         // 不 trim 不规范化，加密判定仍走 hasEkey 旧口径
@@ -340,7 +340,7 @@ class ResolveClient internal constructor(
             // 按网关地址解析成绝对直链再判占位/形态，200 不再被误杀
             val url = SourceProtocol.absoluteGatewayUrl(base, rawUrl)
             if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-                throw SourceError(502, "网关没返回可用直链（占位音频或形态不合法）", definitive = true)
+                throw SourceError(502, "网关没返回可用直链（错误占位音频或形态不合法）", definitive = true)
             }
             val ext = body["ext"] as? JsonObject
             val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull

@@ -163,8 +163,8 @@ class LxProtocolAuditTest {
     fun qualityLadder_unknownDeclaredFallsBackToRequested() {
         // 声明全是脚本自有词时原样试它的词，不派发宿主造的词
         assertEquals(
-            listOf("hiresx", "unknown"),
-            LxProtocol.qualityLadder(AudioQuality.HIGH, listOf("hiresx", "unknown")),
+            listOf("hiresx"),
+            LxProtocol.qualityLadder(AudioQuality.HIGH, listOf("hiresx")),
         )
         // hires 是 flac24bit 之上的独立档：只声明它时原样试它，不压扁
         assertEquals(

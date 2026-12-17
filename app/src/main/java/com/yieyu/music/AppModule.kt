@@ -202,9 +202,6 @@ abstract class AppModule {
                 val failures = mutableListOf<String>()
                 var resolvedUrl: PlayUrl? = null
                 var resolvedAttempt: ResolveAttempt? = null
-                // 加密链只作全计划兜底：先记下、继续串行试其余尝试，
-                // 全程无明文才用它试播（ekey 有时误报、文件其实明文）。
-                var encryptedFallback: PlayUrl? = null
                 // 明确无链的通道剪掉其剩余降档尝试：试听/无版权/404
                 // 降档还是无链，不白打；其余通道不受影响照常试。
                 val prunedChannels = mutableSetOf<ResolveChannel>()
@@ -253,20 +250,16 @@ abstract class AppModule {
                                 (it.expiresAt ?: Long.MAX_VALUE) >
                                 System.currentTimeMillis()
                         }
-                        if (usable != null && !usable.encrypted) {
+                        // 谁能出声放谁：拿到可用链立刻播，加密链也先试播
+                        // （ekey 常误报、文件其实明文）；拉流死了播放器按
+                        // attempt 续走剩余计划，不预先去打原平台。
+                        if (usable != null) {
                             resolvedUrl = usable
                             resolvedAttempt = attempt
                             break
                         }
-                        if (usable != null && encryptedFallback == null) {
-                            encryptedFallback = usable
-                        }
-                        // 加密链快速跳过：剪掉该通道剩余尝试，换通道/候选
-                        usable?.takeIf { it.encrypted }?.let {
-                            prunedChannels += attempt.channel
-                        }
                         failures += "${attempt.channel.label}@${attempt.quality.label}：" +
-                            if (usable != null) "只有加密直链" else "暂无可用解析"
+                            "暂无可用解析"
                     } catch (e: TimeoutCancellationException) {
                         // 通道预算超时 vs 整场被取消（切歌）：后者原样上抛；
                         // 只有一条尝试时超时原样抛、不套汇总壳
@@ -288,7 +281,7 @@ abstract class AppModule {
                         }
                     }
                 }
-                val playUrl = resolvedUrl ?: encryptedFallback ?: run {
+                val playUrl = resolvedUrl ?: run {
                     logWarn(LogRedactor.redact(
                             "resolve all-failed platform=${song.source.name} " +
                                 "quality=${quality.name} failures=${failures.joinToString(";")}",
@@ -310,8 +303,7 @@ abstract class AppModule {
                     backupUrl = playUrl.backupUrl,
                     ekey = playUrl.ekey,
                     actualQuality = playUrl.quality,
-                    // 加密兜底是整条计划走完才用的：尝试记为计划末尾，
-                    // 流失败续走为空，不把已试过的尝试再打一遍
+                    // 流失败按出链尝试续走剩余计划，不重打已试过的
                     attempt = resolvedAttempt ?: attempts.last(),
                 )
             }
