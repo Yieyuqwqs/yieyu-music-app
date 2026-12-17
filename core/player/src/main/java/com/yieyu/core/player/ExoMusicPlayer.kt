@@ -3718,11 +3718,10 @@ class ExoMusicPlayer @Inject constructor(
     private fun prefetchAhead() {
         val snapshot = _state.value
         snapshot.queue.takeIf { it.isNotEmpty() } ?: return
-        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，当前曲还没播完网关先被打限流）。只解析真实
-        // 下一首这 1 首，与无缝开关解耦：息屏时下一首已是直链，不靠现场解析（现场解析会被 Doze 冻住）。
+        // 拿到链立刻播不再请求：落地/切歌不预解析下一首打别的平台，
+        // 无缝确保只在曲尾 45s 窗口（ticker）触发，息屏推进仍有直链。
         refreshPodcastStateForCurrent()
         resumePodcastIfNeeded(snapshot)
-        ensureGaplessNext()
     }
 
     /** 播客续播：单曲循环重播不续——那是明确要从头再听一遍 */
@@ -3774,8 +3773,6 @@ class ExoMusicPlayer @Inject constructor(
         }
         handleSleepAfterCurrentTransition(key, reason)
         startTransitionFade(reason)
-        featureOptions.gaplessEnabled.takeIf { it }
-            ?.let { ensureGaplessNext() }
     }
 
     /** BPM/调性切歌处置：换歌清累积，缓存命中直接供数并关累积（只留脉冲）；单曲循环同曲保留已测/缓存，

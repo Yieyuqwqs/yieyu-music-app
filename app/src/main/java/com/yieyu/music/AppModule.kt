@@ -16,6 +16,8 @@ import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
+import com.yieyu.core.customsource.ScriptHealthScorer
+import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
@@ -33,7 +35,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** 一次解析执行的展开形态：全计划 / 单档全通道 / 基础尝试（预取） */
 private enum class ResolveExecuteMode { PLAN, CHANNELS, BASIC, CANDIDATE }
@@ -83,6 +89,33 @@ abstract class AppModule {
             ResolveChannel.CUSTOM -> ResolveRace.CUSTOM_LANE_BUDGET_MS
             ResolveChannel.GATEWAY -> null
         }
+
+        /** 加密链真实字节验头：真音频头 true、非音频 false、探不到 null。
+         * 只探加密链（明文首链即播不加请求）；Range 只读 16 字节。 */
+        private suspend fun probeEncryptedHead(link: PlayUrl): Boolean? =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL(link.url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 2_500
+                    conn.readTimeout = 2_500
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("Range", "bytes=0-15")
+                    conn.setRequestProperty("User-Agent", HttpDefaults.USER_AGENT)
+                    link.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                    conn.responseCode.takeIf { it == 200 || it == 206 }?.let {
+                        val head = conn.inputStream.use { input ->
+                            ByteArray(16).also { buf ->
+                                var off = 0
+                                while (off < buf.size) {
+                                    val n = input.read(buf, off, buf.size - off)
+                                    n.takeIf { it > 0 }?.let { off += it } ?: break
+                                }
+                            }
+                        }
+                        ScriptHealthScorer.sniffHead(head).isAudio
+                    }.also { conn.disconnect() }
+                }.getOrNull()
+            }
 
         @Provides
         @Singleton
@@ -202,6 +235,10 @@ abstract class AppModule {
                 val failures = mutableListOf<String>()
                 var resolvedUrl: PlayUrl? = null
                 var resolvedAttempt: ResolveAttempt? = null
+                // 验头非音频的加密死链：只作全计划兜底，不交播放器
+                // 触发恢复链回头刷别的平台（687 真机酷狗全绿不放）
+                var deadLinkFallback: PlayUrl? = null
+                var deadLinkAttempt: ResolveAttempt? = null
                 // 明确无链的通道剪掉其剩余降档尝试：试听/无版权/404
                 // 降档还是无链，不白打；其余通道不受影响照常试。
                 val prunedChannels = mutableSetOf<ResolveChannel>()
@@ -250,13 +287,25 @@ abstract class AppModule {
                                 (it.expiresAt ?: Long.MAX_VALUE) >
                                 System.currentTimeMillis()
                         }
-                        // 谁能出声放谁：拿到可用链立刻播，加密链也先试播
-                        // （ekey 常误报、文件其实明文）；拉流死了播放器按
-                        // attempt 续走剩余计划，不预先去打原平台。
+                        // 谁能出声放谁：明文首链立刻播停请求；加密链先验
+                        // 真实字节头，真音频（ekey 误报）立刻播，非音频是
+                        // 死链只作兜底继续计划，探不到不堵首链。
+                        val playable = usable?.let { link ->
+                            link.takeUnless { it.encrypted }
+                                ?: when (probeEncryptedHead(link)) {
+                                    false -> null
+                                    else -> link
+                                }
+                        }
                         if (usable != null) {
-                            resolvedUrl = usable
-                            resolvedAttempt = attempt
-                            break
+                            playable?.let {
+                                resolvedUrl = it
+                                resolvedAttempt = attempt
+                            }
+                            resolvedUrl?.let { break }
+                            deadLinkFallback = deadLinkFallback ?: usable
+                            deadLinkAttempt = deadLinkAttempt ?: attempt
+                            prunedChannels += attempt.channel
                         }
                         failures += "${attempt.channel.label}@${attempt.quality.label}：" +
                             "暂无可用解析"
@@ -281,7 +330,12 @@ abstract class AppModule {
                         }
                     }
                 }
-                val playUrl = resolvedUrl ?: run {
+                val playUrl = resolvedUrl
+                    ?: deadLinkFallback?.takeIf {
+                        mode == ResolveExecuteMode.PLAN ||
+                            mode == ResolveExecuteMode.CHANNELS
+                    }
+                    ?: run {
                     logWarn(LogRedactor.redact(
                             "resolve all-failed platform=${song.source.name} " +
                                 "quality=${quality.name} failures=${failures.joinToString(";")}",
@@ -304,7 +358,7 @@ abstract class AppModule {
                     ekey = playUrl.ekey,
                     actualQuality = playUrl.quality,
                     // 流失败按出链尝试续走剩余计划，不重打已试过的
-                    attempt = resolvedAttempt ?: attempts.last(),
+                    attempt = resolvedAttempt ?: deadLinkAttempt ?: attempts.last(),
                 )
             }
         }

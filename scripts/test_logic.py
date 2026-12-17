@@ -5978,11 +5978,19 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
 
     def test_first_playable_url_stops_all_requests(self):
         # 夜雨定死：拿到能播的链接立刻播、停止请求别的平台。
-        # 组装层首个可用链（含加密链）必须 break，不许暂存兜底再试别的；
-        # 脚本一源一派发，首链后请求计数不再增加。
+        # 明文链首链即停；加密链先验真实字节头（687 真机：酷狗全绿
+        # 加密链交播放器播不出、恢复链回头刷网易云），头是真音频才停，
+        # 不是音频只作兜底继续计划，不把死链交播放器。
         app = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
-        self.assertNotIn("encryptedFallback", app)
-        self.assertIn("if (usable != null) {", app)
+        self.assertIn("probeEncryptedHead", app)
+        self.assertIn("sniffHead", app)
+        # 拿到链立刻播：落地/切歌不预解析下一首打别的平台，
+        # 无缝确保只在曲尾窗口（ticker）触发。
+        player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                        "core/player/ExoMusicPlayer.kt")
+        prefetch = player.split("private fun prefetchAhead()")[1].split(
+            "private fun resumePodcastIfNeeded")[0]
+        self.assertNotIn("ensureGaplessNext()", prefetch)
         proto = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
                        "core/customsource/LxProtocol.kt")
         self.assertIn("MAX_LADDER_RUNGS = 1", proto)
