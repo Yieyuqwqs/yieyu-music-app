@@ -152,7 +152,7 @@ object SourceProtocol {
         return buildString {
             append("${platform.label}经夜雨解析取链被拒绝（403")
             server?.let { append("，服务端提示：$it") }
-            append("）。到 设置 → 夜雨解析 核对自定义网关配置或恢复默认；")
+            append("）。到 设置 → 夜雨解析 核对自定义网关的 API URL、夜雨解析卡密与 API_KEY，或恢复默认内置服务；")
             append("也可以改走个人登录直连或自定义音源脚本。")
         }
     }

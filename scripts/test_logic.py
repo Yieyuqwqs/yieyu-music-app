@@ -1008,6 +1008,9 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertIn('"value": "http://47.93.170.110:8080"', inventory)
         self.assertIn('"name": "publicGatewayToken"', inventory)
         self.assertIn('"value": "bzv13ikh1YU2lwexjverzMDG"', inventory)
+        protocol_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/source/SourceProtocol.kt")
+        self.assertIn("夜雨解析卡密", protocol_src)
+        self.assertIn("恢复默认内置服务", protocol_src)
 
     def test_default_gateway_settings_ui_copy(self):
         ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
