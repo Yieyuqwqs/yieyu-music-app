@@ -106,7 +106,7 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                     lyric = intent.lyric,
                     lyricFailed = false,
                     pendingLyric = current.pendingLyric
-                        .takeUnless { it.songKey == intent.songKey },
+                        ?.takeUnless { it.songKey == intent.songKey },
                 )
             // 早到（切歌状态还没跟上）先暂存，等 PlaybackUpdated 切到它再启用，不丢
             intent.songKey != null -> current.copy(
