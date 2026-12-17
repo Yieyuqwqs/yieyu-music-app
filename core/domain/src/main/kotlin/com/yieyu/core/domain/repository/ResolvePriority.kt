@@ -4,7 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 
-/** 解析通道：串行逐个尝试，任一成功即用、立即停，全部失败才报错（错误信息汇总各通道原因）。哪条通道对哪个平台真
+/** 解析通道：单通道不串，启用哪条只走哪条。哪条通道对哪个平台真
  * 能用由平台能力标记决定，不能用的不进计划、不白打请求；永不并行竞速。 */
 enum class ResolveChannel(
     val label: String,
@@ -46,10 +46,13 @@ fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (chan
     ResolveChannel.CUSTOM -> scriptResolvable
 }
 
-/** 一次解析的通道执行计划（纯函数，组装层照此跑、单测守语义）：[channels] 就是串行执行序，逐个尝试、成功即停，
- * 永不并行竞速。 */
+/** 解析计划（纯函数，组装层照此跑、单测守语义）。金标单通道冻结
+ * （2026-12-17 夜雨拍板，以后不许动）：启用网关只走网关、启用
+ * 脚本只走脚本、启用直连只用直连，[channels] 永远只一条，
+ * 拿到链立刻播停请求，失败也不串别的通道，中间没人能否决。
+ * 默认序网关优先；用户排过序取排第一的启用通道。永不竞速。 */
 data class ResolvePlan(
-    /** 串行执行序：逐个尝试、成功即停 */
+    /** 唯一通道：单通道不串 */
     val channels: List<ResolveChannel>,
 ) {
     companion object {
@@ -68,22 +71,20 @@ data class ResolvePlan(
                 .filter {
                     it !in effectiveDisabled && platform.supportsChannel(it)
                 }
-            if (order != ResolveChannel.DEFAULT_ORDER) return ResolvePlan(enabled)
-            // 默认序：能用的打头，其余网关→直连→脚本串行随后；
-            // 汽水网关链加密不可播，默认链剔除（用户序不受此限）
-            val primary = when {
-                platform.directPlay -> ResolveChannel.DIRECT
-                else -> ResolveChannel.GATEWAY
+            // 用户序取排第一的启用通道；默认序网关→直连→脚本优先，
+            // 汽水网关链加密不可播剔除（用户序不受此限）
+            val preferred = when (order) {
+                ResolveChannel.DEFAULT_ORDER -> listOf(
+                    ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+                    ResolveChannel.CUSTOM,
+                ).filter { it in enabled }
+                    .filterNot {
+                        platform == MusicPlatform.QISHUI &&
+                            it == ResolveChannel.GATEWAY
+                    }
+                else -> enabled
             }
-            val rest = listOf(
-                ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
-            ).filter { it != primary }
-            val chain = (listOf(primary) + rest).filter { it in enabled }
-            return ResolvePlan(
-                chain.filterNot {
-                    platform == MusicPlatform.QISHUI && it == ResolveChannel.GATEWAY
-                },
-            )
+            return ResolvePlan(preferred.take(1))
         }
     }
 }

@@ -16,12 +16,9 @@ import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
-import com.yieyu.core.domain.util.AudioHeadSniff
-import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
-import com.yieyu.core.player.audio.Qmc2Decryptor
 import com.yieyu.core.player.playback.DefinitiveResolveFailure
 import com.yieyu.core.player.playback.ResolveRace
 import dagger.Binds
@@ -36,11 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** 一次解析执行的展开形态：全计划 / 单档全通道 / 基础尝试（预取） */
 private enum class ResolveExecuteMode { PLAN, CHANNELS, BASIC, CANDIDATE }
@@ -91,54 +84,6 @@ abstract class AppModule {
             ResolveChannel.GATEWAY -> null
         }
 
-        /** 加密链验头结论：明文能播 / 解密后能播 / 解不开死链 / 探不到 */
-        private enum class EncryptedHeadVerdict { PLAIN, ENCRYPTED, DEAD, UNKNOWN }
-
-        /** 解密探到的头字节再验：解出真音频头才算这条链能出声。 */
-        private fun decryptHeadIsAudio(link: PlayUrl, head: ByteArray): Boolean =
-            link.ekey?.takeIf { it.isNotBlank() }
-                ?.let { Qmc2Decryptor.fromEkey(it) }
-                ?.let { decryptor ->
-                    val copy = head.copyOf()
-                    decryptor.decrypt(copy, 0, copy.size, 0L)
-                    AudioHeadSniff.sniffHead(copy).isAudio
-                } ?: false
-
-        /** 加密链真实字节验头：只探加密链（明文首链即播不加请求），
-         * Range 只读 16 字节。非音频头必须解密后验出真音频头才停计划，
-         * 解不开（ekey 缺失/派生失败/解密后仍非音频）作死链继续计划，
-         * 不冒充能播把别的通道堵死。探不到交拉流层首块分流。 */
-        private suspend fun probeEncryptedHead(link: PlayUrl): EncryptedHeadVerdict =
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val conn = URL(link.url).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 2_500
-                    conn.readTimeout = 2_500
-                    conn.instanceFollowRedirects = true
-                    conn.setRequestProperty("Range", "bytes=0-15")
-                    conn.setRequestProperty("User-Agent", HttpDefaults.USER_AGENT)
-                    link.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                    conn.responseCode.takeIf { it == 200 || it == 206 }?.let {
-                        val head = conn.inputStream.use { input ->
-                            ByteArray(16).also { buf ->
-                                var off = 0
-                                while (off < buf.size) {
-                                    val n = input.read(buf, off, buf.size - off)
-                                    n.takeIf { it > 0 }?.let { off += it } ?: break
-                                }
-                            }
-                        }
-                        when {
-                            AudioHeadSniff.sniffHead(head).isAudio ->
-                                EncryptedHeadVerdict.PLAIN
-                            decryptHeadIsAudio(link, head) ->
-                                EncryptedHeadVerdict.ENCRYPTED
-                            else -> EncryptedHeadVerdict.DEAD
-                        }
-                    }.also { conn.disconnect() }
-                }.getOrNull() ?: EncryptedHeadVerdict.UNKNOWN
-            }
-
         @Provides
         @Singleton
         fun providePlayUrlProvider(
@@ -170,7 +115,7 @@ abstract class AppModule {
             ): ResolvedSource =
                 execute(song, quality, resumeAfter = null, mode = ResolveExecuteMode.BASIC)
 
-            /** 跨平台候选：单通道一次，脚本优先（谁能出声放谁） */
+            /** 跨平台候选：同一单通道口径，只走启用那条 */
             override suspend fun resolveCandidate(
                 song: Song,
                 quality: AudioQuality,
@@ -204,8 +149,8 @@ abstract class AppModule {
                         "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                     )
                 }
-                // 通道序（ResolvePlan 纯函数，按歌的平台）：默认序能用的打头，
-                // 用户排过序按其顺序。失败步在此之上展开音质维度成一维计划。
+                // 单通道（ResolvePlan 纯函数冻结）：启用哪条只走哪条，
+                // 失败也不串。失败步只展开同通道音质维度。
                 val plan = ResolvePlan.of(
                     order, disabled, song.source, chain.thirdPartyEnabled,
                 )
@@ -233,14 +178,9 @@ abstract class AppModule {
                     ResolveExecuteMode.CHANNELS ->
                         plan.channels.map { ResolveAttempt(it, quality) }
                     ResolveExecuteMode.BASIC -> AttemptPlan.basic(plan.channels, quality)
-                    // 候选单通道：脚本→直连→网关取第一个可用，不展开计划
-                    ResolveExecuteMode.CANDIDATE -> listOf(
-                        ResolveChannel.CUSTOM,
-                        ResolveChannel.DIRECT,
-                        ResolveChannel.GATEWAY,
-                    ).firstOrNull { it in plan.channels }
-                        ?.let { listOf(ResolveAttempt(it, quality)) }
-                        ?: emptyList()
+                    // 候选同单通道口径：只走启用那条，不串不展开
+                    ResolveExecuteMode.CANDIDATE ->
+                        plan.channels.map { ResolveAttempt(it, quality) }
                 }
                 if (attempts.isEmpty()) {
                     // 流失败续走时计划已走完：如实失败，播放器收尾跳歌/报错
@@ -257,10 +197,6 @@ abstract class AppModule {
                 val failures = mutableListOf<String>()
                 var resolvedUrl: PlayUrl? = null
                 var resolvedAttempt: ResolveAttempt? = null
-                // 验头非音频的加密死链：只作全计划兜底，不交播放器
-                // 触发恢复链回头刷别的平台（687 真机酷狗全绿不放）
-                var deadLinkFallback: PlayUrl? = null
-                var deadLinkAttempt: ResolveAttempt? = null
                 // 明确无链的通道剪掉其剩余降档尝试：试听/无版权/404
                 // 降档还是无链，不白打；其余通道不受影响照常试。
                 val prunedChannels = mutableSetOf<ResolveChannel>()
@@ -309,35 +245,17 @@ abstract class AppModule {
                                 (it.expiresAt ?: Long.MAX_VALUE) >
                                 System.currentTimeMillis()
                         }
-                        // 谁能出声放谁：明文首链立刻播停请求；加密链验真实
-                        // 字节头分流：真音频是 ekey 误报、摘掉 ekey 明文播，
-                        // 解密后验出真音频头才停请求解密播，解不开作死链
-                        // 兜底继续计划试别的通道，探不到交拉流首块分流。
-                        val playable = usable?.let { link ->
-                            link.takeUnless { it.encrypted }
-                                ?: when (probeEncryptedHead(link)) {
-                                    EncryptedHeadVerdict.PLAIN ->
-                                        link.copy(ekey = null)
-                                    EncryptedHeadVerdict.ENCRYPTED ->
-                                        link.takeIf { !it.ekey.isNullOrBlank() }
-                                    EncryptedHeadVerdict.DEAD -> null
-                                    EncryptedHeadVerdict.UNKNOWN -> link
-                                }
+                        // 金标冻结：拿到链立刻播停请求，中间没人能否决——
+                        // 不探头、不判死链扣链；加密链交拉流层解密播，
+                        // 明文误报 ekey 由拉流首块分流。播不出是流失败，
+                        // 也不串别的通道（跨平台同曲是另一首候选）。
+                        usable?.let {
+                            resolvedUrl = it
+                            resolvedAttempt = attempt
                         }
-                        if (usable != null) {
-                            playable?.let {
-                                resolvedUrl = it
-                                resolvedAttempt = attempt
-                            }
-                            when (resolvedUrl) {
-                                null -> Unit
-                                else -> break
-                            }
-                            deadLinkFallback = deadLinkFallback ?: usable
-                            deadLinkAttempt = deadLinkAttempt ?: attempt
-                            // 内梯通道一次已试完各档才剪；直连低档可能明文照试
-                            attempt.channel.takeIf { it.internalLadder }
-                                ?.let { prunedChannels += it }
+                        when (resolvedUrl) {
+                            null -> Unit
+                            else -> break
                         }
                         failures += "${attempt.channel.label}@${attempt.quality.label}：" +
                             "暂无可用解析"
@@ -362,12 +280,7 @@ abstract class AppModule {
                         }
                     }
                 }
-                val playUrl = resolvedUrl
-                    ?: deadLinkFallback?.takeIf {
-                        mode == ResolveExecuteMode.PLAN ||
-                            mode == ResolveExecuteMode.CHANNELS
-                    }
-                    ?: run {
+                val playUrl = resolvedUrl ?: run {
                     logWarn(LogRedactor.redact(
                             "resolve all-failed platform=${song.source.name} " +
                                 "quality=${quality.name} failures=${failures.joinToString(";")}",
@@ -390,7 +303,7 @@ abstract class AppModule {
                     ekey = playUrl.ekey,
                     actualQuality = playUrl.quality,
                     // 流失败按出链尝试续走剩余计划，不重打已试过的
-                    attempt = resolvedAttempt ?: deadLinkAttempt ?: attempts.last(),
+                    attempt = resolvedAttempt ?: attempts.last(),
                 )
             }
         }
