@@ -8,14 +8,14 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
     override fun reduce(current: PlayerUiState, intent: PlayerIntent): PlayerUiState = when (intent) {
         is PlayerIntent.PlaybackUpdated -> {
-            val newSongKey = intent.playback.currentSong
-                ?.let { "${it.source.name}|${it.id}" }
+            val song = intent.playback.currentSong
+            val newSongKey = song?.let { "${it.source.name}|${it.id}" }
             val songChanged = current.song?.let { "${it.source.name}|${it.id}" } !=
                 newSongKey ||
                 current.song == null && intent.playback.currentSong != null
             val pending = current.pendingLyric
             current.copy(
-                song = intent.playback.currentSong,
+                song = song,
                 isPlaying = intent.playback.isPlaying,
                 playWhenReady = intent.playback.playWhenReady,
                 isBuffering = intent.playback.isBuffering,
