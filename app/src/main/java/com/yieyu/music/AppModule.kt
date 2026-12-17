@@ -27,6 +27,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 
 /** 组装层：domain 的取地址能力 -> player 的 URL 解析入口。解析结果带请求头（UA/Referer 等），
@@ -106,8 +110,7 @@ abstract class AppModule {
                 quality: AudioQuality,
             ): ResolvedSource = execute(song, quality)
 
-            // 金标原样：单通道一次调用，通道内部梯子逐档试，
-            // 拿到链直接交播放器，中间没人能否决
+            // 金标链路：串行逐通道试、成功即停，拿到链直接交播放器
             private suspend fun execute(
                 song: Song,
                 quality: AudioQuality,
@@ -133,8 +136,7 @@ abstract class AppModule {
                         "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                     )
                 }
-                // 单通道（ResolvePlan 纯函数冻结）：启用哪条只走哪条，
-                // 失败也不串。失败步只展开同通道音质维度。
+                // 金标计划：默认序只网关，否则启用通道全表串行
                 val plan = ResolvePlan.of(
                     order, disabled, song.source, chain.thirdPartyEnabled,
                 )
@@ -152,29 +154,58 @@ abstract class AppModule {
                         },
                     )
                 }
-                val channel = plan.channels.first()
-                logInfo("resolve plan channel=${channel.name}@${quality.name}")
+                logInfo(
+                    "resolve plan channels=" +
+                        plan.channels.joinToString(",") { it.name },
+                )
                 val chainStartedAt = System.currentTimeMillis()
-                val runChannel: suspend () -> PlayUrl? = {
-                    when (channel) {
-                        ResolveChannel.GATEWAY ->
-                            getPlayUrl(song, quality).getOrThrow()
-                        else -> channelProviders
-                            .firstOrNull { it.channel == channel }
-                            ?.resolve(song, quality)
+                val failures = mutableListOf<String>()
+                var resolvedUrl: PlayUrl? = null
+                var resolvedChannel: ResolveChannel? = null
+                for (channel in plan.channels) {
+                    try {
+                        val resolved = when (channel) {
+                            ResolveChannel.GATEWAY ->
+                                getPlayUrl(song, quality).getOrThrow()
+                            else -> withTimeout(channelBudgetMs(channel)!!) {
+                                channelProviders
+                                    .firstOrNull { it.channel == channel }
+                                    ?.resolve(song, quality)
+                            }
+                        }
+                        when (resolved) {
+                            null -> failures += "${channel.label}：暂无可用解析"
+                            else -> {
+                                resolvedUrl = resolved
+                                resolvedChannel = channel
+                                break
+                            }
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        when {
+                            !currentCoroutineContext().isActive -> throw e
+                            plan.channels ==
+                                listOf(ResolveChannel.GATEWAY) -> throw e
+                            else -> failures += "${channel.label}：超时未返回"
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        when {
+                            plan.channels ==
+                                listOf(ResolveChannel.GATEWAY) -> throw e
+                            else -> failures += "${channel.label}：" +
+                                (e.message ?: e.javaClass.simpleName)
+                        }
                     }
                 }
-                val budgetMs = channelBudgetMs(channel)
-                val resolved = budgetMs?.let { withTimeout(it) { runChannel() } }
-                    ?: runChannel()
-                val playUrl = resolved?.takeIf { it.url.isNotBlank() } ?: run {
+                val playUrl = resolvedUrl ?: run {
                     logWarn(LogRedactor.redact(
                         "resolve all-failed platform=${song.source.name} " +
-                            "quality=${quality.name} channel=${channel.name}",
+                            "quality=${quality.name} " +
+                            "failures=${failures.joinToString(";")}",
                     ))
-                    throw ResolveRace.AllFailed(
-                        listOf("${channel.label}：暂无可用解析"),
-                    )
+                    throw ResolveRace.AllFailed(failures)
                 }
                 logInfo("resolve ok platform=${song.source.name} " +
                         "actualQuality=${playUrl.quality.name} " +
@@ -189,7 +220,7 @@ abstract class AppModule {
                     backupUrl = playUrl.backupUrl,
                     ekey = playUrl.ekey,
                     actualQuality = playUrl.quality,
-                    attempt = ResolveAttempt(channel, quality),
+                    attempt = resolvedChannel?.let { ResolveAttempt(it, quality) },
                 )
             }
         }

@@ -46,13 +46,10 @@ fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (chan
     ResolveChannel.CUSTOM -> scriptResolvable
 }
 
-/** 解析计划（纯函数，组装层照此跑、单测守语义）。金标单通道冻结
- * （2026-12-17 夜雨拍板，以后不许动）：启用网关只走网关、启用
- * 脚本只走脚本、启用直连只用直连，[channels] 永远只一条，
- * 拿到链立刻播停请求，失败也不串别的通道，中间没人能否决。
- * 默认序网关优先；用户排过序取排第一的启用通道。永不竞速。 */
+/** 解析计划（金标语义）：[channels] 是串行执行序，逐个试、成功即停。
+ * 默认序且网关启用只走网关一条旧路；否则启用通道全表按序串行。 */
 data class ResolvePlan(
-    /** 唯一通道：单通道不串 */
+    /** 串行执行序：逐个尝试、成功即停 */
     val channels: List<ResolveChannel>,
 ) {
     companion object {
@@ -67,18 +64,13 @@ data class ResolvePlan(
                 true -> emptySet()
                 false -> setOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM)
             }
-            // 金标原样：只看启用与排序，不拿平台能力门静默换通道
             val enabled = order.distinct().filter { it !in effectiveDisabled }
-            // 用户序取排第一的启用通道；默认序网关→直连→脚本优先，
-            // 汽水网关链加密不可播剔除（用户序不受此限）
-            val preferred = when (order) {
-                ResolveChannel.DEFAULT_ORDER -> listOf(
-                    ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
-                    ResolveChannel.CUSTOM,
-                ).filter { it in enabled }
-                else -> enabled
+            return when {
+                order == ResolveChannel.DEFAULT_ORDER &&
+                    ResolveChannel.GATEWAY in enabled ->
+                    ResolvePlan(listOf(ResolveChannel.GATEWAY))
+                else -> ResolvePlan(enabled)
             }
-            return ResolvePlan(preferred.take(1))
         }
     }
 }

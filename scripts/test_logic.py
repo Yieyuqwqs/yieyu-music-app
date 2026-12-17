@@ -440,18 +440,19 @@ def supports(platform, channel):
     }[channel]
 
 
-def resolve_plan(order, disabled, platform):
-    """单通道镜像（冻结）：启用哪条只走哪条，失败也不串别的通道。
-    默认序网关优先；用户序取排第一的启用通道。"""
+def resolve_plan(order, disabled, platform, third_party_enabled=True):
+    """金标镜像：默认序且网关启用只走网关；否则启用通道全表串行。
+    第三方总开关关时网关/脚本并入禁用，只剩直连。"""
+    effective = set(disabled)
+    if not third_party_enabled:
+        effective |= {"GATEWAY", "CUSTOM"}
     enabled = []
     for channel in order:
-        if channel not in enabled and channel not in disabled and supports(platform, channel):
+        if channel not in enabled and channel not in effective:
             enabled.append(channel)
-    if list(order) != DEFAULT_ORDER:
-        return enabled[:1]
-    chain = [c for c in ("GATEWAY", "DIRECT", "CUSTOM") if c in enabled]
-    chain = [c for c in chain if not (platform == "QISHUI" and c == "GATEWAY")]
-    return chain[:1]
+    if list(order) == DEFAULT_ORDER and "GATEWAY" in enabled:
+        return ["GATEWAY"]
+    return enabled
 
 
 def lyric_line_tops_px(heights, spacing_px):
@@ -867,19 +868,9 @@ class ResolvePlanTest(unittest.TestCase):
             {"NETEASE", "QQ", "KUGOU", "KUWO", "JOOX", "FANQIE", "QISHUI", "BILIBILI"},
         )
 
-    def test_default_single_lane(self):
-        # 金标冻结：单通道不串，启用网关只走网关拿到即播；
-        # 直连/脚本启用时同理只走它一条，失败也不串。
-        expected = {
-            "NETEASE": ["GATEWAY"],
-            "QQ": ["GATEWAY"],
-            "KUGOU": ["GATEWAY"],
-            "KUWO": ["GATEWAY"],
-            "QISHUI": ["DIRECT"],   # 网关链加密，不走网关
-            "BILIBILI": ["DIRECT"],  # 网关无映射
-            "JOOX": ["DIRECT"],
-            "FANQIE": [],            # 全无实现，空计划如实报未接入
-        }
+    def test_default_golden_gateway_only(self):
+        # 金标：默认序且网关启用只走网关，不拿平台能力门换通道
+        expected = {platform: ["GATEWAY"] for platform in PLATFORMS}
         for platform, plan in expected.items():
             with self.subTest(platform=platform):
                 self.assertEqual(resolve_plan(DEFAULT_ORDER, set(), platform), plan)
@@ -894,22 +885,22 @@ class ResolvePlanTest(unittest.TestCase):
         )
         self.assertEqual(
             resolve_plan(["CUSTOM", "GATEWAY", "DIRECT"], set(), "KUGOU"),
-            ["CUSTOM"],
+            ["CUSTOM", "GATEWAY", "DIRECT"],
         )
 
     def test_default_lane_disabled_falls_to_enabled(self):
-        # 关掉主路通道，下一条能用的顶上当唯一主路
+        # 网关关掉：直连/脚本按默认序串行全表
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"DIRECT"}, "QQ"),
             ["GATEWAY"],
         )
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"GATEWAY"}, "QQ"),
-            ["DIRECT"],
+            ["DIRECT", "CUSTOM"],
         )
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"GATEWAY"}, "NETEASE"),
-            ["CUSTOM"],
+            ["DIRECT", "CUSTOM"],
         )
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"GATEWAY", "DIRECT", "CUSTOM"}, "QQ"),
@@ -917,11 +908,16 @@ class ResolvePlanTest(unittest.TestCase):
         )
 
     def test_user_order_respected(self):
-        # 用户排过序：排第一的启用通道唯一，不串后面
+        # 用户排过序：启用通道全表按用户序串行
         order = ["CUSTOM", "DIRECT", "GATEWAY"]
-        self.assertEqual(resolve_plan(order, set(), "KUGOU"), ["CUSTOM"])
+        self.assertEqual(resolve_plan(order, set(), "KUGOU"), order)
         self.assertEqual(
             resolve_plan(order, {"CUSTOM"}, "KUGOU"),
+            ["DIRECT", "GATEWAY"],
+        )
+        # 第三方总开关关：只剩直连
+        self.assertEqual(
+            resolve_plan(order, set(), "KUGOU", third_party_enabled=False),
             ["DIRECT"],
         )
 
@@ -935,10 +931,11 @@ class ResolvePlanTest(unittest.TestCase):
         self.assertEqual(script, set(LX_PLATFORM))  # 脚本码与能力一致
         self.assertFalse(any(PLATFORMS["FANQIE"].values()))  # 番茄全无实现如实
 
-    def test_unsupported_channel_never_in_plan(self):
+    def test_no_platform_capability_gate(self):
+        # 金标不拿平台能力门静默换通道，用户序全表串行
         order = ["GATEWAY", "CUSTOM", "DIRECT"]
-        self.assertEqual(resolve_plan(order, set(), "BILIBILI"), ["DIRECT"])
-        self.assertEqual(resolve_plan(order, set(), "FANQIE"), [])
+        self.assertEqual(resolve_plan(order, set(), "BILIBILI"), order)
+        self.assertEqual(resolve_plan(order, set(), "FANQIE"), order)
 
 
 class GatewayProtocolTest(unittest.TestCase):
@@ -1721,7 +1718,8 @@ class SourceWiringTest(unittest.TestCase):
 
     def test_resolve_plan_source_semantics(self):
         src = RESOLVE_KT.read_text(encoding="utf-8")
-        self.assertIn("ResolveChannel.DEFAULT_ORDER ->", src)
+        self.assertIn("order == ResolveChannel.DEFAULT_ORDER", src)
+        self.assertNotIn("take(1)", src)
         self.assertNotIn("failureChannels", src)
         self.assertIn("ResolveChannel.GATEWAY", src)
 
@@ -1753,22 +1751,20 @@ class ExhaustiveResolvePlanTest(unittest.TestCase):
             checked += 1
             self.assertEqual(len(plan), len(set(plan)))  # 无重复通道
             for ch in plan:
-                self.assertTrue(supports(platform, ch), (platform, order, disabled, plan))
+                self.assertEqual(plan.count(ch), 1, (platform, order, disabled, plan))
                 self.assertNotIn(ch, disabled)
                 self.assertIn(ch, order)
             if order != DEFAULT_ORDER:
                 # 用户序：计划必须是启用序的子序列，绝不擅自重排/插队
                 self.assertEqual(plan, [c for c in order if c in plan])
-            if order == DEFAULT_ORDER and platform != "FANQIE":
-                self.assertLessEqual(len(plan), 1)  # 金标主路只一条
+            if order == DEFAULT_ORDER:
                 self.assertEqual(plan, resolve_plan(order, disabled, platform))
-                if "GATEWAY" not in disabled and supports(platform, "GATEWAY") \
-                        and platform != "QISHUI":
+                if "GATEWAY" not in disabled:
                     self.assertEqual(plan, ["GATEWAY"])  # 默认只网关
-                if plan == ["CUSTOM"]:
-                    self.assertNotIn("CUSTOM", disabled)
-                if platform == "QISHUI":
-                    self.assertNotIn("GATEWAY", plan)  # 加密链不进计划
+                else:
+                    # 网关关掉：直连/脚本串行全表
+                    self.assertEqual(
+                        plan, [c for c in order if c not in disabled])
         self.assertEqual(checked, 8 * 16 * 8)
 
     def test_duplicate_order_entries_deduped(self):
@@ -2476,17 +2472,18 @@ class AuditGateSelfGuardTest(unittest.TestCase):
 class ResolveRootCauseGuardTest(unittest.TestCase):
     """歌曲解析老出问题的根因守卫（2026-12-13 三路审计）。
 
-    钉的是结构契约不是文案：单通道拿到链即播不串、网关旧口径
+    钉的是结构契约不是文案：金标串行拿到链即播、网关旧口径
     不封顶、信封不误判、脚本音质词原样、成功直链校验。
     """
 
     def test_encrypted_gateway_does_not_cut_off_later_channels(self):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
-        # 夜雨定死：单通道首个可用链（含加密链）立刻播停请求；
-        # 失败也不串别的通道，没有后续通道可截走
+        # 金标：串行逐通道试，resolved 非空即 break，不加 url 否决
         self.assertNotIn("encryptedFallback", src)
-        self.assertIn("takeIf { it.url.isNotBlank() }", src)
-        self.assertIn("attempt = ResolveAttempt(channel, quality)", src)
+        self.assertNotIn("takeIf { it.url.isNotBlank() }", src)
+        self.assertIn("for (channel in plan.channels)", src)
+        self.assertIn(
+            "attempt = resolvedChannel?.let { ResolveAttempt(it, quality) }", src)
 
     def test_gateway_uncapped_direct_custom_budgeted(self):
         # 网关旧口径不封顶（夜雨拍板）；直连/自定义仍有通道预算，
@@ -4384,7 +4381,7 @@ class KunyinBatch1GuardTest(unittest.TestCase):
             "app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
         self.assertIn(
-            "budgetMs?.let { withTimeout(it) { runChannel() } }",
+            "withTimeout(channelBudgetMs(channel)!!)",
             app_module)
 
     def test_downgrade_dual_write_and_double_invalidate(self):
@@ -4517,7 +4514,7 @@ class KunyinBatch2GuardTest(unittest.TestCase):
         self.assertIn("ekey = playUrl.ekey", app_module)
         # 首个可用链立刻播不暂存兜底（夜雨定死），ekey 只透传不提权
         self.assertNotIn("encryptedFallback", app_module)
-        self.assertIn("takeIf { it.url.isNotBlank() }", app_module)
+        self.assertNotIn("takeIf { it.url.isNotBlank() }", app_module)
         resolver = self._src(
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
         self.assertGreaterEqual(resolver.count("ekey = resolved.ekey"), 2)
@@ -6007,10 +6004,9 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertIn("resolveCandidate", resolver)
 
     def test_first_playable_url_stops_all_requests(self):
-        # 金标冻结（2026-12-17 夜雨拍板，以后不许动）：单通道不串，
-        # 启用网关只走网关、启用脚本只走脚本、启用直连只用直连；
-        # 拿到链立刻播停请求，中间没人能否决——不探头、不判死链
-        # 扣链，加密链交解密播。失败也不串别的通道。
+        # 金标链路（2026-12-17 夜雨拍板）：默认序只网关，用户序
+        # 串行全表，拿到链立刻播停请求，中间没人能否决——不探头、
+        # 不判死链扣链。
         app = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertNotIn("probeEncryptedHead", app)
         self.assertNotIn("EncryptedHeadVerdict", app)
@@ -6023,7 +6019,8 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         plan_src = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
                           "core/domain/repository/ResolvePriority.kt")
         self.assertNotIn("failureChannels", plan_src)
-        self.assertIn("take(1)", plan_src)
+        self.assertNotIn("take(1)", plan_src)
+        self.assertIn("for (channel in plan.channels)", app)
         # 拿到链立刻播：落地/切歌不预解析下一首打别的平台，
         # 无缝确保只在曲尾窗口（ticker）触发。
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
