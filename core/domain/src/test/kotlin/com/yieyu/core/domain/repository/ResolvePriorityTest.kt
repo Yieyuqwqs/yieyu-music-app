@@ -76,6 +76,10 @@ class ResolvePriorityTest {
             assertEquals(listOf(ResolveChannel.GATEWAY), plan(platform).channels)
         }
         assertEquals(
+            listOf(ResolveChannel.GATEWAY),
+            plan(MusicPlatform.FANQIE).channels,
+        )
+        assertEquals(
             listOf(ResolveChannel.CUSTOM),
             plan(
                 MusicPlatform.KUGOU,
