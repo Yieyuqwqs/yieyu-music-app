@@ -538,8 +538,8 @@ class SettingsViewModel @Inject constructor(
                             MusicPlatform.NETEASE,
                             found.id,
                             AudioQuality.HIGH,
-                            found.name.orEmpty(),
-                            found.artists.joinToString("/") { it.name.orEmpty() },
+                            found.title,
+                            found.artist,
                             found.durationMs / 1000L,
                         )
                         val head = "✓ 取链（${resolved.quality.apiValue}" +
