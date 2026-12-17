@@ -354,6 +354,7 @@ class SourceMapperTest {
             explicitSaved = true,
             defaultBase = "https://c.wwwweb.top",
             legacyFactoryBase = "http://127.0.0.1:1101",
+            legacyPublicBase = "http://www.yieyu.bond:8080",
             hasExplicitCompanionConfig = false,
         )
         assertTrue(customized)
