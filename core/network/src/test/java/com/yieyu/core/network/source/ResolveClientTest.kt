@@ -141,11 +141,22 @@ class ResolveClientTest {
     }
 
     @Test
-    fun defaultGateway_qqUnsupportedExplicit(): Unit = runBlocking {
+    fun builtInGateway_qqUsesOwnPlatformCode(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val resolved = client(FakeSettings("", key = "user-key"), gateway)
+            .resolve(MusicPlatform.QQ, "mid123", AudioQuality.HIGH)
+        assertEquals("https://cdn.example.com/a.mp3", resolved.url)
+        assertTrue(gateway.requests[0].url.encodedPath.contains("/tx/mid123/"))
+    }
+
+    @Test
+    fun customGateway_qqUnsupportedExplicit(): Unit = runBlocking {
         val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
         val error = runCatching {
-            client(FakeSettings("", key = "user-key"), gateway)
-                .resolve(MusicPlatform.QQ, "mid123", AudioQuality.HIGH)
+            client(
+                FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true),
+                gateway,
+            ).resolve(MusicPlatform.QQ, "mid123", AudioQuality.HIGH)
         }.exceptionOrNull()
         assertTrue(error is SourceError)
         assertEquals(400, (error as SourceError).code)
