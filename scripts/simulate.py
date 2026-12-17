@@ -354,7 +354,8 @@ def simulate_script_streaming():
     declared = ["master", "atmos_plus", "atmos", "hires",
                 "flac24bit", "flac", "320k", "128k"]
     ladder = logic.lx_quality_ladder("MASTER", declared)
-    check("脚本声明音质原样透传不压扁", ladder == declared, f"ladder={ladder}")
+    # 一源一派发：只派最高声明档且原样透传不压扁
+    check("脚本声明音质原样透传不压扁", ladder == ["master"], f"ladder={ladder}")
     server = ThreadingHTTPServer(("127.0.0.1", 0), MockGateway)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
