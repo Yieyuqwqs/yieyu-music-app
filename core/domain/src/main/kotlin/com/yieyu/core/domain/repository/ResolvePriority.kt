@@ -39,7 +39,7 @@ enum class ResolveChannel(
 const val CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS = 30_000L
 
 /** 这个平台在某条通道上到底有没有实现：直连看 [MusicPlatform.directPlay]，
- * 夜雨解析看 [MusicPlatform.resolvable]（内嵌/自建 LX 映射）。 */
+ * 夜雨解析看 [MusicPlatform.resolvable]（外部 LX 网关映射）。 */
 fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (channel) {
     ResolveChannel.DIRECT -> directPlay
     ResolveChannel.GATEWAY -> resolvable

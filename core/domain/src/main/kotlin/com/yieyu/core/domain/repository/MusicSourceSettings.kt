@@ -18,7 +18,7 @@ enum class MusicPlatform(
     val label: String,
     val apiValue: String,
     val searchLevel: PlatformSearchLevel = PlatformSearchLevel.NONE,
-    /** 夜雨解析是否有这个平台的映射（内嵌原生或自建 LX 网关） */
+    /** 夜雨解析外部网关是否有这个平台的映射 */
     val resolvable: Boolean = false,
     /** 客户端直连官方接口可取播放直链（DIRECT 解析通道，见 DirectPlayResolver） */
     val directPlay: Boolean = false,

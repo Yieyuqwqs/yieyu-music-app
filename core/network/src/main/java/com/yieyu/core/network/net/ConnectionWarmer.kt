@@ -69,7 +69,7 @@ class ConnectionWarmer @Inject constructor(
         WarmupPolicy.shouldWarm(last, nowMs).takeIf { it } ?: return
         lastWarmMs.compareAndSet(last, nowMs).takeIf { it } ?: return
         val hosts = WarmupPolicy.hostsToWarm(
-            // 只预热用户填的自建网关；没填走内嵌原生，不预热废网关
+            // 只预热外部网关地址，不预热废网关
             gatewayBaseUrl = runCatching {
                 settings.baseUrl().takeIf { settings.isCustomized() && it.isNotBlank() }
             }.getOrNull(),

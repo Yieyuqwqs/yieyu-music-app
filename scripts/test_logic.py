@@ -696,35 +696,6 @@ def gateway_key_value(gateway_card_key, api_key):
     return gateway_card_key.strip() or api_key.strip()
 
 
-def netease_br(tier):
-    return {"STANDARD": 128000, "HIGH": 320000}.get(tier, 999000)
-
-
-def kuwo_format(tier):
-    return "mp3" if tier in ("STANDARD", "HIGH") else "flac"
-
-
-def parse_netease_enhance(root, tier):
-    data = root.get("data") or []
-    entry = data[0] if data and isinstance(data[0], dict) else {}
-    url = entry.get("url")
-    if not url or not is_valid_http_url(url) or is_error_placeholder(url):
-        return None
-    br = entry.get("br") or 0
-    quality = ("FLAC" if br >= 900000 else "HIGH" if br >= 256000
-               else "STANDARD" if br > 0 else tier)
-    return {"url": to_https(url), "quality": quality, "encrypted": False}
-
-
-def parse_kuwo_anti(root, tier):
-    url = root.get("url")
-    if not url or not is_valid_http_url(url) or is_error_placeholder(url):
-        return None
-    quality = "FLAC" if ".flac" in url.lower() else (
-        tier if QUALITIES.index(tier) <= QUALITIES.index("HIGH") else "HIGH")
-    return {"url": to_https(url), "quality": quality, "encrypted": False}
-
-
 def is_customized_gateway(stored, explicit_saved, default_base, legacy_base, companion):
     stored_n = normalize_base(stored or "")
     if not stored_n or stored_n == normalize_base(default_base):
@@ -828,7 +799,7 @@ def expires_from_expi(expi, now_ms):
 
 
 LX_PLATFORM = {"NETEASE": "wy", "KUGOU": "kg", "KUWO": "kw"}
-EMBEDDED_PLATFORM = {"NETEASE", "KUWO", "KUGOU"}
+EXTERNAL_GATEWAY_PLATFORM = {"NETEASE", "KUWO", "KUGOU"}
 
 
 # ------------------------------------------------------------ 歌词居中镜像
@@ -914,7 +885,7 @@ class ResolvePlanTest(unittest.TestCase):
         lyric = {p for p, f in PLATFORMS.items() if f["hasLyric"]}
         self.assertEqual(lyric, {"NETEASE", "QQ", "KUGOU", "KUWO"})
         resolvable = {p for p, f in PLATFORMS.items() if f["resolvable"]}
-        self.assertEqual(resolvable, EMBEDDED_PLATFORM)  # 夜雨解析内嵌三平台
+        self.assertEqual(resolvable, EXTERNAL_GATEWAY_PLATFORM)  # 夜雨解析外部网关三平台
         script = {p for p, f in PLATFORMS.items() if f["scriptResolvable"]}
         self.assertEqual(script, {"NETEASE", "QQ", "KUGOU", "KUWO"})  # 脚本含 tx
         self.assertFalse(any(PLATFORMS["FANQIE"].values()))  # 番茄全无实现如实
@@ -994,34 +965,18 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertFalse(is_rate_limited(200, "ok"))
         self.assertFalse(is_rate_limited(403, "卡密无效"))
 
-    def test_embedded_parse_real_shapes(self):
-        netease = parse_netease_enhance(
-            {"data": [{"id": 123, "url": "https://m8.music.126.net/a.mp3",
-                       "br": 320000}], "code": 200}, "FLAC")
-        self.assertEqual(netease["url"], "https://m8.music.126.net/a.mp3")
-        self.assertEqual(netease["quality"], "HIGH")
-        self.assertFalse(netease["encrypted"])
-        self.assertIsNone(parse_netease_enhance(
-            {"data": [{"id": 123, "url": None}], "code": 200}, "HIGH"))
-        kuwo = parse_kuwo_anti(
-            {"code": 200, "msg": "success",
-             "url": "https://er-sycdn.kuwo.cn/a.mp3"}, "HIGH")
-        self.assertEqual(kuwo["quality"], "HIGH")
-        self.assertIsNone(parse_kuwo_anti({"code": 404}, "HIGH"))
-        self.assertEqual(netease_br("MASTER"), 999000)
-        self.assertEqual(kuwo_format("FLAC"), "flac")
-
-    def test_no_address_embedded_not_waste_gateway(self):
-        # 没填/旧默认落盘走内嵌原生，默认通道不落废网关
+    def test_default_external_gateway_no_embedded(self):
+        # 只留删 IKUN：默认走预填的外部网关，没填卡密如实报错，不走内嵌
         src = src_of(RESOLVE_CLIENT_KT)
-        self.assertIn("resolveEmbedded", src)
-        self.assertIn("settings.isCustomized()", src)
-        self.assertIn("neteaseEnhancePlayerUrl", src)
-        self.assertIn("kuwoAntiUrl", src)
+        self.assertNotIn("resolveEmbedded", src)
+        self.assertNotIn("neteaseEnhancePlayerUrl", src)
+        self.assertNotIn("kuwoAntiUrl", src)
+        self.assertIn("legacyLoopbackGateway", src)
+        self.assertIn("还没填 API KEY/卡密", src)
         self.assertNotIn("gatewayDefault", src)
         self.assertNotIn("ikun", src.lower())
         settings_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/RemoteApiSettingsImpl.kt")
-        self.assertIn('DEFAULT_BASE_URL: String = ""', settings_src)
+        self.assertIn("DEFAULT_BASE_URL: String get() = SensitiveStrings.legacyLoopbackGateway", settings_src)
         self.assertNotIn("gatewayDefault", settings_src)
 
     def test_gateway_key_card_priority(self):
@@ -1031,7 +986,7 @@ class GatewayProtocolTest(unittest.TestCase):
 
     def test_customized_gateway_legacy_prefill_trap(self):
         default, legacy = "https://c.wwwweb.top", "http://127.0.0.1:1101"
-        # 旧版预填落盘 ≠ 用户在用本机网关，必须回落内嵌
+        # 旧版预填落盘的识别口径保留
         self.assertFalse(is_customized_gateway(legacy, False, default, legacy, False))
         self.assertTrue(is_customized_gateway(legacy, True, default, legacy, False))
         self.assertTrue(is_customized_gateway(legacy, False, default, legacy, True))
@@ -1050,7 +1005,7 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertEqual(lx_key_url("http://h/x", "a b", True), "http://h/x?key=a%20b")
         self.assertEqual(lx_key_url("http://h/x?y=1", "k", True), "http://h/x?y=1&key=k")
 
-    def test_normalize_local_gateway_kept_empty_embedded(self):
+    def test_normalize_local_gateway_kept(self):
         self.assertEqual(normalize_base("http://127.0.0.1:1101/"),
                          "http://127.0.0.1:1101")
         self.assertEqual(normalize_base("192.168.1.10:1101"),
@@ -1086,11 +1041,10 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertIsNone(expires_from_expi(now - 1000, now))  # 已过期当无信息
         self.assertEqual(expires_from_expi(now + 10**13, now), now + MAX_TTL_MS)
 
-    def test_embedded_unsupported_explicit(self):
+    def test_external_unsupported_explicit(self):
         src = src_of(RESOLVE_CLIENT_KT)
-        self.assertIn("夜雨解析内嵌不支持", src)
+        self.assertIn("夜雨解析自建网关不支持", src)
         self.assertIn("个人登录直连或自定义音源脚本", src)
-        self.assertIn("夜雨解析不支持番茄听书", src)
         self.assertNotIn("ResolveKind", src)
         self.assertNotIn("detect(", src)
         self.assertNotIn("probeOnce", src)
@@ -1098,7 +1052,7 @@ class GatewayProtocolTest(unittest.TestCase):
     def test_platform_mapping_no_invented_codes(self):
         self.assertEqual(LX_PLATFORM, {"NETEASE": "wy", "KUGOU": "kg",
                                        "KUWO": "kw"})
-        self.assertEqual(EMBEDDED_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
+        self.assertEqual(EXTERNAL_GATEWAY_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
         src = src_of(SOURCE_PROTOCOL_KT)
         for word in ('"wy"', '"kg"', '"kw"'):
             self.assertIn(word, src)
@@ -2144,10 +2098,10 @@ class P0WiringTest(unittest.TestCase):
         prio = src_of(RESOLVE_KT)
         self.assertIn('LOCAL_SONG_ID_PREFIX = "local:"', prio)
 
-    def test_yieyu_embedded_mapping_qq_qishui_none(self):
+    def test_yieyu_external_mapping_qq_qishui_none(self):
         self.assertNotIn("QQ", LX_PLATFORM)
         self.assertNotIn("QISHUI", LX_PLATFORM)
-        self.assertEqual(EMBEDDED_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
+        self.assertEqual(EXTERNAL_GATEWAY_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
         self.assertNotIn("MusicPlatform.QISHUI ->", src_of(SOURCE_PROTOCOL_KT))
         self.assertIn("夜雨解析", src_of(RESOLVE_KT))
 
@@ -4502,7 +4456,7 @@ class KunyinBatch2GuardTest(unittest.TestCase):
             self.assertIn("val ekey: String? = null", self._src(rel), rel)
         resolve_client = self._src(
             "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
-        # 夜雨解析不认 ekey：LX/内嵌首链直交，ekey 字段只供脚本通道透传
+        # 夜雨解析不认 ekey：LX 首链直交，ekey 字段只供脚本通道透传
         self.assertNotIn("body.rawString(SensitiveStrings.ekeyField)", resolve_client)
         self.assertIn("encrypted = false", resolve_client)
         self.assertIn("val ekey: String? = null", resolve_client)

@@ -1,14 +1,11 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
-import com.yieyu.core.domain.model.Song
-import com.yieyu.core.domain.repository.CredentialPurpose
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.normalizeMusicId
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.util.SensitiveStrings
-import com.yieyu.core.network.account.PlatformAccountStore
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -47,36 +43,13 @@ data class ResolvedPlay(
     val ekey: String? = null,
 )
 
-/** 夜雨解析「id → 直链」：填了自建 API 地址走 LX 协议，没填走内嵌原生（网易/酷我/酷狗）。 */
+/** 夜雨解析「id → 直链」：只走用户填的外部 LX 网关，API URL 预填本机 127.0.0.1:1101。 */
 @Singleton
-class ResolveClient internal constructor(
+class ResolveClient @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
     private val settings: RemoteApiSettings,
-    accountStore: PlatformAccountStore?,
-    private val directResolver: DirectPlayResolver?,
-    // 与 @Inject 次构造区分 JVM 签名：可空与非空在 JVM 同签名，不加标记编译撞车
-    @Suppress("UNUSED_PARAMETER") testMarker: Unit? = null,
 ) {
-    @Inject
-    constructor(
-        client: OkHttpClient,
-        json: Json,
-        settings: RemoteApiSettings,
-        accountStore: PlatformAccountStore,
-        directResolver: DirectPlayResolver,
-    ) : this(
-        client, json, settings,
-        accountStore as PlatformAccountStore?,
-        directResolver as DirectPlayResolver?,
-    )
-
-    // 内嵌平台请求走 PlatformHttp：个人登录 cookie 按域名白名单注入
-    private val platformHttp = PlatformHttp(
-        client, json, accountStore,
-        credentialPurpose = CredentialPurpose.RESOLVE,
-    )
-
     // ---------------------------------------------------------------- 自检
 
     /** 直链连通性自检：只拉前 1KB，确认真能出 200/206 且真有数据。为什么需要它：取链成功 ≠ 能放。 */
@@ -123,78 +96,12 @@ class ResolveClient internal constructor(
         songId: String,
         quality: AudioQuality,
     ): ResolvedPlay {
-        // 用户填了自建 API 地址才走外部 LX；没填走内嵌，不依赖外部服务
-        val external = settings.baseUrl().takeIf {
-            settings.isCustomized() && it.isNotBlank()
-        }
-        return external?.let { resolveByLxSource(it, platform, songId, quality) }
-            ?: resolveEmbedded(platform, songId, quality)
+        // 没填地址用预填的本机外部网关，不走内嵌、不落废网关
+        val base = settings.baseUrl().ifBlank { SensitiveStrings.legacyLoopbackGateway }
+        return resolveByLxSource(base, platform, songId, quality)
     }
 
-    private suspend fun resolveEmbedded(
-        platform: MusicPlatform,
-        songId: String,
-        quality: AudioQuality,
-    ): ResolvedPlay = when (platform) {
-        MusicPlatform.NETEASE -> resolveEmbeddedNetease(songId, quality)
-        MusicPlatform.KUWO -> resolveEmbeddedKuwo(songId, quality)
-        MusicPlatform.KUGOU -> directResolver
-            ?.resolveDirect(
-                Song(id = songId, title = "", artist = "", source = platform),
-                quality,
-            )
-            ?: throw SourceError(502, "夜雨解析内嵌酷狗暂不可用")
-        MusicPlatform.FANQIE ->
-            throw SourceError(400, "夜雨解析不支持番茄听书")
-        else -> throw SourceError(
-            400,
-            "夜雨解析内嵌不支持${platform.label}，请走个人登录直连或自定义音源脚本",
-        )
-    }
-
-    private suspend fun resolveEmbeddedNetease(
-        songId: String,
-        quality: AudioQuality,
-    ): ResolvedPlay {
-        val id = MusicPlatform.NETEASE.normalizeMusicId(songId)
-            .idOrThrow(MusicPlatform.NETEASE)
-        // br 只有三档：同 br 的梯子档位去重，不重复打同一请求
-        val tiers = SourceProtocol.ladder(quality, null)
-            .distinctBy { neteaseBr(it) }
-        return resolveLadder(MusicPlatform.NETEASE, quality, tiers) { tier ->
-            val root = platformHttp.getJsonObject(
-                SensitiveStrings.neteaseEnhancePlayerUrl +
-                    "?ids=${encode("[$id]")}&br=${neteaseBr(tier)}",
-                MusicPlatform.NETEASE.label,
-                headers = mapOf("Referer" to SensitiveStrings.neteaseOriginSlash),
-            ) ?: throw SourceError(502, "网易云播放接口返回的不是 JSON")
-            parseNeteaseEnhance(root, tier)
-                ?: throw SourceError(404, "网易云这首取不到直链（版权/VIP 或地区限制）")
-        }
-    }
-
-    private suspend fun resolveEmbeddedKuwo(
-        songId: String,
-        quality: AudioQuality,
-    ): ResolvedPlay {
-        val rid = MusicPlatform.KUWO.normalizeMusicId(songId)
-            .removePrefix("MUSIC_").idOrThrow(MusicPlatform.KUWO)
-        val tiers = SourceProtocol.ladder(quality, null)
-            .distinctBy { kuwoFormat(it) }
-        return resolveLadder(MusicPlatform.KUWO, quality, tiers) { tier ->
-            val root = platformHttp.getJsonObject(
-                SensitiveStrings.kuwoAntiUrl +
-                    "?type=convert_url3&rid=${encode(rid)}" +
-                    "&format=${kuwoFormat(tier)}&response=url",
-                MusicPlatform.KUWO.label,
-                headers = mapOf("Referer" to SensitiveStrings.kuwoOrigin),
-            ) ?: throw SourceError(502, "酷我播放接口返回的不是 JSON")
-            parseKuwoAnti(root, tier)
-                ?: throw SourceError(404, "酷我这首取不到直链（版权/VIP）")
-        }
-    }
-
-    /** 降档梯子（外部 LX/内嵌共用）：串行逐档试，明文优先、加密只作兜底、鉴权/参数错误立即抛。 */
+    /** 降档梯子（外部 LX）：串行逐档试，明文优先、加密只作兜底、鉴权/参数错误立即抛。 */
     private suspend fun resolveLadder(
         platform: MusicPlatform,
         quality: AudioQuality,
@@ -254,6 +161,8 @@ class ResolveClient internal constructor(
                 "夜雨解析自建网关不支持${platform.label}，请走个人登录直连或自定义音源脚本",
             )
         val id = platform.normalizeMusicId(songId).idOrThrow(platform)
+        gatewayKey().takeIf { it.isNotBlank() }
+            ?: throw SourceError(401, "夜雨解析还没填 API KEY/卡密，去「夜雨解析」设置里填你的卡密")
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
             val body = getJson(
@@ -406,65 +315,6 @@ class ResolveClient internal constructor(
         const val MAX_RESPONSE_BYTES = 256L * 1024
         val USER_AGENT: String = HttpDefaults.USER_AGENT
     }
-}
-
-// 内嵌响应解析（纯函数，单测喂真实响应形态样本）
-
-/** 网易云档位 → enhance/player/url 的 br */
-internal fun neteaseBr(tier: AudioQuality): Int = when (tier) {
-    AudioQuality.STANDARD -> 128_000
-    AudioQuality.HIGH -> 320_000
-    else -> 999_000
-}
-
-/** 酷我档位 → anti.s 的 format */
-internal fun kuwoFormat(tier: AudioQuality): String = when (tier) {
-    AudioQuality.STANDARD, AudioQuality.HIGH -> "mp3"
-    else -> "flac"
-}
-
-/** 网易云 enhance/player/url：data[0].url 为空 = 这档没链（版权/VIP），降档再试 */
-internal fun parseNeteaseEnhance(root: JsonObject, tier: AudioQuality): ResolvedPlay? {
-    val entry = ((root["data"] as? JsonArray)?.firstOrNull() as? JsonObject)
-        ?: return null
-    val url = entry.str("url")
-        ?.takeIf { SourceProtocol.isValidHttpUrl(it) && !SourceProtocol.isErrorPlaceholder(it) }
-        ?: return null
-    val br = entry.long("br") ?: 0L
-    val https = SourceProtocol.toHttps(url)
-    return ResolvedPlay(
-        url = https,
-        quality = when {
-            br >= 900_000 -> AudioQuality.FLAC
-            br >= 256_000 -> AudioQuality.HIGH
-            br > 0 -> AudioQuality.STANDARD
-            else -> tier
-        },
-        expiresAtMs = SourceProtocol.expiresAtFromExpi(
-            entry.long("expi"), System.currentTimeMillis(),
-        ),
-        encrypted = false,
-        fallbackUrl = url.takeIf { it != https },
-    )
-}
-
-/** 酷我 anti.s response=url：JSON 的 url 字段就是直链 */
-internal fun parseKuwoAnti(root: JsonObject, tier: AudioQuality): ResolvedPlay? {
-    val url = root.str("url")
-        ?.takeIf { SourceProtocol.isValidHttpUrl(it) && !SourceProtocol.isErrorPlaceholder(it) }
-        ?: return null
-    val https = SourceProtocol.toHttps(url)
-    return ResolvedPlay(
-        url = https,
-        quality = listOfNotNull(
-            AudioQuality.FLAC.takeIf { url.contains(".flac", ignoreCase = true) },
-            tier.takeIf { it.ordinal <= AudioQuality.HIGH.ordinal },
-            AudioQuality.HIGH,
-        ).first(),
-        expiresAtMs = null,
-        encrypted = false,
-        fallbackUrl = url.takeIf { it != https },
-    )
 }
 
 internal fun JsonObject.str(key: String): String? =

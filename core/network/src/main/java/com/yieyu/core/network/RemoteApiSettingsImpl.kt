@@ -12,7 +12,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 夜雨解析自建网关地址 / 密钥的运行时配置（可选；没填走内嵌原生）。 */
+/** 夜雨解析外部网关地址 / 密钥配置：API URL 预填本机 127.0.0.1:1101。 */
 @Singleton
 class RemoteApiSettingsImpl @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -25,8 +25,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     private val credentialPrefs: SharedPreferences? by lazy { openCredentialPrefs() }
 
     override fun baseUrl(): String {
-        // 只有用户显式保存的自建地址才生效；没填返回空串走内嵌原生，
-        // 不回落任何默认云端地址（旧默认地址落盘也按没填处理）。
+        // 用户显式保存的地址优先；没填预填本机外部网关，不落废网关。
         val stored = prefs.getString(KEY_BASE_URL, null)
         return stored?.takeIf { storedGatewayCustomized() }
             ?.let(::normalize) ?: DEFAULT_BASE_URL
@@ -59,7 +58,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
 
     /** 用户是否亲手配置过自建网关：改过地址、或只改了 KEY/卡密/密钥形态。
-     * 只改密钥没填地址时 baseUrl 为空，仍走内嵌原生。 */
+     * 只改密钥没填地址时走预填的本机外部网关。 */
     override fun isCustomized(): Boolean =
         storedGatewayCustomized() || hasStoredCredentialConfig() ||
             gatewayCardKey().isNotEmpty()
@@ -99,7 +98,7 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) {
         prefs.edit().apply {
-            // 地址清空 = 回到内嵌原生；填旧默认云端地址也按没填处理
+            // 地址清空 = 回到预填本机网关；填旧默认云端地址也按没填处理
             val normalized = normalize(baseUrl)
             val custom = normalized.takeIf {
                 baseUrl.isNotBlank() &&
@@ -120,7 +119,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun reset() {
-        // 只清夜雨解析自建网关配置；卡密一并清除，回到内嵌原生
+        // 只清夜雨解析外部网关配置；卡密一并清除，回到预填本机网关
         prefs.edit()
             .remove(KEY_BASE_URL)
             .remove(KEY_BASE_URL_EXPLICIT)
@@ -172,7 +171,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         } ?: RemoteApiSettings.DEFAULT_KEY_HEADER
     }
 
-    /** 空白/非法一律空串（走内嵌）；返回的地址不带结尾斜杠 */
+    /** 空白/非法一律预填本机网关；返回的地址不带结尾斜杠 */
     private fun normalize(url: String): String =
         SourceProtocol.normalizeBase(url.trim()).ifBlank { DEFAULT_BASE_URL }
 
@@ -194,8 +193,8 @@ class RemoteApiSettingsImpl @Inject constructor(
         /** 公网明文 http 开关：默认关。 */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
-        /** 默认无自建网关地址：没填走夜雨解析内嵌原生 */
-        const val DEFAULT_BASE_URL: String = ""
+        /** API URL 预填：用户自己的本机外部网关 */
+        val DEFAULT_BASE_URL: String get() = SensitiveStrings.legacyLoopbackGateway
 
         /** 旧版出厂默认（本机 LX-Source 网关），仅作迁移识别 */
         val LEGACY_LOOPBACK_BASE: String get() = SensitiveStrings.legacyLoopbackGateway

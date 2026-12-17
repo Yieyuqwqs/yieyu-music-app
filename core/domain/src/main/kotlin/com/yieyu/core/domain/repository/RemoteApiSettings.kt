@@ -1,6 +1,6 @@
 package com.yieyu.core.domain.repository
 
-/** 夜雨解析自建网关的运行时配置（可选；没填走内嵌原生）。 */
+/** 夜雨解析外部网关配置：API URL 预填本机 127.0.0.1:1101，API KEY 用户填卡密。 */
 interface RemoteApiSettings {
     fun baseUrl(): String
     fun apiKey(): String

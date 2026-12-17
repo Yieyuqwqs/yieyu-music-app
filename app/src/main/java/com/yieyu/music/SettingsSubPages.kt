@@ -975,19 +975,19 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
 }
 
-/** 夜雨解析设置展开区：API URL/API_KEY/卡密。没填地址走内嵌原生。 */
+/** 夜雨解析设置展开区：API URL 预填本机外部网关，API_KEY/卡密用户填。 */
 @Composable
 private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val tokens = LocalYieYuTokens.current
     SettingRows(
         listOf(
-            SettingRow.Title(id = "resolver.service.title", text = "夜雨解析 · 自建网关（可选）"),
+            SettingRow.Title(id = "resolver.service.title", text = "夜雨解析 · 外部网关"),
             // 密码/地址字段走 Custom：显隐状态有安全语义，不进描述符压扁
             SettingRow.Custom(id = "resolver.baseurl.custom") {
                 SettingsTechField(
-                    label = "API URL（夜雨解析自建网关，可选）",
+                    label = "API URL（夜雨解析外部网关）",
                     value = state.baseUrl,
-                    placeholder = "留空走内嵌原生（网易云/酷我/酷狗）",
+                    placeholder = com.yieyu.core.domain.util.SensitiveStrings.legacyLoopbackGateway,
                     onChange = viewModel::onBaseUrl,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -999,7 +999,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
             },
             SettingRow.Note(
                 id = "resolver.local.note",
-                text = "留空即内嵌原生，不用填 127。填自建 LX 网关地址则走它。",
+                text = "默认走你填的外部网关，API KEY 填你的卡密。",
             ),
             SettingRow.Custom(id = "resolver.allowhttp.custom") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1500,7 +1500,7 @@ private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
         )
         ResolveChannel.GATEWAY -> ResolveChannelMeta(
             title = "夜雨解析",
-            description = "默认内嵌原生（网易云/酷我/酷狗）；展开可填自建 LX 网关 API URL（可选）",
+            description = "走你填的外部 LX 网关（网易云/酷我/酷狗）；API URL 预填本机地址",
             platforms = listOf("网易云", "酷我", "酷狗"),
         )
         ResolveChannel.CUSTOM -> ResolveChannelMeta(
