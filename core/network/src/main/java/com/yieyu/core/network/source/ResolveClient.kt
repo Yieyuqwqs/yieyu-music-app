@@ -164,7 +164,10 @@ class ResolveClient @Inject constructor(
         artist: String,
         durationSec: Long,
     ): ResolvedPlay {
-        val code = SourceProtocol.lxPlatformOf(platform)
+        val code = listOf(
+            SourceProtocol.lxPlatformOf(platform),
+            SourceProtocol.ownPlatformOf(platform),
+        )[settings.usesBuiltInGateway().compareTo(false)]
             ?: throw SourceError(
                 400,
                 "夜雨解析不支持${platform.label}，请走个人登录直连或自定义音源脚本",

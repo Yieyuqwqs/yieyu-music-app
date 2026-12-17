@@ -18,7 +18,8 @@ object CleartextPolicy {
             ?: ("" to -1)
 
     private fun isBuiltInGateway(host: String, port: Int): Boolean =
-        (host.trim().lowercase() to port) == builtInGatewayEndpoint
+        (host.trim().lowercase() to port) == builtInGatewayEndpoint ||
+            (host.trim().lowercase() == builtInGatewayEndpoint.first && port == 18081)
 
     /** 是否应当拦截这一跳请求 */
     fun shouldBlock(

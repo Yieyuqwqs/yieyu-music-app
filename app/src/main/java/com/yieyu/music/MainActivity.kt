@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -100,6 +101,7 @@ sealed class AppRoute(val route: String) {
     /** 自建歌单详情。路由模板里带参数，实际跳转用 [route] 拼 id——不要直接拿 [route] 去 navigate，
      * 那样会跳到一个 id 字面量为 "{playlistId}" 的页面。 */
     data object Discover : AppRoute("discover")
+    data object ListenTogether : AppRoute("listen-together")
 
     /** 在线歌单 / 榜单详情 */
     data object OnlinePlaylist : AppRoute("online/{onlinePlaylistId}") {
@@ -441,7 +443,14 @@ private fun MusicAppRoot(
                 BottomReservedPage(reservedBottom) {
                 SearchRoute(
                     header = {
-                        HomeGreetingHeader(fallbackZh = "夜雨音乐", fallbackEn = "Yieyu Music")
+                        Column {
+                            HomeGreetingHeader(fallbackZh = "夜雨音乐", fallbackEn = "Yieyu Music")
+                            Button(onClick = {
+                                navController.navigate(AppRoute.ListenTogether.route) {
+                                    launchSingleTop = true
+                                }
+                            }) { Text("一起听歌") }
+                        }
                     },
                     onOpenDiscover = {
                         navController.navigate(AppRoute.Discover.route) { launchSingleTop = true }
@@ -530,6 +539,11 @@ private fun MusicAppRoot(
                         ) { launchSingleTop = true }
                     },
                 )
+            }
+            composable(AppRoute.ListenTogether.route) {
+                BottomReservedPage(reservedBottom) {
+                    ListenTogetherRoute(onBack = { popIf(AppRoute.ListenTogether.route) })
+                }
             }
             composable(AppRoute.Queue.route) {
                 QueueRoute(onBack = { popIf(AppRoute.Queue.route) })

@@ -343,6 +343,18 @@ object SourceProtocol {
         else -> null
     }
 
+    /** 内置夜雨解析的平台码全表，只对自有服务发送，自定义网关仍走旧口径。 */
+    fun ownPlatformOf(platform: MusicPlatform): String = when (platform) {
+        MusicPlatform.NETEASE -> "wy"
+        MusicPlatform.QQ -> "tx"
+        MusicPlatform.KUGOU -> "kg"
+        MusicPlatform.KUWO -> "kw"
+        MusicPlatform.JOOX -> "joox"
+        MusicPlatform.FANQIE -> "fanqie"
+        MusicPlatform.QISHUI -> "qishui"
+        MusicPlatform.BILIBILI -> "bi"
+    }
+
     fun noSearchMessage(platform: MusicPlatform): String =
         "${platform.label}未接入：没有可用的匿名公开搜索接口（实测确认），" +
             "夜雨解析也没有这个平台的映射"

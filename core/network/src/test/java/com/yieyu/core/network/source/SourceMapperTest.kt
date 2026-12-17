@@ -160,6 +160,11 @@ class SourceMapperTest {
         assertEquals(null, SourceProtocol.lxPlatformOf(MusicPlatform.JOOX))
         assertEquals(null, SourceProtocol.lxPlatformOf(MusicPlatform.BILIBILI))
         assertEquals(null, SourceProtocol.lxPlatformOf(MusicPlatform.FANQIE))
+        assertEquals("tx", SourceProtocol.ownPlatformOf(MusicPlatform.QQ))
+        assertEquals("qishui", SourceProtocol.ownPlatformOf(MusicPlatform.QISHUI))
+        assertEquals("joox", SourceProtocol.ownPlatformOf(MusicPlatform.JOOX))
+        assertEquals("bi", SourceProtocol.ownPlatformOf(MusicPlatform.BILIBILI))
+        assertEquals("fanqie", SourceProtocol.ownPlatformOf(MusicPlatform.FANQIE))
     }
 
     @Test

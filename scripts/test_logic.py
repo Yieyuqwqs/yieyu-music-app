@@ -1140,8 +1140,10 @@ class GatewayProtocolTest(unittest.TestCase):
         src = src_of(SOURCE_PROTOCOL_KT)
         for word in ('"wy"', '"kg"', '"kw"'):
             self.assertIn(word, src)
-        self.assertNotIn('"tx"', src)  # lx-source-next 无 QQ 映射
         self.assertNotIn('"wyy"', src)
+        # 内置自有服务全平台码与自定义 lx 口径分开，只对内置发送
+        self.assertIn("fun ownPlatformOf", src)
+        self.assertIn('MusicPlatform.QQ -> "tx"', src)
         self.assertIn("无 QQ/汽水映射，不编造", src)
 
     def test_success_codes(self):
@@ -2202,7 +2204,7 @@ class P0WiringTest(unittest.TestCase):
         self.assertNotIn("QQ", LX_PLATFORM)
         self.assertNotIn("QISHUI", LX_PLATFORM)
         self.assertEqual(EXTERNAL_GATEWAY_PLATFORM, {"NETEASE", "KUWO", "KUGOU"})
-        self.assertNotIn("MusicPlatform.QISHUI ->", src_of(SOURCE_PROTOCOL_KT))
+        self.assertIn('MusicPlatform.QISHUI -> "qishui"', src_of(SOURCE_PROTOCOL_KT))
         self.assertIn("夜雨解析", src_of(RESOLVE_KT))
 
     def test_gateway_lane_uncapped_old_path(self):
