@@ -538,7 +538,7 @@ class SettingsViewModel @Inject constructor(
                             MusicPlatform.NETEASE,
                             found.id,
                             AudioQuality.HIGH,
-                            found.title,
+                            found.name,
                             found.artist,
                             found.durationMs / 1000L,
                         )
