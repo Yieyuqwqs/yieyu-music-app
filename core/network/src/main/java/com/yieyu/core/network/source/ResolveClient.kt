@@ -63,7 +63,11 @@ class ResolveClient internal constructor(
         settings: RemoteApiSettings,
         accountStore: PlatformAccountStore,
         directResolver: DirectPlayResolver,
-    ) : this(client, json, settings, accountStore, directResolver)
+    ) : this(
+        client, json, settings,
+        accountStore as PlatformAccountStore?,
+        directResolver as DirectPlayResolver?,
+    )
 
     // 内嵌平台请求走 PlatformHttp：个人登录 cookie 按域名白名单注入
     private val platformHttp = PlatformHttp(
