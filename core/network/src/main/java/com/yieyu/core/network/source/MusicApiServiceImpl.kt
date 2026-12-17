@@ -154,11 +154,30 @@ class MusicApiServiceImpl @Inject constructor(
         songId: String,
         quality: String,
         source: MusicPlatform,
+    ): PlayUrlResponseEntity = getPlayUrl(songId, quality, source, "", "", 0L)
+
+    override suspend fun getPlayUrl(song: Song, quality: String): PlayUrlResponseEntity =
+        getPlayUrl(
+            song.id,
+            quality,
+            song.source,
+            song.title,
+            song.artist,
+            song.durationMs / 1000L,
+        )
+
+    private suspend fun getPlayUrl(
+        songId: String,
+        quality: String,
+        source: MusicPlatform,
+        title: String,
+        artist: String,
+        durationSec: Long,
     ): PlayUrlResponseEntity {
         val requested = AudioQuality.entries.firstOrNull { it.apiValue == quality } ?: AudioQuality.HIGH
         return try {
             // 用「歌自己的平台」，不是全局设置里的当前平台
-            val resolved = resolver.resolve(source, songId, requested)
+            val resolved = resolver.resolve(source, songId, requested, title, artist, durationSec)
             // 汽水网关直链实测是 CENC 加密：交给播放器只会解码失败，如实拒绝
             resolved.takeIf { source == MusicPlatform.QISHUI && it.encrypted }
                 ?.let {

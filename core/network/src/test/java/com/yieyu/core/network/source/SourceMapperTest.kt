@@ -481,6 +481,27 @@ class SourceMapperTest {
     }
 
     @Test
+    fun lxMetadataUrl_encodesAndSkipsEmpty() {
+        assertEquals(
+            "http://h/api/v0/url/wy/1/master?title=%E5%B1%B1%E4%B8%98%20%26%20Live&artist=%E6%9D%8E%E5%AE%97%E7%9B%9B&duration=406",
+            SourceProtocol.lxMetadataUrl(
+                "http://h/api/v0/url/wy/1/master",
+                " 山丘 & Live ",
+                "李宗盛",
+                406L,
+            ),
+        )
+        assertEquals(
+            "http://h/api/v0/url/wy/1/master",
+            SourceProtocol.lxMetadataUrl("http://h/api/v0/url/wy/1/master", " ", "", 0L),
+        )
+        assertEquals(
+            "http://h/api/v0/url/wy/1/master?x=1&title=A%2BB",
+            SourceProtocol.lxMetadataUrl("http://h/api/v0/url/wy/1/master?x=1", "A+B", "", -1L),
+        )
+    }
+
+    @Test
     fun normalizeBase_localGatewayKept() {
         assertEquals(
             "http://127.0.0.1:1101",

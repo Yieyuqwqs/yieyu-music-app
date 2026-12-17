@@ -170,6 +170,34 @@ class ResolveClientTest {
     }
 
     @Test
+    fun lxRequest_carriesCrossSourceMetadata(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        client(
+            FakeSettings(
+                "http://127.0.0.1:1101",
+                key = "user-key",
+                customized = true,
+                inQuery = true,
+            ),
+            gateway,
+        ).resolve(
+            MusicPlatform.NETEASE,
+            "26598946",
+            AudioQuality.MASTER,
+            title = "山丘",
+            artist = "李宗盛",
+            durationSec = 406L,
+        )
+        assertEquals(1, gateway.requests.size)
+        val url = gateway.requests[0].url
+        assertEquals("山丘", url.queryParameter("title"))
+        assertEquals("李宗盛", url.queryParameter("artist"))
+        assertEquals("406", url.queryParameter("duration"))
+        assertEquals("user-key", url.queryParameter("key"))
+        assertTrue(url.encodedQuery.orEmpty().contains("title=%E5%B1%B1%E4%B8%98"))
+    }
+
+    @Test
     fun customAddress_relativeProxyData_resolvedAgainstBase(): Unit = runBlocking {
         val gateway = RecordingGateway { request, _ ->
             jsonResponse(

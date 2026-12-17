@@ -116,10 +116,26 @@ object SourceProtocol {
     fun lxKeyUrl(url: String, apiKey: String, keyInQuery: Boolean): String =
         apiKey.trim().takeIf { it.isNotEmpty() && keyInQuery }?.let { key ->
             val separator = "&".takeIf { url.contains('?') } ?: "?"
-            val encoded = java.net.URLEncoder.encode(key, "UTF-8")
-                .replace("+", "%20")
+            val encoded = encodeQuery(key)
             "$url${separator}key=$encoded"
         } ?: url
+
+    /** 跨源严格匹配元数据只随夜雨解析 LX 请求走；空字段不拼，避免服务端拿空值猜歌。 */
+    fun lxMetadataUrl(
+        url: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+    ): String = listOfNotNull(
+        title.trim().takeIf { it.isNotEmpty() }?.let { "title=${encodeQuery(it)}" },
+        artist.trim().takeIf { it.isNotEmpty() }?.let { "artist=${encodeQuery(it)}" },
+        durationSec.takeIf { it > 0L }?.let { "duration=$it" },
+    ).takeIf { it.isNotEmpty() }?.let { parts ->
+        url + ("&".takeIf { url.contains('?') } ?: "?") + parts.joinToString("&")
+    } ?: url
+
+    private fun encodeQuery(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     // ------------------------------------------------------------ 瞬时失败
 

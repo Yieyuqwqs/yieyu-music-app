@@ -534,7 +534,14 @@ class SettingsViewModel @Inject constructor(
                 // 2) 取链 + 3) 直链可播
                 val chainText = sample?.let { found ->
                     catching {
-                        val resolved = resolver.resolve(MusicPlatform.NETEASE, found.id, AudioQuality.HIGH)
+                        val resolved = resolver.resolve(
+                            MusicPlatform.NETEASE,
+                            found.id,
+                            AudioQuality.HIGH,
+                            found.name.orEmpty(),
+                            found.artists.joinToString("/") { it.name.orEmpty() },
+                            found.durationMs / 1000L,
+                        )
                         val head = "✓ 取链（${resolved.quality.apiValue}" +
                             "·加密".takeIf { resolved.encrypted }.orEmpty() + "）"
                         "$head · ${resolver.probeStream(resolved.url)}"

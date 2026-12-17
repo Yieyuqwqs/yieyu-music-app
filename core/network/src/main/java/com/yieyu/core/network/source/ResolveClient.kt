@@ -97,10 +97,13 @@ class ResolveClient @Inject constructor(
         platform: MusicPlatform,
         songId: String,
         quality: AudioQuality,
+        title: String = "",
+        artist: String = "",
+        durationSec: Long = 0L,
     ): ResolvedPlay {
         // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
         val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
-        return resolveByLxSource(base, platform, songId, quality)
+        return resolveByLxSource(base, platform, songId, quality, title, artist, durationSec)
     }
 
     /** 降档梯子（外部 LX）：串行逐档试，完整明文首链即停，加密与试听只作兜底。 */
@@ -157,6 +160,9 @@ class ResolveClient @Inject constructor(
         platform: MusicPlatform,
         songId: String,
         quality: AudioQuality,
+        title: String,
+        artist: String,
+        durationSec: Long,
     ): ResolvedPlay {
         val code = SourceProtocol.lxPlatformOf(platform)
             ?: throw SourceError(
@@ -169,7 +175,12 @@ class ResolveClient @Inject constructor(
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
             val body = getJson(
-                SourceProtocol.lxUrl(base, SensitiveStrings.lxUrlPath + "$code/${encode(id)}/$word"),
+                SourceProtocol.lxMetadataUrl(
+                    SourceProtocol.lxUrl(base, SensitiveStrings.lxUrlPath + "$code/${encode(id)}/$word"),
+                    title,
+                    artist,
+                    durationSec,
+                ),
             )
             val code2 = body.int("code")
             if (!SourceProtocol.isSuccess(code2)) {

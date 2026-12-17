@@ -348,7 +348,14 @@ class DownloadManager @Inject constructor(
                 directError = e.message
                 null
             }
-            direct ?: resolver.resolve(task.song.source, task.song.id, task.quality)
+            direct ?: resolver.resolve(
+                task.song.source,
+                task.song.id,
+                task.quality,
+                task.song.title,
+                task.song.artist,
+                task.song.durationMs / 1000L,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
