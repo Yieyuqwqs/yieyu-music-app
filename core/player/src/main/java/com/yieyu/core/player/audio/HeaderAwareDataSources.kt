@@ -287,7 +287,11 @@ internal class HeaderInjectingDataSource(
 
 object HeaderAwareDataSources {
 
-    private val DEFAULT_USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
+    // lazy：UA 是敏感串要 native 解密，解密入口 app 启动才注入；
+    // object 初始化期急解会在无 app 的进程（仪器测试）毒化整个类，首次拉流再解
+    private val DEFAULT_USER_AGENT: String by lazy {
+        com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
+    }
 
     /** 共享请求头登记表：DataSource 实例随媒体源重建，旧头要跨实例保留 */
     private val sharedHeaderRegistry = HeaderRegistry()

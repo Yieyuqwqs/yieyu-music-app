@@ -273,7 +273,8 @@ class PlatformHttp(
         private const val CALL_TIMEOUT_MS = 10_000L
         private const val READ_CHUNK = 32L * 1024
         private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
-        val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
+        // lazy：同 HeaderAwareDataSources，类初始化期不急解密敏感串
+        val USER_AGENT: String by lazy { com.yieyu.core.domain.util.HttpDefaults.USER_AGENT }
 
         /** 容忍 JSONP 包裹（callback({...})）与首尾空白 */
         fun parseJsonObject(text: String, json: Json): JsonObject? {

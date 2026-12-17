@@ -2209,6 +2209,9 @@ class ComposeE2eWiringTest(unittest.TestCase):
                    "playback/WeakNetworkSkipE2eTest.kt")
         self.assertIn("HeaderAwareDataSources.create", weak)
         self.assertIn("ServerSocket", weak)
+        # 拉流默认 UA 是敏感串：仪器测试无 MusicApp 注入解密入口必须自己注入，
+        # 摘掉这行 688/689 三条 WeakNetwork 又会在 setUp 抛「解密入口未注入」
+        self.assertIn("SensitiveStrings.decryptProvider =", weak)
 
     def test_compose_test_deps_and_runner(self):
         catalog = src_of(ROOT / "gradle/libs.versions.toml")

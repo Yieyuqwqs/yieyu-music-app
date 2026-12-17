@@ -8,7 +8,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
+import com.yieyu.core.nativebridge.NativeSecurity
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -34,8 +36,9 @@ class WeakNetworkSkipE2eTest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private lateinit var context: Context
-    private lateinit var server: FakeAudioServer
-    private lateinit var player: ExoPlayer
+    // 可空而非 lateinit：setUp 中途失败时 tearDown 不许再抛 lateinit 把真根因盖掉
+    private var server: FakeAudioServer? = null
+    private var player: ExoPlayer? = null
     private val errors = CopyOnWriteArrayList<Int>()
 
     private data class Snapshot(
@@ -46,6 +49,9 @@ class WeakNetworkSkipE2eTest {
 
     @Before
     fun setUp() {
+        // 拉流默认 UA 是敏感串、要 native 解密；仪器测试没有 MusicApp 注入解密入口，
+        // 不注入则 HeaderAwareDataSources 首次拉流就抛「解密入口未注入」（688/689 三条红根因）
+        SensitiveStrings.decryptProvider = { NativeSecurity.unseal(it) }
         context = instrumentation.targetContext
         server = FakeAudioServer(wavBytes()).also { it.start() }
         instrumentation.runOnMainSync {
@@ -61,7 +67,7 @@ class WeakNetworkSkipE2eTest {
                     ),
                 )
                 .build()
-            player.addListener(object : Media3Player.Listener {
+            player?.addListener(object : Media3Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     errors += error.errorCode
                 }
@@ -71,25 +77,31 @@ class WeakNetworkSkipE2eTest {
 
     @After
     fun tearDown() {
-        instrumentation.runOnMainSync { player.release() }
-        server.close()
+        player?.let { built -> instrumentation.runOnMainSync { built.release() } }
+        server?.close()
     }
 
+    private fun fakeServer(): FakeAudioServer =
+        requireNotNull(server) { "setUp 没建好假服务器" }
+
     private fun play(path: String) {
+        val built = requireNotNull(player) { "setUp 没建好 player" }
+        val fake = requireNotNull(server) { "setUp 没建好假服务器" }
         instrumentation.runOnMainSync {
-            player.setMediaItem(MediaItem.fromUri(server.url(path)))
-            player.prepare()
-            player.play()
+            built.setMediaItem(MediaItem.fromUri(fake.url(path)))
+            built.prepare()
+            built.play()
         }
     }
 
     private fun snapshot(): Snapshot {
+        val built = requireNotNull(player) { "setUp 没建好 player" }
         lateinit var snap: Snapshot
         instrumentation.runOnMainSync {
             snap = Snapshot(
-                state = player.playbackState,
-                bufferedMs = player.bufferedPosition,
-                uri = player.currentMediaItem?.localConfiguration?.uri?.toString(),
+                state = built.playbackState,
+                bufferedMs = built.bufferedPosition,
+                uri = built.currentMediaItem?.localConfiguration?.uri?.toString(),
             )
         }
         return snap
@@ -108,12 +120,12 @@ class WeakNetworkSkipE2eTest {
     /** 等假服务器真收到某路径的第 [atLeast] 个请求（状态等待，不靠 sleep 猜） */
     private fun awaitHit(path: String, atLeast: Int) {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline && server.hits(path) < atLeast) {
+        while (System.currentTimeMillis() < deadline && fakeServer().hits(path) < atLeast) {
             Thread.sleep(POLL_MS)
         }
         assertTrue(
-            "假服务器没收到 $path 第 $atLeast 个请求，实际 ${server.hits(path)}，错误 $errors",
-            server.hits(path) >= atLeast,
+            "假服务器没收到 $path 第 $atLeast 个请求，实际 ${fakeServer().hits(path)}，错误 $errors",
+            fakeServer().hits(path) >= atLeast,
         )
     }
 
@@ -143,8 +155,8 @@ class WeakNetworkSkipE2eTest {
         // 中途断流 + 续传 416：不可重试，诚实报错，不无限转圈
         await("断流报错", ERROR_TIMEOUT_MS) { errors.isNotEmpty() }
         assertTrue(
-            "断流应走过续传重试，/broken 命中 ${server.hits("/broken.wav")}",
-            server.hits("/broken.wav") >= 2,
+            "断流应走过续传重试，/broken 命中 ${fakeServer().hits("/broken.wav")}",
+            fakeServer().hits("/broken.wav") >= 2,
         )
         val errorCount = errors.size
 
@@ -160,14 +172,14 @@ class WeakNetworkSkipE2eTest {
         // 每切一首等服务器真收到请求再切下一首：快切压力在，
         // 时序由命中计数钉住，不靠固定 sleep 猜加载进度
         listOf("/slow.wav", "/good.wav", "/slow.wav", "/good.wav").forEach { path ->
-            val baseline = server.hits(path)
+            val baseline = fakeServer().hits(path)
             play(path)
             awaitHit(path, atLeast = baseline + 1)
         }
         await("连环快切落点", TIMEOUT_MS) {
             it.state == Media3Player.STATE_READY && it.uri?.endsWith("/good.wav") == true
         }
-        assertEquals(server.url("/good.wav"), snapshot().uri)
+        assertEquals(fakeServer().url("/good.wav"), snapshot().uri)
         assertTrue("连环快切不该报错，实际 $errors", errors.isEmpty())
     }
 
