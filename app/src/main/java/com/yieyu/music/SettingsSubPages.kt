@@ -987,7 +987,7 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
                 SettingsTechField(
                     label = "API URL（自定义网关可选）",
                     value = state.baseUrl,
-                    placeholder = com.yieyu.core.domain.util.SensitiveStrings.publicGatewayBase,
+                    placeholder = "内置服务不用填，自定义网关再填",
                     onChange = viewModel::onBaseUrl,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
