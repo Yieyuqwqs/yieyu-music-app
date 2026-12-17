@@ -52,7 +52,7 @@ def check(name, ok, detail=""):
 # ---------------------------------------------------------------- A 网关
 
 FAKE_MP3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 16384
-LX_CODE = {"NETEASE": "wy", "KUWO": "kw"}  # 默认网关打头的平台
+LX_CODE = {"NETEASE": "wy", "KUWO": "kw"}  # 默认只走网关的平台
 
 
 class MockGateway(BaseHTTPRequestHandler):
@@ -121,7 +121,7 @@ def simulate_gateway():
     try:
         for platform, code in LX_CODE.items():
             plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)
-            check(f"{platform} 默认网关打头脚本兜底", plan == ["GATEWAY", "CUSTOM"], f"plan={plan}")
+            check(f"{platform} 默认只走网关单通道不串", plan == ["GATEWAY"], f"plan={plan}")
             before = len(MockGateway.requests)
             started = time.perf_counter()
             status, body = http_get(f"{base}/api/v0/url/{code}/song1/flac")
@@ -147,11 +147,11 @@ def simulate_gateway():
         check("占位音频解析后仍被拒（不洗白）",
               url is not None and logic.is_error_placeholder(url), f"url={url}")
 
-        # QQ/酷狗原本靠直连能听：默认直连打头，网关/脚本串行随后
+        # QQ/酷狗默认启用网关只走网关，失败也不串直连/脚本
         for platform in ("QQ", "KUGOU"):
             plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)
-            check(f"{platform} 默认直连打头网关脚本随后",
-                  plan == ["DIRECT", "GATEWAY", "CUSTOM"], f"plan={plan}")
+            check(f"{platform} 默认只走网关单通道不串",
+                  plan == ["GATEWAY"], f"plan={plan}")
         # 网关无映射/加密的平台默认不打网关（能放的接着用原链）
         for platform in ("QISHUI", "BILIBILI", "JOOX"):
             plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)

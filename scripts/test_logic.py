@@ -1942,8 +1942,16 @@ class InventoryFloorTest(unittest.TestCase):
         src = src_of(WORKFLOW_YML)
         for job in ("compile", "release", "native", "test"):
             self.assertIn(f"\n  {job}:", src)
-        # 审计不加缓存（夜雨拍板：审计的别加容易崩）：preflight 步骤前无 cache 恢复审计产物
+        # 出包步缓存、审计不缓存（夜雨拍板）：compile/release 两出包
+        # job 传 cache-scope，setup 只在出包时恢复 build cache/.cxx；
+        # test/native 审计 job 不传 scope，审计产物绝不缓存恢复
+        self.assertIn("cache-scope: compile", src)
+        self.assertIn("cache-scope: release", src)
+        self.assertEqual(src.count("cache-scope:"), 2)
+        setup = src_of(ROOT / ".github/actions/setup/action.yml")
+        self.assertIn("inputs.cache-scope != 'none'", setup)
         self.assertNotIn("selfcheck-cache", src)
+        self.assertNotIn("audit-cache", src)
         self.assertEqual(src.count("python3 scripts/test_logic.py"), 2)
         self.assertEqual(src.count("sh scripts/preflight.sh"), 2)
 
