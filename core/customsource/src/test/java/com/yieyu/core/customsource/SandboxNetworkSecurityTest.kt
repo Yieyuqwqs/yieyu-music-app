@@ -369,12 +369,12 @@ class CustomSourceResolverFallbackTest {
     }
 
     @Test
-    fun resolve_publicHttpUpgradedWithCleartextFallback() = runBlocking {
+    fun resolve_publicHttpKeptAsIsGold() = runBlocking {
         val dir = Files.createTempDirectory("resolver-http-upgrade").toFile()
         try {
             val http = MockHttp { SandboxResponse(200, "OK", emptyMap(), "{}") }
             val store = CustomSourceStore(dir, http)
-            // 真机形态：脚本回网易云 m8 明文直链，与网关同口径升级
+            // 金标：脚本只收 URL 原样交播放器，不升 https
             store.importScript(
                 scriptReturning(
                     "明文源",
@@ -383,8 +383,8 @@ class CustomSourceResolverFallbackTest {
                 ),
             )
             val playUrl = CustomSourceResolver(store, http).resolve(song, AudioQuality.HIGH)!!
-            assertEquals("https://m8.music.126.net/abc/song.mp3", playUrl.url)
-            assertEquals("http://m8.music.126.net/abc/song.mp3", playUrl.fallbackUrl)
+            assertEquals("http://m8.music.126.net/abc/song.mp3", playUrl.url)
+            assertNull(playUrl.fallbackUrl)
         } finally {
             dir.deleteRecursively()
         }

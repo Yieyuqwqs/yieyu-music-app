@@ -350,7 +350,7 @@ class ResolveClientTest {
     }
 
     @Test
-    fun lxEkey_carriedAndMarksEncryptedFallback(): Unit = runBlocking {
+    fun lxEkey_ignoredEncryptedFalseGold(): Unit = runBlocking {
         val gateway = RecordingGateway { request, _ ->
             jsonResponse(
                 request,
@@ -360,7 +360,9 @@ class ResolveClientTest {
         val resolved = client(
             FakeSettings("http://127.0.0.1:1101", customized = true), gateway,
         ).resolve(MusicPlatform.QQ, "mid123", AudioQuality.STANDARD)
-        assertEquals("lx-key", resolved.ekey)
-        assertTrue(resolved.encrypted)
+        // 金标：LX 首档直交，encrypted 写死 false，不认 ekey
+        assertEquals("https://cdn.example.com/a.m4a", resolved.url)
+        assertNull(resolved.ekey)
+        assertFalse(resolved.encrypted)
     }
 }
