@@ -56,6 +56,7 @@ object SourceProtocol {
         factoryBase: String,
         legacyBase: String,
         publicBase: String,
+        legacyPublicBase: String,
         publicToken: String,
         storedApiKey: String?,
         hasCompanionConfig: Boolean,
@@ -65,6 +66,7 @@ object SourceProtocol {
             explicitSaved,
             factoryBase,
             legacyBase,
+            legacyPublicBase,
             hasCompanionConfig,
         )
         return listOf(
@@ -95,13 +97,19 @@ object SourceProtocol {
         explicitSaved: Boolean,
         defaultBase: String,
         legacyFactoryBase: String,
+        legacyPublicBase: String,
         hasExplicitCompanionConfig: Boolean,
     ): Boolean {
         val stored = normalizeBase(storedBase.orEmpty())
         return stored.isNotBlank() &&
             stored != normalizeBase(defaultBase) &&
-            (stored != normalizeBase(legacyFactoryBase) ||
-                explicitSaved || hasExplicitCompanionConfig)
+            when (stored) {
+                // 域名版内置预填被备案拦截，迁回 IP；带配套凭据的是亲手自定义
+                normalizeBase(legacyPublicBase) -> hasExplicitCompanionConfig
+                normalizeBase(legacyFactoryBase) ->
+                    explicitSaved || hasExplicitCompanionConfig
+                else -> true
+            }
     }
 
     // ------------------------------------------------------------ LX 密钥发送

@@ -120,6 +120,7 @@ internal fun SettingsPageContent(
         SettingsPage.THEME -> ThemePage()
         SettingsPage.INTERFACE -> InterfacePage(onNavigate)
         SettingsPage.PLAYBACK -> PlaybackPage(state, viewModel)
+        SettingsPage.LISTEN_TOGETHER -> ListenTogetherBody()
         SettingsPage.USB_DAC_DSD -> UsbDacDsdPage()
         SettingsPage.PLAYER -> PlayerPage()
         SettingsPage.LYRIC_APP -> LyricAppPage(onNavigate)

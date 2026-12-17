@@ -27,6 +27,8 @@ class SettingsBatchTest {
         assertTrue(keywordsOf(SettingsPage.RESOLVER).contains("内置服务"))
         assertTrue(keywordsOf(SettingsPage.RESOLVER).contains("自定义网关"))
         assertTrue(keywordsOf(SettingsPage.BACKUP).contains("导入"))
+        assertTrue(keywordsOf(SettingsPage.LISTEN_TOGETHER).contains("一起听歌"))
+        assertTrue(keywordsOf(SettingsPage.LISTEN_TOGETHER).contains("房间码"))
     }
 
     @Test

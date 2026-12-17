@@ -42,6 +42,7 @@ class RemoteApiSettingsImpl @Inject constructor(
             factoryBase = ExternalStrings.baseUrl,
             legacyBase = LEGACY_LOOPBACK_BASE,
             publicBase = DEFAULT_BASE_URL,
+            legacyPublicBase = LEGACY_DOMAIN_BASE_URL,
             publicToken = DEFAULT_API_KEY,
             storedApiKey = prefs.contains(KEY_API_KEY).takeIf { it }
                 ?.let { cleanCredential(prefs.getString(KEY_API_KEY, null).orEmpty()) },
@@ -195,6 +196,9 @@ class RemoteApiSettingsImpl @Inject constructor(
 
         /** 旧版出厂预填与凭据型自定义配置的原配对地址 */
         val LEGACY_LOOPBACK_BASE: String get() = SensitiveStrings.legacyLoopbackGateway
+
+        val LEGACY_DOMAIN_BASE_URL: String get() =
+            SensitiveStrings.legacyDomainGatewayBase
 
         const val MAX_CREDENTIAL_LENGTH = 1024
         val HEADER_TOKEN_CHARS: Set<Char> =

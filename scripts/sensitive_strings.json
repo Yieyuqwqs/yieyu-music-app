@@ -106,6 +106,10 @@
    "value": "http://47.93.170.110:8080"
   },
   {
+   "name": "legacyDomainGatewayBase",
+   "value": "http://www.yieyu.bond:8080"
+  },
+  {
    "name": "publicGatewayToken",
    "value": "bzv13ikh1YU2lwexjverzMDG"
   },

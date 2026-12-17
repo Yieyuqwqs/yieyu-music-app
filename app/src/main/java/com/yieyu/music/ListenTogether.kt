@@ -108,7 +108,7 @@ class ListenTogetherViewModel @Inject constructor(
         _state.update { it.copy(busy = true, message = "连接中") }
         viewModelScope.launch {
             runCatching {
-                syncClock()
+                runCatching { syncClock() }
                 val body = JSONObject().put("name", name.trim().takeUnless(String::isBlank) ?: "夜雨")
                 val json = post(path, body, auth = false)
                 val room = ListenRoomState(
@@ -292,7 +292,9 @@ class ListenTogetherViewModel @Inject constructor(
         }
 
     private fun readText(conn: HttpURLConnection): String {
-        val stream = listOf(conn.inputStream, conn.errorStream)[(conn.responseCode >= 400).compareTo(false)]
+        val stream = listOf({ conn.inputStream }, { conn.errorStream })[
+            (conn.responseCode >= 400).compareTo(false)
+        ]()
         val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         return text.takeUnless { conn.responseCode >= 400 }
             ?: error("HTTP ${conn.responseCode}")
@@ -305,13 +307,7 @@ class ListenTogetherViewModel @Inject constructor(
 }
 
 @Composable
-fun ListenTogetherRoute(
-    onBack: () -> Unit,
-    viewModel: ListenTogetherViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
-) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    var name by remember { mutableStateOf("夜雨") }
-    var code by remember { mutableStateOf("") }
+fun ListenTogetherRoute(onBack: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -320,6 +316,18 @@ fun ListenTogetherRoute(
             Text("一起听歌", style = MaterialTheme.typography.headlineMedium)
             OutlinedButton(onClick = onBack) { Text("返回") }
         }
+        ListenTogetherBody()
+    }
+}
+
+@Composable
+internal fun ListenTogetherBody(
+    viewModel: ListenTogetherViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var name by remember { mutableStateOf("夜雨") }
+    var code by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(state.message)
         state.roomCode.takeUnless(String::isBlank)?.let { roomCode ->
             Text("房间码 $roomCode", style = MaterialTheme.typography.headlineSmall)

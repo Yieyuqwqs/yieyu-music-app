@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -88,6 +89,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     THEME("主题与背景", "Theme & background"),
     INTERFACE("界面与交互", "Interface & gestures"),
     PLAYBACK("播放设置", "Playback"),
+    LISTEN_TOGETHER("一起听歌", "Listen together"),
     USB_DAC_DSD("USB DAC 与 DSD", "USB DAC & DSD"),
     PLAYER("播放器", "Player"),
     LYRIC_APP("APP内歌词", "In-app lyrics"),
@@ -170,6 +172,12 @@ internal val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 "",
                 "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 空气感 均衡 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
                 Icons.Filled.PlayCircle,
+            ),
+            SettingsEntry(
+                SettingsPage.LISTEN_TOGETHER,
+                "",
+                "一起听歌 一起听 房间码 建房间 加入房间 共享队列 同步播放",
+                Icons.Filled.Headphones,
             ),
             SettingsEntry(
                 SettingsPage.STEM,

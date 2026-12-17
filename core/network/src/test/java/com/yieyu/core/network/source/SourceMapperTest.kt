@@ -286,6 +286,7 @@ class SourceMapperTest {
                 explicitSaved = true,
                 defaultBase = "https://c.wwwweb.top",
                 legacyFactoryBase = "http://127.0.0.1:1101",
+                legacyPublicBase = "http://www.yieyu.bond:8080",
                 hasExplicitCompanionConfig = true,
             ),
         )
@@ -295,6 +296,7 @@ class SourceMapperTest {
                 explicitSaved = true,
                 defaultBase = "https://c.wwwweb.top",
                 legacyFactoryBase = "http://127.0.0.1:1101",
+                legacyPublicBase = "http://www.yieyu.bond:8080",
                 hasExplicitCompanionConfig = false,
             ),
         )
@@ -304,6 +306,7 @@ class SourceMapperTest {
                 explicitSaved = false,
                 defaultBase = "https://c.wwwweb.top",
                 legacyFactoryBase = "http://127.0.0.1:1101",
+                legacyPublicBase = "http://www.yieyu.bond:8080",
                 hasExplicitCompanionConfig = false,
             ),
         )
@@ -320,7 +323,10 @@ class SourceMapperTest {
             stored: String?,
             explicit: Boolean = false,
             companion: Boolean = false,
-        ) = SourceProtocol.isCustomizedGateway(stored, explicit, default, legacy, companion)
+        ) = SourceProtocol.isCustomizedGateway(
+            stored, explicit, default, legacy,
+            "http://www.yieyu.bond:8080", companion,
+        )
 
         // 新版本显式保存本地网关：算自定义（哪怕没配 KEY、没开明文开关）
         assertTrue(customized(legacy, explicit = true))
@@ -368,6 +374,7 @@ class SourceMapperTest {
             factoryBase = "https://c.wwwweb.top",
             legacyBase = "http://127.0.0.1:1101",
             publicBase = "http://47.93.170.110:8080",
+            legacyPublicBase = "http://www.yieyu.bond:8080",
             publicToken = "public-token",
             storedApiKey = storedApiKey,
             hasCompanionConfig = companion,
@@ -387,6 +394,9 @@ class SourceMapperTest {
 
         val savedBlank = select("", storedApiKey = "")
         assertEquals(fresh, savedBlank)
+
+        val domainPrefill = select("http://www.yieyu.bond:8080", explicitSaved = true)
+        assertEquals(fresh, domainPrefill)
     }
 
     @Test
@@ -402,6 +412,7 @@ class SourceMapperTest {
             factoryBase = "https://c.wwwweb.top",
             legacyBase = "http://127.0.0.1:1101",
             publicBase = "http://47.93.170.110:8080",
+            legacyPublicBase = "http://www.yieyu.bond:8080",
             publicToken = "public-token",
             storedApiKey = storedApiKey,
             hasCompanionConfig = companion,
@@ -435,6 +446,15 @@ class SourceMapperTest {
         assertEquals("https://gateway.example.com", customBlankKey.baseUrl)
         assertEquals("", customBlankKey.apiKey)
         assertTrue(customBlankKey.customized)
+
+        val domainWithCompanion = select(
+            "http://www.yieyu.bond:8080",
+            explicitSaved = true,
+            storedApiKey = "user-key",
+            companion = true,
+        )
+        assertEquals("http://www.yieyu.bond:8080", domainWithCompanion.baseUrl)
+        assertTrue(domainWithCompanion.customized)
 
         val credentialOnly = select(
             null,
