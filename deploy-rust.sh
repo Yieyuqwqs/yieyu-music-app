@@ -5,7 +5,7 @@ mkdir -p /opt/yieyu-music-rust-api
 ok=""
 for base in "https://gh-proxy.com/https://raw.githubusercontent.com" "https://ghfast.top/https://raw.githubusercontent.com" "https://raw.githubusercontent.com"; do
   echo "try $base"
-  if curl -fsSL --connect-timeout 15 --max-time 180 -o /tmp/rust.b64 "$base/Yieyuqwqs/yieyu-music-app/tmp-rust-bin/yieyu-music-rust-api.b64"; then ok=1; break; fi
+  if curl -fsSL --connect-timeout 15 --max-time 180 -o /tmp/rust.b64 "$base/Yieyuqwqs/yieyu-music-app/tmp-rust-bin/yieyu-music-rust-api-v2.b64"; then ok=1; break; fi
 done
 [ -n "$ok" ] || { echo DOWNLOAD_FAIL; exit 1; }
 base64 -d /tmp/rust.b64 > /opt/yieyu-music-rust-api/bin.tmp
