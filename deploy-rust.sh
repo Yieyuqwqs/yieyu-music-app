@@ -6,10 +6,10 @@ mkdir -p /opt/yieyu-music-rust-api
 got=""
 for host in gh-proxy.com ghfast.top; do
   echo "try $host"
-  if curl -fL --connect-timeout 15 --max-time 300 -o /tmp/yieyu.b64 "https://$host/https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/tmp-rust-bin/yieyu-music-rust-api.b64"; then got=1; break; fi
+  if curl -fL --connect-timeout 15 --max-time 300 -o /tmp/yieyu.b64 "https://$host/https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/2bfcf18f55b80355de596c831a01bae5e15d119b/yieyu-music-rust-api.b64"; then got=1; break; fi
 done
 if [ -z "$got" ]; then
-  curl -fL --connect-timeout 15 --max-time 300 -o /tmp/yieyu.b64 "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/tmp-rust-bin/yieyu-music-rust-api.b64"
+  curl -fL --connect-timeout 15 --max-time 300 -o /tmp/yieyu.b64 "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/2bfcf18f55b80355de596c831a01bae5e15d119b/yieyu-music-rust-api.b64"
 fi
 base64 -d /tmp/yieyu.b64 > /opt/yieyu-music-rust-api/bin.tmp
 echo "$SHA  /opt/yieyu-music-rust-api/bin.tmp" | sha256sum -c -
