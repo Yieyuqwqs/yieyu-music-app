@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-SHA="d048b0b200f4ca9716dc9e3439ccb918077f6a60ff9caef3374c19fc1132dd4f"
+SHA="440353968136191b18fd366fc1c1212e78fc987b64f84d3e1806cca90adb3f68"
 mkdir -p /opt/yieyu-music-rust-api
 ok=""
 for base in "https://gh-proxy.com/https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/tmp-rust-bin" "https://ghfast.top/https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/tmp-rust-bin" "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/tmp-rust-bin"; do
@@ -35,17 +35,15 @@ systemctl restart yieyu-music-rust-api
 sleep 1
 curl -s http://127.0.0.1:18083/yieyu/v1/health; echo
 TOKEN=$(grep PUBLIC_TOKEN /etc/yieyu-music-rust-api.env | cut -d= -f2)
-# 验收歌换《小幸运》3343236872（fee=0 且 privilege pl>0 真可播）；旧验收歌本身无版权 pl=0
-curl -s -X POST http://127.0.0.1:18083/yieyu/v1/resolve -H "x-yieyu-key: $TOKEN" -H 'Content-Type: application/json' -d '{"platform":"netease","track_id":"3343236872","quality":"studio"}' > /tmp/yieyu-free.json
-cat /tmp/yieyu-free.json; echo
-URL=$(python3 -c "import json;print(json.load(open('/tmp/yieyu-free.json')).get('stream',{}).get('url',''))")
+echo "== kuwo 477212418"
+curl -s -X POST http://127.0.0.1:18083/yieyu/v1/resolve -H "x-yieyu-key: $TOKEN" -H 'Content-Type: application/json' -d '{"platform":"kuwo","track_id":"477212418","quality":"studio","duration_seconds":206}' > /tmp/yieyu-kuwo.json
+cat /tmp/yieyu-kuwo.json; echo
+URL=$(python3 -c "import json;print(json.load(open('/tmp/yieyu-kuwo.json')).get('stream',{}).get('url',''))")
 if [ -n "$URL" ]; then
-  curl -s -D - -o /tmp/yieyu-head.bin -H 'Range: bytes=0-65535' -H 'Referer: https://music.163.com/' "$URL" | head -8
+  curl -s -D - -o /tmp/yieyu-head.bin -H 'Range: bytes=0-65535' -H 'Referer: https://www.kuwo.cn/' "$URL" | head -8
   ls -l /tmp/yieyu-head.bin
-  od -A x -t x1z /tmp/yieyu-head.bin | head -3
-  echo MAX_FREE_BYTES_OK
+  echo MAX_KUWO_BYTES_OK
 else
-  echo MAX_FREE_NO_STREAM
+  echo MAX_KUWO_NO_STREAM
 fi
-echo "扫码页(手机浏览器打开,别截图这行): http://47.93.170.110:18083/yieyu/v1/accounts/netease/qr/page?key=$TOKEN"
 echo MAX_RUST_DEPLOY_OK
