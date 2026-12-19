@@ -35,6 +35,10 @@ for port in 8080 1101; do
     tr '\0' ' ' < "/proc/$pid/cmdline" > "$BK/cmdline-$port.txt" 2>/dev/null || true
     cp -a "/proc/$pid/environ" "$BK/environ-$port.bin" 2>/dev/null || true
     [ -f "$exe" ] && cp -a "$exe" "$BK/exe-$port-$(basename "$exe")" 2>/dev/null || true
+    case "$(basename "$exe")" in
+      *lxsrcs*|*lx-source*|*resolve*|*go-music*|*music-api*)
+        echo "$exe" >> "$BK/exe-remove-list.txt";;
+    esac
     if [ -d "$cwd" ] && [ "$cwd" != "/" ]; then
       tar --exclude='*.log' -czf "$BK/cwd-$port.tgz" -C "$(dirname "$cwd")" "$(basename "$cwd")" 2>/dev/null || true
     fi
@@ -66,6 +70,11 @@ for unit in $UNITS; do
   done
   echo "cp -a $BK/$unit /etc/systemd/system/$unit" >> "$BK/rollback.sh"
 done
+if [ -f "$BK/exe-remove-list.txt" ]; then
+  sort -u "$BK/exe-remove-list.txt" | while read -r f; do
+    echo "cp -a $BK/removed-$(basename "$f") $f" >> "$BK/rollback.sh"
+  done
+fi
 echo 'systemctl daemon-reload' >> "$BK/rollback.sh"
 for unit in $UNITS; do echo "systemctl enable --now $unit" >> "$BK/rollback.sh"; done
 chmod +x "$BK/rollback.sh"
@@ -89,6 +98,11 @@ for unit in $UNITS; do
 done
 systemctl daemon-reload
 systemctl reset-failed 2>/dev/null || true
+if [ -f "$BK/exe-remove-list.txt" ]; then
+  sort -u "$BK/exe-remove-list.txt" | while read -r f; do
+    if [ -f "$f" ]; then mv "$f" "$BK/removed-$(basename "$f")" && echo "已删旧二进制 $f 备份在 $BK/removed-$(basename "$f")"; fi
+  done
+fi
 crontab -l 2>/dev/null | grep -E 'lxsrcs|8080|1101' && echo "警告 crontab还有旧服务痕迹 手动看" || echo "crontab干净"
 
 # 复测 保留四口加旧8080已关
