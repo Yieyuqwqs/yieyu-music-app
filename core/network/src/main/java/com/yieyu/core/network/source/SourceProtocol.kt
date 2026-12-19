@@ -60,6 +60,7 @@ object SourceProtocol {
         publicToken: String,
         storedApiKey: String?,
         hasCompanionConfig: Boolean,
+        legacyPublicBases: Set<String> = emptySet(),
     ): GatewaySelection {
         val addressCustom = isCustomizedGateway(
             storedBase,
@@ -68,8 +69,15 @@ object SourceProtocol {
             legacyBase,
             legacyPublicBase,
             hasCompanionConfig,
+            legacyPublicBases,
         )
         return listOf(
+            GatewaySelection(
+                publicBase,
+                publicToken,
+                customized = false,
+                builtIn = true,
+            ) to (normalizeBase(storedBase.orEmpty()) == normalizeBase(publicBase)),
             GatewaySelection(
                 normalizeBase(storedBase.orEmpty()),
                 storedApiKey.orEmpty(),
@@ -99,6 +107,7 @@ object SourceProtocol {
         legacyFactoryBase: String,
         legacyPublicBase: String,
         hasExplicitCompanionConfig: Boolean,
+        legacyPublicBases: Set<String> = emptySet(),
     ): Boolean {
         val stored = normalizeBase(storedBase.orEmpty())
         return stored.isNotBlank() &&
@@ -106,6 +115,7 @@ object SourceProtocol {
             when (stored) {
                 // 域名版内置预填被备案拦截，迁回 IP；带配套凭据的是亲手自定义
                 normalizeBase(legacyPublicBase) -> hasExplicitCompanionConfig
+                in legacyPublicBases.map { normalizeBase(it) } -> hasExplicitCompanionConfig
                 normalizeBase(legacyFactoryBase) ->
                     explicitSaved || hasExplicitCompanionConfig
                 else -> true
@@ -300,13 +310,13 @@ object SourceProtocol {
         when (word?.trim()?.lowercase()) {
             // 与档位 apiValue 同名的词直接引用 apiValue，不再各写一份
             // lx-source-next 的 dolby/atmos/sky 是 VIP/SVIP 空间音频档，归最高档
-            "master", "zhenpin", "dolby", "atmos", "sky", AudioQuality.MASTER.apiValue ->
+            "master", "studio", "zhenpin", "dolby", "atmos", "sky", AudioQuality.MASTER.apiValue ->
                 AudioQuality.MASTER
             "flac24bit", AudioQuality.FLAC_24BIT.apiValue, "fl24", "hires", "hi_res", "lossless_24bit" ->
                 AudioQuality.FLAC_24BIT
-            "flac", AudioQuality.FLAC.apiValue, "sq" -> AudioQuality.FLAC
-            "320k", "192k", "hq", AudioQuality.HIGH.apiValue -> AudioQuality.HIGH
-            "128k", AudioQuality.STANDARD.apiValue -> AudioQuality.STANDARD
+            "flac", "lossless", AudioQuality.FLAC.apiValue, "sq" -> AudioQuality.FLAC
+            "320k", "192k", "hq", "high", AudioQuality.HIGH.apiValue -> AudioQuality.HIGH
+            "128k", "standard", AudioQuality.STANDARD.apiValue -> AudioQuality.STANDARD
             else -> fallback
         }
 
@@ -363,6 +373,16 @@ object SourceProtocol {
         MusicPlatform.BILIBILI -> "bi"
     }
 
+    /** 内置自有协议 yieyu/v1 的平台名，只对自有服务发送；没接通的平台不编造。 */
+    fun yieyuPlatformOf(platform: MusicPlatform): String? = when (platform) {
+        MusicPlatform.NETEASE -> "netease"
+        MusicPlatform.KUWO -> "kuwo"
+        MusicPlatform.KUGOU -> "kugou"
+        MusicPlatform.BILIBILI -> "bilibili"
+        MusicPlatform.QQ -> "qq"
+        else -> null
+    }
+
     fun noSearchMessage(platform: MusicPlatform): String =
         "${platform.label}未接入：没有可用的匿名公开搜索接口（实测确认），" +
             "夜雨解析也没有这个平台的映射"
@@ -379,6 +399,16 @@ val AudioQuality.qualityWord: String
         AudioQuality.FLAC -> "flac"
         AudioQuality.FLAC_24BIT -> "flac24bit"
         AudioQuality.MASTER -> "master"
+    }
+
+/** 客户端五档 → 自有协议 yieyu/v1 的音质词（服务端内部梯子降档，客户端一请求） */
+val AudioQuality.yieyuQualityWord: String
+    get() = when (this) {
+        AudioQuality.STANDARD -> "standard"
+        AudioQuality.HIGH -> "high"
+        AudioQuality.FLAC -> "lossless"
+        AudioQuality.FLAC_24BIT -> "studio"
+        AudioQuality.MASTER -> "studio"
     }
 
 /** 拿不到就降档（网关对缺档一般回非 200 / url 为空） */

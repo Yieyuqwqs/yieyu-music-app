@@ -54,7 +54,7 @@ object ListenSync {
         kotlin.math.abs(localMs - targetMs) > 1500L
 
     fun baseUrl(gatewayBase: String): String =
-        gatewayBase.removeSuffix(":8080") + ":18081"
+        gatewayBase.removeSuffix(":18083").removeSuffix(":8080") + ":18081"
 }
 
 data class ListenTrack(

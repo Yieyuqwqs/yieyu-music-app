@@ -103,7 +103,7 @@
   },
   {
    "name": "publicGatewayBase",
-   "value": "http://47.93.170.110:8080"
+   "value": "http://47.93.170.110:18083"
   },
   {
    "name": "legacyDomainGatewayBase",
@@ -620,6 +620,18 @@
   {
    "name": "kuwoAntiUrl",
    "value": "https://antiserver.kuwo.cn/anti.s"
+  },
+  {
+   "name": "legacyPublicGatewayBase",
+   "value": "http://47.93.170.110:8080"
+  },
+  {
+   "name": "yieyuResolvePath",
+   "value": "/yieyu/v1/resolve"
+  },
+  {
+   "name": "yieyuKeyHeader",
+   "value": "x-yieyu-key"
   }
  ]
 }

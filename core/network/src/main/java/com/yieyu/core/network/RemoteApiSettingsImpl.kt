@@ -48,6 +48,11 @@ class RemoteApiSettingsImpl @Inject constructor(
                 ?.let { cleanCredential(prefs.getString(KEY_API_KEY, null).orEmpty()) },
             hasCompanionConfig = hasExplicitCompanionConfig() ||
                 gatewayCardKey().isNotEmpty(),
+            // 旧 8080 内置预填（IP 与域名）迁到 18083 自有协议；带凭据的亲手自定义不覆盖
+            legacyPublicBases = setOf(
+                SensitiveStrings.legacyPublicGatewayBase,
+                LEGACY_DOMAIN_BASE_URL,
+            ),
         )
 
     override fun gatewayCardKey(): String = cleanCredential(

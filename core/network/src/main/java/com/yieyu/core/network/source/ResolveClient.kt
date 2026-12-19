@@ -20,9 +20,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** 解析出的播放源 */
 data class ResolvedPlay(
@@ -103,7 +107,11 @@ class ResolveClient @Inject constructor(
     ): ResolvedPlay {
         // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
         val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
-        return resolveByLxSource(base, platform, songId, quality, title, artist, durationSec)
+        // 内置走自有协议 yieyu/v1（服务端梯子+跨源），自定义外部网关保留 LX 形态
+        return listOf(
+            { resolveByLxSource(base, platform, songId, quality, title, artist, durationSec) },
+            { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
+        )[settings.usesBuiltInGateway().compareTo(false)]()
     }
 
     /** 降档梯子（外部 LX）：串行逐档试，完整明文首链即停，加密与试听只作兜底。 */
@@ -153,6 +161,72 @@ class ResolveClient @Inject constructor(
         }
         deferredFallback?.let { return it }
         throw lastError ?: SourceError(502, "解析失败")
+    }
+
+    /** 内置自有协议：一请求带歌名歌手曲长，服务端内部梯子降档+跨源补链，拿到链立刻播不再请求。 */
+    private suspend fun resolveByYieyu(
+        base: String,
+        platform: MusicPlatform,
+        songId: String,
+        quality: AudioQuality,
+        title: String,
+        artist: String,
+        durationSec: Long,
+    ): ResolvedPlay {
+        val name = SourceProtocol.yieyuPlatformOf(platform)
+            ?: throw SourceError(
+                400,
+                "夜雨解析不支持${platform.label}，请走个人登录直连或自定义音源脚本",
+            )
+        val id = platform.normalizeMusicId(songId).idOrThrow(platform)
+        val key = gatewayKey().takeIf { it.isNotBlank() }
+            ?: throw SourceError(401, "夜雨解析还没填 API KEY/卡密，去「夜雨解析」设置里填或恢复默认")
+        val payload = buildJsonObject {
+            put("platform", name)
+            put("track_id", id)
+            put("quality", quality.yieyuQualityWord)
+            title.trim().takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            artist.trim().takeIf { it.isNotEmpty() }?.let { put("artist", it) }
+            durationSec.takeIf { it > 0L }?.let { put("duration_seconds", it) }
+        }.toString()
+        val request = try {
+            Request.Builder()
+                .url(SourceProtocol.normalizeBase(base) + SensitiveStrings.yieyuResolvePath)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", HttpDefaults.MIME_APPLICATION_JSON)
+                .header(SensitiveStrings.yieyuKeyHeader, key)
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+        } catch (e: IllegalArgumentException) {
+            throw SourceError(400, "夜雨解析 API URL 不合法")
+        }
+        val body = execute(request)
+        val stream = body["stream"] as? JsonObject
+            ?: throw SourceError(
+                502,
+                ((body["error"] as? JsonObject)?.str("message")) ?: "夜雨解析没返回可用直链",
+            )
+        val url = SourceProtocol.absoluteGatewayUrl(base, stream.str("url"))
+        return url?.takeIf {
+            SourceProtocol.isValidHttpUrl(it) && !SourceProtocol.isErrorPlaceholder(it)
+        }?.let { raw ->
+            val https = SourceProtocol.toHttps(raw)
+            ResolvedPlay(
+                url = https,
+                quality = SourceProtocol.qualityOf(stream.str("quality"), quality),
+                expiresAtMs = SourceProtocol.expiresAtFromExpi(
+                    stream.long("expires_in_seconds"),
+                    System.currentTimeMillis(),
+                ),
+                encrypted = false,
+                trial = stream.bool("trial") == true,
+                fallbackUrl = raw.takeIf { it != https },
+                headers = (stream["headers"] as? JsonObject)?.entries
+                    ?.mapNotNull { (k, v) ->
+                        (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
+                    }?.toMap().orEmpty(),
+            )
+        } ?: throw SourceError(502, "夜雨解析没返回可用直链（错误占位音频或形态不合法）")
     }
 
     private suspend fun resolveByLxSource(

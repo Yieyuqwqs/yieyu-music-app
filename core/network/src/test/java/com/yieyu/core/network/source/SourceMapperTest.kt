@@ -374,15 +374,19 @@ class SourceMapperTest {
             explicitSaved = explicitSaved,
             factoryBase = "https://c.wwwweb.top",
             legacyBase = "http://127.0.0.1:1101",
-            publicBase = "http://47.93.170.110:8080",
+            publicBase = "http://47.93.170.110:18083",
             legacyPublicBase = "http://www.yieyu.bond:8080",
             publicToken = "public-token",
             storedApiKey = storedApiKey,
             hasCompanionConfig = companion,
+            legacyPublicBases = setOf(
+                "http://47.93.170.110:8080",
+                "http://www.yieyu.bond:8080",
+            ),
         )
 
         val fresh = select(null)
-        assertEquals("http://47.93.170.110:8080", fresh.baseUrl)
+        assertEquals("http://47.93.170.110:18083", fresh.baseUrl)
         assertEquals("public-token", fresh.apiKey)
         assertTrue(fresh.builtIn)
         assertFalse(fresh.customized)
@@ -398,6 +402,12 @@ class SourceMapperTest {
 
         val domainPrefill = select("http://www.yieyu.bond:8080", explicitSaved = true)
         assertEquals(fresh, domainPrefill)
+
+        // 旧 8080 内置预填迁 18083 自有协议；存的正是新内置地址也算内置
+        val oldIpPrefill = select("http://47.93.170.110:8080", explicitSaved = true)
+        assertEquals(fresh, oldIpPrefill)
+        val newBuiltIn = select("http://47.93.170.110:18083", explicitSaved = true)
+        assertEquals(fresh, newBuiltIn)
     }
 
     @Test
@@ -412,11 +422,15 @@ class SourceMapperTest {
             explicitSaved = explicitSaved,
             factoryBase = "https://c.wwwweb.top",
             legacyBase = "http://127.0.0.1:1101",
-            publicBase = "http://47.93.170.110:8080",
+            publicBase = "http://47.93.170.110:18083",
             legacyPublicBase = "http://www.yieyu.bond:8080",
             publicToken = "public-token",
             storedApiKey = storedApiKey,
             hasCompanionConfig = companion,
+            legacyPublicBases = setOf(
+                "http://47.93.170.110:8080",
+                "http://www.yieyu.bond:8080",
+            ),
         )
 
         val explicitLocal = select(
@@ -456,6 +470,16 @@ class SourceMapperTest {
         )
         assertEquals("http://www.yieyu.bond:8080", domainWithCompanion.baseUrl)
         assertTrue(domainWithCompanion.customized)
+
+        // 旧 8080 带配套凭据是亲手自定义，不覆盖
+        val oldIpWithCompanion = select(
+            "http://47.93.170.110:8080",
+            explicitSaved = true,
+            storedApiKey = "user-key",
+            companion = true,
+        )
+        assertEquals("http://47.93.170.110:8080", oldIpWithCompanion.baseUrl)
+        assertTrue(oldIpWithCompanion.customized)
 
         val credentialOnly = select(
             null,

@@ -18,6 +18,7 @@ class ListenTogetherTest {
 
     @Test fun listenBaseUsesSiblingPort() {
         assertEquals("http://host:18081", ListenSync.baseUrl("http://host:8080"))
+        assertEquals("http://host:18081", ListenSync.baseUrl("http://host:18083"))
         assertEquals(
             "http://47.93.170.110:18081",
             ListenSync.baseUrl(

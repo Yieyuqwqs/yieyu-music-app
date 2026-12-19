@@ -82,21 +82,42 @@ class ResolveClientTest {
     private val lxOk =
         """{"code":0,"data":"https://cdn.example.com/a.mp3","ext":{"qual":"320k","expi":3600}}"""
 
+    private val yieyuOk =
+        """{"ok":true,"stream":{"url":"https://cdn.example.com/a.mp3","quality":"high","trial":false,"expires_in_seconds":3600,"bytes":123}}"""
+
+    private fun bodyText(request: Request): String {
+        val buffer = okio.Buffer()
+        request.body?.writeTo(buffer)
+        return buffer.readUtf8()
+    }
+
     @Test
     fun blankAddress_defaultExternalGateway(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(FakeSettings("", key = "user-key"), gateway)
-            .resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
+            .resolve(
+                MusicPlatform.NETEASE, "123", AudioQuality.HIGH,
+                title = "山丘", artist = "李宗盛", durationSec = 406L,
+            )
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
+        assertEquals(AudioQuality.HIGH, resolved.quality)
         assertEquals(1, gateway.requests.size)
+        assertEquals("POST", gateway.requests[0].method)
         assertEquals("47.93.170.110", gateway.requests[0].url.host)
-        assertEquals(8080, gateway.requests[0].url.port)
-        assertEquals("/api/v0/url/wy/123/320k", gateway.requests[0].url.encodedPath)
+        assertEquals(18083, gateway.requests[0].url.port)
+        assertEquals("/yieyu/v1/resolve", gateway.requests[0].url.encodedPath)
+        val body = bodyText(gateway.requests[0])
+        assertTrue(body.contains("\"platform\":\"netease\""))
+        assertTrue(body.contains("\"track_id\":\"123\""))
+        assertTrue(body.contains("\"quality\":\"high\""))
+        assertTrue(body.contains("\"title\":\"山丘\""))
+        assertTrue(body.contains("\"artist\":\"李宗盛\""))
+        assertTrue(body.contains("\"duration_seconds\":406"))
     }
 
     @Test
     fun builtInGateway_requestCarriesPublicToken(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(
             FakeSettings(
                 SensitiveStrings.publicGatewayBase,
@@ -107,10 +128,10 @@ class ResolveClientTest {
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals(1, gateway.requests.size)
         assertEquals("47.93.170.110", gateway.requests[0].url.host)
-        assertEquals(8080, gateway.requests[0].url.port)
+        assertEquals(18083, gateway.requests[0].url.port)
         assertEquals(
             SensitiveStrings.publicGatewayToken,
-            gateway.requests[0].header("X-Request-Key"),
+            gateway.requests[0].header("x-yieyu-key"),
         )
         assertNull(gateway.requests[0].url.queryParameter("key"))
     }
@@ -130,23 +151,43 @@ class ResolveClientTest {
 
     @Test
     fun blankAddress_cardKeyOnlyUsesDefaultGateway(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(FakeSettings("", cardKey = "card-1"), gateway)
             .resolve(MusicPlatform.KUWO, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals("47.93.170.110", gateway.requests[0].url.host)
-        assertEquals(8080, gateway.requests[0].url.port)
-        assertEquals("card-1", gateway.requests[0].header("X-Request-Key"))
+        assertEquals(18083, gateway.requests[0].url.port)
+        assertEquals("card-1", gateway.requests[0].header("x-yieyu-key"))
+        assertTrue(bodyText(gateway.requests[0]).contains("\"platform\":\"kuwo\""))
         assertEquals(1, gateway.requests.size)
     }
 
     @Test
     fun builtInGateway_qqUsesOwnPlatformCode(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(FakeSettings("", key = "user-key"), gateway)
             .resolve(MusicPlatform.QQ, "mid123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
-        assertTrue(gateway.requests[0].url.encodedPath.contains("/tx/mid123/"))
+        val body = bodyText(gateway.requests[0])
+        assertTrue(body.contains("\"platform\":\"qq\""))
+        assertTrue(body.contains("\"track_id\":\"mid123\""))
+    }
+
+    @Test
+    fun builtInGateway_bilibiliHeadersPassThrough(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"ok":true,"stream":{"url":"https://cdn.example.com/b.m4s","quality":"standard","trial":false,"expires_in_seconds":600,"bytes":99,"headers":{"Referer":"https://www.bilibili.com/"}}}""",
+            )
+        }
+        val resolved = client(FakeSettings("", key = "user-key"), gateway)
+            .resolve(MusicPlatform.BILIBILI, "BV1xx", AudioQuality.MASTER)
+        assertEquals("https://www.bilibili.com/", resolved.headers["Referer"])
+        assertEquals(AudioQuality.STANDARD, resolved.quality)
+        val body = bodyText(gateway.requests[0])
+        assertTrue(body.contains("\"platform\":\"bilibili\""))
+        assertTrue(body.contains("\"quality\":\"studio\""))
     }
 
     @Test

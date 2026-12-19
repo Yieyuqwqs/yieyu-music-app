@@ -152,7 +152,7 @@ class CleartextGuardInterceptorTest {
     @Test
     fun builtInGateway_exactEndpointAllowedOtherPortBlocked() {
         val allowed = FakeChain(
-            request("http://47.93.170.110:8080/api/v0/url/wy/1/128k") {
+            request("http://47.93.170.110:18083/yieyu/v1/resolve") {
                 header("X-Request-Key", "public-token")
             },
         )
