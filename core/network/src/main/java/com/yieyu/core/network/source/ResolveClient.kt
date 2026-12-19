@@ -108,7 +108,7 @@ class ResolveClient @Inject constructor(
         // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
         val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
         // 内置走自有协议 yieyu/v1（服务端梯子+跨源），自定义外部网关保留 LX 形态
-        return listOf(
+        return listOf<suspend () -> ResolvedPlay>(
             { resolveByLxSource(base, platform, songId, quality, title, artist, durationSec) },
             { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
         )[settings.usesBuiltInGateway().compareTo(false)]()

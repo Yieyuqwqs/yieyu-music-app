@@ -223,8 +223,8 @@ class CleartextPolicyTest {
             CleartextPolicy.toHttps("http://nas.local/song.mp3"),
         )
         assertEquals(
-            "http://47.93.170.110:8080/api/v1/file/song.mp3",
-            CleartextPolicy.toHttps("http://47.93.170.110:8080/api/v1/file/song.mp3"),
+            "http://47.93.170.110:18083/api/v1/file/song.mp3",
+            CleartextPolicy.toHttps("http://47.93.170.110:18083/api/v1/file/song.mp3"),
         )
         assertEquals(
             "https://47.93.170.110:8081/api/v1/file/song.mp3",
