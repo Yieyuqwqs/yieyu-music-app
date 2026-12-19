@@ -475,8 +475,10 @@ class ResolveClientTest {
                 else -> jsonResponse(request, yieyuOk)
             }
         }
-        val resolved = client(FakeSettings(""), gateway)
-            .resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
+        // 内置形态与真机一致：地址空回落内置、密钥是内置公开令牌
+        val resolved = client(
+            FakeSettings("", key = SensitiveStrings.publicGatewayToken), gateway,
+        ).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals("c.wwwweb.top", gateway.requests.first().url.host)
         assertEquals(18083, gateway.requests.last().url.port)
