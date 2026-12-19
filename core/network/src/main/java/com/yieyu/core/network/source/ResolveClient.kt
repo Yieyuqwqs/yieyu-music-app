@@ -107,11 +107,32 @@ class ResolveClient @Inject constructor(
     ): ResolvedPlay {
         // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
         val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
-        // 内置走自有协议 yieyu/v1（服务端梯子+跨源），自定义外部网关保留 LX 形态
-        return listOf<suspend () -> ResolvedPlay>(
-            { resolveByLxSource(base, platform, songId, quality, title, artist, durationSec) },
-            { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
-        )[settings.usesBuiltInGateway().compareTo(false)]()
+        // 默认金标网关串行第一（不用填卡密）、自有 Rust 第二；亲手自定义只走自定义
+        val chains = listOf<List<suspend () -> ResolvedPlay>>(
+            listOf(
+                { resolveByLxSource(base, platform, songId, quality, title, artist, durationSec) },
+            ),
+            listOf(
+                {
+                    resolveByLxSource(
+                        SensitiveStrings.gatewayDefault, platform, songId, quality,
+                        title, artist, durationSec, golden = true,
+                    )
+                },
+                { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
+            ),
+        )[settings.usesBuiltInGateway().compareTo(false)]
+        var lastError: Exception? = null
+        for (chain in chains) {
+            try {
+                return chain()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: SourceError(502, "解析失败")
     }
 
     /** 降档梯子（外部 LX）：串行逐档试，完整明文首链即停，加密与试听只作兜底。 */
@@ -237,17 +258,18 @@ class ResolveClient @Inject constructor(
         title: String,
         artist: String,
         durationSec: Long,
+        golden: Boolean = false,
     ): ResolvedPlay {
         val code = listOf(
             SourceProtocol.lxPlatformOf(platform),
             SourceProtocol.ownPlatformOf(platform),
-        )[settings.usesBuiltInGateway().compareTo(false)]
+        )[(settings.usesBuiltInGateway() && !golden).compareTo(false)]
             ?: throw SourceError(
                 400,
                 "夜雨解析不支持${platform.label}，请走个人登录直连或自定义音源脚本",
             )
         val id = platform.normalizeMusicId(songId).idOrThrow(platform)
-        gatewayKey().takeIf { it.isNotBlank() }
+        gatewayKey().takeIf { it.isNotBlank() || golden }
             ?: throw SourceError(401, "自定义夜雨解析还没填 API KEY/卡密，去「夜雨解析」设置里填你的卡密或恢复默认")
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
