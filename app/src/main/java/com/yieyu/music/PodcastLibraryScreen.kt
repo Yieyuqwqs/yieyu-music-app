@@ -42,6 +42,7 @@ import com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.data.PodcastStore
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.formatDuration
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -168,6 +169,7 @@ internal fun PodcastLibraryPage(
     }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:podcast"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),

@@ -1521,7 +1521,6 @@ internal fun resolveExpandButtonLabel(channel: ResolveChannel, expanded: Boolean
 /** 解析通道条目文案：标题/说明/平台标注与真实支持对齐，不编造 */
 private data class ResolveChannelMeta(
     val title: String,
-    val description: String,
     val platforms: List<String>,
 )
 
@@ -1529,19 +1528,14 @@ private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
     when (channel) {
         ResolveChannel.DIRECT -> ResolveChannelMeta(
             title = "个人登录直连",
-            description = "客户端直连平台官方接口取链，匿名优先、登录只作增强" +
-                "（QQ 需登录，JOOX 需服务区网络+账号）；网易云/酷我不走此通道",
             platforms = listOf("QQ音乐", "酷狗", "哔哩哔哩", "汽水", "JOOX"),
         )
         ResolveChannel.GATEWAY -> ResolveChannelMeta(
             title = "夜雨解析",
-            description = "内置夜雨解析打开就能用（网易云/酷我/酷狗）；也可改用自己的 LX 网关",
             platforms = listOf("网易云", "酷我", "酷狗"),
         )
         ResolveChannel.CUSTOM -> ResolveChannelMeta(
             title = "自定义源脚本",
-            description = "LX 格式 JS 自定义音源（下方文件/在线/粘贴导入，最多同时启用 5 个串行试）；" +
-                "实际能解析哪些平台取决于导入的脚本声明",
             platforms = listOf("wy 网易云", "tx QQ", "kg 酷狗", "kw 酷我"),
         )
     }

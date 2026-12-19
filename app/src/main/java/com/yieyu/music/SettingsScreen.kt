@@ -170,7 +170,7 @@ internal val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.PLAYBACK,
                 "",
-                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 空气感 均衡 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
+                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 空气感 均衡器 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
@@ -206,7 +206,7 @@ internal val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.LYRIC_APP,
                 "",
-                "歌词 内容与交互 字号排版 当前行位置 歌词动效 顺序启用 时间偏移 " +
+                "歌词 歌词设置 内容与交互 字号排版 当前行位置 当前行高亮 背景高亮 歌词动效 顺序启用 时间偏移 " +
                     "字体 字号 行距 景深模糊 衰减 羽化 波浪 交错 拼音 假名 翻译 罗马音 双击 校准 逐字颜色 已唱 未唱 调色",
                 Icons.Filled.Lyrics,
             ),
@@ -266,7 +266,7 @@ internal val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.RESOLVER,
                 "",
-                "夜雨解析 内置服务 自定义网关 API URL API_KEY 卡密 网关 自定义音源 JS 脚本 导入脚本 导入 优先级",
+                "夜雨解析 解析器 解析通道 内置服务 自定义网关 API URL API_KEY 卡密 网关 自定义音源 自定义源 JS 脚本 导入脚本 导入 优先级",
                 Icons.Filled.Extension,
             ),
         ),
@@ -726,7 +726,7 @@ internal fun SettingsToggleRow(
                 color = tokens.onBackgroundVariant,
             )
         }
-        CapsuleSwitch(checked = checked, onCheckedChange = onChange)
+        CapsuleSwitch(checked = checked, onCheckedChange = onChange, contentDescription = title)
     }
 }
 

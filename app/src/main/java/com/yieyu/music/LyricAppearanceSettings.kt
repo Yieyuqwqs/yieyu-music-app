@@ -1331,7 +1331,7 @@ private fun LyricTimeOffsetSection(
     SettingsSectionTitle("歌词时间偏移")
     LyricIntSlider(
         label = "全局偏移",
-        hint = "所有歌统一叠加（与单曲校准相加）；正值歌词提前显示，" +
+        hint = "所有歌统一叠加（与单曲校准方向相反、效果叠加）；正值歌词提前显示，" +
             "负值延后；0 = 无偏移",
         valueText = when (settings.lyricGlobalOffsetMs) {
             0 -> "无偏移"
@@ -1363,7 +1363,7 @@ private fun MiniLyricSection(
     viewModel: LyricAppearanceViewModel,
 ) {
     val mini = settings.miniLyric
-    SettingsSectionTitle("迷你歌词")
+    SettingsSectionTitle("播放页迷你歌词窗")
     SettingsToggleRow(
         title = "双击迷你歌词播放或暂停",
         hint = "在迷你歌词上双击切换播放/暂停",
@@ -1628,6 +1628,7 @@ private fun LyricFloatSlider(
             valueRange = range,
             steps = steps,
             enabled = enabled,
+            contentDescription = label,
         )
     }
 }
@@ -1666,6 +1667,7 @@ private fun LyricIntSlider(
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = (range.last - range.first) / step - 1,
             enabled = enabled,
+            contentDescription = label,
         )
     }
 }

@@ -35,8 +35,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,8 +105,11 @@ class ListenTogetherViewModel @Inject constructor(
 
     fun createRoom(name: String) = enterRoom("/api/v1/rooms", name)
 
-    fun joinRoom(code: String, name: String) =
+    fun joinRoom(code: String, name: String) {
+        code.trim().takeUnless(String::isBlank)
+            ?: return message("先填房间码再加入")
         enterRoom("/api/v1/rooms/${code.trim().uppercase()}/join", name)
+    }
 
     private fun enterRoom(path: String, name: String) {
         _state.update { it.copy(busy = true, message = "连接中") }
@@ -156,6 +163,8 @@ class ListenTogetherViewModel @Inject constructor(
     )
 
     fun leave() {
+        // 先通知服务端再断流，对方名单立刻更新不靠超时
+        send(JSONObject().put("type", "leave"))
         streamJob?.cancel()
         player.pause()
         _state.value = ListenRoomState(message = "已离开房间")
@@ -179,20 +188,31 @@ class ListenTogetherViewModel @Inject constructor(
         streamJob?.cancel()
         val room = _state.value
         streamJob = viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val query = "?peerId=${encode(room.peerId)}&token=${encode(room.token)}"
-                val conn = open("$base/api/v1/rooms/${room.roomCode}/stream$query")
-                conn.readTimeout = 0
-                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).useLines { lines ->
-                    lines.filter { it.startsWith("data:") }
-                        .map { it.removePrefix("data:").trim() }
-                        .filter(String::isNotBlank)
-                        .forEach { line ->
-                            val frame = JSONObject(line)
-                            applyState(frame.optJSONObject("state") ?: frame)
-                        }
+            var attempt = 0
+            while (currentCoroutineContext().isActive) {
+                runCatching {
+                    val query = "?peerId=${encode(room.peerId)}&token=${encode(room.token)}"
+                    val conn = open("$base/api/v1/rooms/${room.roomCode}/stream$query")
+                    conn.readTimeout = 0
+                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.filter { it.startsWith("data:") }
+                            .map { it.removePrefix("data:").trim() }
+                            .filter(String::isNotBlank)
+                            .forEach { line ->
+                                attempt = 0
+                                val frame = JSONObject(line)
+                                applyState(frame.optJSONObject("state") ?: frame)
+                            }
+                    }
+                }.onFailure { error ->
+                    (error as? CancellationException)?.let { throw it }
                 }
-            }.onFailure { message("连接断了，重新加入房间即可") }
+                currentCoroutineContext().isActive.takeIf { it }?.let {
+                    message("连接断了，正在重连")
+                    delay(minOf(30_000L, 1_000L shl minOf(attempt, 5)))
+                    attempt += 1
+                }
+            }
         }
     }
 

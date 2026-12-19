@@ -126,23 +126,35 @@ class LyricRippleGate {
     private var follow = Int.MIN_VALUE
     private var startMs = 0L
     private var delayMs = 0L
+    private var animDeadlineMs = 0L
 
-    fun remainingMs(follow: Int, delayMs: Long, nowMs: Long): Long {
+    fun remainingMs(
+        follow: Int,
+        delayMs: Long,
+        nowMs: Long,
+        durationMs: Long = 0L,
+    ): Long {
         when {
             follow != this.follow -> {
                 this.follow = follow
                 startMs = nowMs
                 this.delayMs = delayMs
+                animDeadlineMs = nowMs + delayMs + durationMs
             }
             else -> this.delayMs = delayMs
         }
         return (startMs + this.delayMs - nowMs).coerceAtLeast(0L)
     }
 
+    /** 同一跟随行内 effect 被行高回填抖动重启时只续跑剩余时长，不重跑整段 */
+    fun animationRemainingMs(nowMs: Long, fallbackMs: Long): Long =
+        (animDeadlineMs - nowMs).takeIf { it > 0L } ?: fallbackMs
+
     fun reset(follow: Int) {
         this.follow = follow
         startMs = 0L
         delayMs = 0L
+        animDeadlineMs = 0L
     }
 }
 
@@ -278,7 +290,6 @@ fun LyricAnchorColumn(
                         returnJob = scope.launch {
                             browse.animateDecay(velocity, exponentialDecay())
                             delay(MANUAL_PAUSE_MS)
-                            followPaused = false
                             browse.animateTo(
                                 targetValue = 0f,
                                 animationSpec = tween(
@@ -286,13 +297,13 @@ fun LyricAnchorColumn(
                                     easing = FastOutSlowInEasing,
                                 ),
                             )
+                            followPaused = false
                         }
                     },
                     onDragCancel = {
                         browsing = false
                         returnJob = scope.launch {
                             delay(MANUAL_PAUSE_MS)
-                            followPaused = false
                             browse.animateTo(
                                 targetValue = 0f,
                                 animationSpec = tween(
@@ -300,6 +311,7 @@ fun LyricAnchorColumn(
                                     easing = FastOutSlowInEasing,
                                 ),
                             )
+                            followPaused = false
                         }
                     },
                 ) { change, dragAmount ->
@@ -313,7 +325,7 @@ fun LyricAnchorColumn(
             },
     ) {
         for (slot in firstSlot..lastSlot) {
-            key(slot) {
+            key(linesKey, slot) {
                 val targetY = tops[slot] + anchorOffset
                 // 每行一个 Animatable（坤音法核心）：初值即目标，
                 // 入窗行不飞入；换行各行独立 animateTo + ripple 延迟
@@ -338,12 +350,16 @@ fun LyricAnchorColumn(
                                         enabled = staggerEnabled,
                                     ),
                                     nowMs = SystemClock.uptimeMillis(),
+                                    durationMs = scrollDurationMs.toLong(),
                                 ),
                             )
                             anim.animateTo(
                                 targetValue = targetY,
                                 animationSpec = tween(
-                                    durationMillis = scrollDurationMs,
+                                    durationMillis = rippleGate.animationRemainingMs(
+                                        SystemClock.uptimeMillis(),
+                                        scrollDurationMs.toLong(),
+                                    ).toInt().coerceAtLeast(0),
                                     easing = FastOutSlowInEasing,
                                 ),
                             )

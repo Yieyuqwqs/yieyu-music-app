@@ -108,9 +108,39 @@ def cipher_candidates(strings, entries):
     }
 
 
+def elf_load_align(data):
+    """ELF PT_LOAD 段最大 p_align：16KB 页设备要求段对齐 >=16384。"""
+    if len(data) < 64 or not data.startswith(b"\x7fELF"):
+        return 0
+    is64 = data[4] == 2
+    little = data[5] != 2
+    fmt = "<" if little else ">"
+    aligns = []
+    if is64:
+        (phoff,) = struct.unpack_from(fmt + "Q", data, 0x20)
+        phentsize, phnum = struct.unpack_from(fmt + "HH", data, 0x36)
+        for i in range(phnum):
+            at = phoff + i * phentsize
+            (ptype,) = struct.unpack_from(fmt + "I", data, at)
+            (align,) = struct.unpack_from(fmt + "Q", data, at + 48)
+            aligns += [align] if ptype == 1 else []
+    else:
+        (phoff,) = struct.unpack_from(fmt + "I", data, 0x1C)
+        phentsize, phnum = struct.unpack_from(fmt + "HH", data, 0x2A)
+        for i in range(phnum):
+            at = phoff + i * phentsize
+            (ptype,) = struct.unpack_from(fmt + "I", data, at)
+            (align,) = struct.unpack_from(fmt + "I", data, at + 28)
+            aligns += [align] if ptype == 1 else []
+    return max(aligns) if aligns else 0
+
+
 def so_audit(apk, values):
     """native 审计：.so strings 零敏感明文、自有 .so 无 symtab（已 strip）。"""
-    report = {"so_files": [], "so_plaintext_hits": [], "own_so_has_symtab": False}
+    report = {
+        "so_files": [], "so_plaintext_hits": [], "own_so_has_symtab": False,
+        "own_so_align_16k": True, "third_party_so_below_16k": [],
+    }
     with zipfile.ZipFile(apk) as zf:
         for name in zf.namelist():
             if not name.endswith(".so"):
@@ -123,6 +153,16 @@ def so_audit(apk, values):
             ]
             if name.endswith("libyieyu_native.so") and b".symtab" in data:
                 report["own_so_has_symtab"] = True
+            # 16KB 页对齐：自有库不达标阻断发包，第三方先报名单不阻断
+            align = elf_load_align(data)
+            if name.endswith("libyieyu_native.so"):
+                report["own_so_align_16k"] = (
+                    report["own_so_align_16k"] and align >= 16384
+                )
+            elif align < 16384:
+                report["third_party_so_below_16k"].append(
+                    f"{name}:{align}"
+                )
             if name.endswith("libyieyu_native.so"):
                 report.setdefault("so_banned_markers", [])
                 report["so_banned_markers"] += [
@@ -212,6 +252,8 @@ def check(apk, mapping):
         "so_files": so["so_files"],
         "so_plaintext_hits": so["so_plaintext_hits"],
         "own_so_has_symtab": so["own_so_has_symtab"],
+        "own_so_align_16k": so["own_so_align_16k"],
+        "third_party_so_below_16k": so["third_party_so_below_16k"],
         "cipher_total_chars": cipher_total,
         "static_cipher_candidates": len(cipher_candidates(strings, entries)),
         "shell_markers": shell_hits,
@@ -247,6 +289,7 @@ def check(apk, mapping):
         not hits
         and not so["so_plaintext_hits"]
         and not so["own_so_has_symtab"]
+        and so["own_so_align_16k"]
         and cipher_total <= MAX_CIPHER_TOTAL_CHARS
         and report["static_cipher_candidates"] <= MAX_STATIC_CIPHER_CANDIDATES
         and "InMemoryDexClassLoader" not in shell_hits

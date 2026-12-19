@@ -48,7 +48,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -293,7 +297,16 @@ private fun MiniPlayer(
                 // 不破坏 overlay + 恒定预留高度的返回防抖结构。
                 Column(Modifier.weight(1f)) {
                     Box(
-                        modifier = Modifier.height(with(density) { 20.sp.toDp() }),
+                        modifier = Modifier
+                            .height(with(density) { 20.sp.toDp() })
+                            .semantics {
+                                // 切歌/播放状态变化读屏播报，不改样子
+                                liveRegion = LiveRegionMode.Polite
+                                stateDescription =
+                                    listOf("已暂停", "播放中")[
+                                        state.playWhenReady.compareTo(false)
+                                    ]
+                            },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         MarqueeText(

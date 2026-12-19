@@ -275,7 +275,7 @@ private fun LyricWindowBody(
                                 label = "window-only-current-dots",
                             )
                             Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                                InterludeDots(color = tokens.accent)
+                                InterludeDots(color = tokens.accent, visible = dotsAlpha > 0f)
                             }
                         }
                     }
@@ -316,7 +316,7 @@ private fun LyricWindowBody(
                             label = "window-prelude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
-                            InterludeDots(color = tokens.accent)
+                            InterludeDots(color = tokens.accent, visible = preludeAlpha > 0f)
                         }
                     }
                 },
@@ -366,7 +366,7 @@ private fun LyricWindowBody(
                             label = "window-interlude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                            InterludeDots(color = tokens.accent)
+                            InterludeDots(color = tokens.accent, visible = dotsAlpha > 0f)
                         }
                     }
                 }
@@ -402,7 +402,10 @@ private fun LyricWindowLineItem(
         },
         // 级联延迟与锚点 ripple 同口径，远行晚出发不叠第二层位移
         animationSpec = tween(
-            durationMillis = 320,
+            durationMillis = when {
+                settings.lyricAnimationEnabled -> 320
+                else -> 0
+            },
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
                 staggerDelayMs = settings.lyricStaggerDelayMs,

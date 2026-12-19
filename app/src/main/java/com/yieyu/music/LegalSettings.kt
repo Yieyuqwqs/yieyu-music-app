@@ -93,6 +93,7 @@ private fun PrivacyRow(title: String, body: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = tokens.onBackground,
         )
+        SettingsNote(body)
     }
 }
 
@@ -148,6 +149,18 @@ private val LICENSE_ENTRIES = listOf(
         "Apache License 2.0",
         "Apache-2.0.txt",
         "桌面歌词推送协议，官方实现 vendoring 随包",
+    ),
+    LicenseEntry(
+        "ONNX Runtime（Microsoft）",
+        "Apache License 2.0",
+        "Apache-2.0.txt",
+        "AI 分轨推理运行时，随包内置",
+    ),
+    LicenseEntry(
+        "sherpa-onnx / Spleeter 模型",
+        "Apache License 2.0 / MIT License",
+        "Apache-2.0.txt",
+        "AI 分轨模型与推理封装",
     ),
     LicenseEntry(
         "Steam Audio（Valve Corporation）",

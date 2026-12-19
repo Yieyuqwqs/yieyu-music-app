@@ -208,7 +208,7 @@ fun ImmersiveLyrics(
                             label = "prelude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
-                            InterludeDots(color = activeColor)
+                            InterludeDots(color = activeColor, visible = preludeAlpha > 0f)
                         }
                     }
                 },
@@ -259,7 +259,7 @@ fun ImmersiveLyrics(
                             label = "interlude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                            InterludeDots(color = activeColor)
+                            InterludeDots(color = activeColor, visible = dotsAlpha > 0f)
                         }
                     }
                 }
@@ -300,7 +300,10 @@ private fun LyricLineItem(
         // 无过冲 tween：弹簧回弹会让当前行放大后又缩回去，看着像回跳；
         // 级联延迟与锚点 ripple 同口径，远行晚出发不叠第二层位移
         animationSpec = tween(
-            durationMillis = 320,
+            durationMillis = when {
+                settings.lyricAnimationEnabled -> 320
+                else -> 0
+            },
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
                 staggerDelayMs = settings.lyricStaggerDelayMs,

@@ -62,4 +62,17 @@ class LyricCenterTest {
         gate.reset(12)
         assertEquals(0L, gate.remainingMs(12, 100L, nowMs = 3_010L))
     }
+
+    @Test
+    fun rippleGate_animationDeadlineSurvivesJitterRestarts() {
+        val gate = LyricRippleGate()
+        // 延迟 150 + 时长 600：deadline 钉在出发后 750ms
+        assertEquals(150L, gate.remainingMs(20, 150L, 1_000L, durationMs = 600L))
+        assertEquals(600L, gate.animationRemainingMs(1_150L, fallbackMs = 600L))
+        // 行高回填在 400ms 处重启 effect：只剩 350ms，不重跑整段 600
+        assertEquals(0L, gate.remainingMs(20, 150L, 1_400L, durationMs = 600L))
+        assertEquals(350L, gate.animationRemainingMs(1_400L, fallbackMs = 600L))
+        // deadline 过了回退完整时长（下一行由 follow 变化重新钉）
+        assertEquals(600L, gate.animationRemainingMs(1_800L, fallbackMs = 600L))
+    }
 }

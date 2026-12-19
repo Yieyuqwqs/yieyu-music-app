@@ -84,6 +84,7 @@ private enum class PlaygroundPage(val title: String) {
     DUAL_EAR("双耳双歌"),
     DIARY("听歌日记"),
     SCENE("蓝牙场景"),
+    TOGETHER("一起听歌"),
 }
 
 @Composable
@@ -107,6 +108,7 @@ internal fun PlaygroundHost(
                 PlaygroundPage.DUAL_EAR -> DualEarPage(viewModel, onMessage)
                 PlaygroundPage.DIARY -> DiaryPage(viewModel, onMessage)
                 PlaygroundPage.SCENE -> ScenePage(viewModel, onMessage)
+                PlaygroundPage.TOGETHER -> ListenTogetherBody()
                 PlaygroundPage.HOME -> Unit
             }
         }
@@ -154,15 +156,11 @@ internal fun PlaygroundHost(
             ) { pageName = PlaygroundPage.DIARY.name }
         }
         item {
-            // 一起听歌：双人同步需要一台中继服务器转发队列/进度消息，目前没有可部署的
-            // 服务器，入口如实说明、不做假房间；有服务器后客户端+服务端一起接
             PlaygroundCard(
                 icon = Icons.Filled.Group,
-                title = "一起听歌（待服务器）",
-                subtitle = "双人同步队列与进度 · 需要中继服务器，暂未开放",
-            ) {
-                onMessage("一起听歌需要一台中继服务器同步两边的队列和进度，现在还没有可部署的服务器，所以暂未开放；有服务器后就能接上")
-            }
+                title = "一起听歌",
+                subtitle = "双人同步队列与进度 · 两人平等控制",
+            ) { pageName = PlaygroundPage.TOGETHER.name }
         }
         item {
             PlaygroundCard(

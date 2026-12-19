@@ -250,19 +250,27 @@ private fun annotatedLyricWords(
 fun InterludeDots(
     color: Color,
     modifier: Modifier = Modifier,
+    visible: Boolean = true,
 ) {
     val settings = LocalYieYuTokens.current.settings
     val intensity = settings.lyricAnimationIntensity
-    val transition = rememberInfiniteTransition(label = "interlude")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_500),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "interlude-phase",
-    )
+    // 不可见或动效关时不建无限动画：每行一个常驻空转是纯耗电
+    val phase = when {
+        visible && settings.lyricAnimationEnabled -> {
+            val transition = rememberInfiniteTransition(label = "interlude")
+            val animated by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 3f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1_500),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "interlude-phase",
+            )
+            animated
+        }
+        else -> 0f
+    }
     Canvas(modifier = modifier.size(width = 54.dp, height = 18.dp)) {
         val radius = size.height * 0.22f
         repeat(3) { i ->
@@ -362,10 +370,11 @@ fun Modifier.lyricFocusLayer(
     ) {
         when {
             // 手动滚动中快速落到目标档（清零或保持梯度）；停稳后 tween 回去
-            holdRadius -> radius.animateTo(
+            holdRadius && settings.lyricAnimationEnabled -> radius.animateTo(
                 targetValue = target,
                 animationSpec = tween(durationMillis = 180),
             )
+            holdRadius -> radius.snapTo(target)
             // 程序跟随中：等 ripple 级联延迟到点再落档，
             // 与行位移/透明度同口径出发，不抢跑也不拖后
             instantRadius && settings.lyricAnimationEnabled -> {

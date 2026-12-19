@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -63,6 +64,7 @@ fun CapsuleSlider(
     activeColor: Color? = null,
     trackColor: Color? = null,
     thumbColor: Color? = null,
+    contentDescription: String? = null,
 ) {
     val tokens = LocalYieYuTokens.current
     val start = valueRange.start
@@ -88,6 +90,7 @@ fun CapsuleSlider(
             .height(48.dp)
             .alpha(enabled.controlAlpha())
             .semantics {
+                contentDescription?.let { this.contentDescription = it }
                 progressBarRangeInfo = ProgressBarRangeInfo(
                     current = value.coerceIn(start, end),
                     range = valueRange,
@@ -175,6 +178,7 @@ fun CapsuleSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentDescription: String? = null,
 ) {
     val tokens = LocalYieYuTokens.current
     // 不用 by 委托在组合阶段读：动画帧只走 offset 的布局阶段，
@@ -190,6 +194,9 @@ fun CapsuleSwitch(
             .size(width = 68.dp, height = 48.dp)
             .alpha(enabled.controlAlpha())
             .pressHighlight(interactionSource, YieYuShapes.pill)
+            .semantics {
+                contentDescription?.let { this.contentDescription = it }
+            }
             .toggleable(
                 value = checked,
                 enabled = enabled,

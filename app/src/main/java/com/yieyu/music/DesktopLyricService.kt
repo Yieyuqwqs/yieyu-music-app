@@ -632,7 +632,8 @@ class DesktopLyricService : Service() {
             return
         }
 
-        val position = currentPositionMs()
+        // 主题全局偏移正=提前，与沉浸/歌词窗/底栏同口径（位置加偏移）
+        val position = currentPositionMs() + theme.lyricGlobalOffsetMs
         val activeIndex = lines.indexOfLast { it.timeMs <= position }
         val currentLine = lines.getOrNull(activeIndex)
         val nextLine = lines.getOrNull(activeIndex + 1)

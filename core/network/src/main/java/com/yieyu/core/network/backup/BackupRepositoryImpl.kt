@@ -96,70 +96,98 @@ class BackupRepositoryImpl @Inject constructor(
 
     override fun applyImport(strategy: BackupImportStrategy) {
         val data = pending ?: throw BackupException("没有待导入的备份，先选择文件预览")
-        pending = null
-        when (strategy) {
-            BackupImportStrategy.MERGE -> {
-                // 只合并资料库；设置/主题保留本机现值（策略在 UI 已明示）
-                library.replaceSnapshot(
-                    BackupCodec.mergeLibrary(library.snapshot.value, data.library),
-                )
-            }
+        // 动手前全量快照旧值：覆盖写九个存储中途抛错时逆序写回，
+        // 不半应用；pending 成功后才清，失败可重试
+        val oldLibrary = library.snapshot.value
+        val oldPlayback = playbackSettings.options()
+        val oldAudio = audioEffectSettings.options()
+        val oldPlatform = musicSourceSettings.platform()
+        val oldTheme = themeSettings.settings.value
+        val oldEq = eqPresetStore.all()
+        val oldGreeting = greetingSettings.prefs.value
+        val oldExtra = extraSettings.snapshot()
+        val oldDownloadQuality = downloads.downloadQuality.value
+        val oldSearch = searchHistory.history()
+        val restoredAudio = BackupCodec.restoreAudioEffects(oldAudio, data)
+        runCatching {
+            when (strategy) {
+                BackupImportStrategy.MERGE -> {
+                    // 只合并资料库；设置/主题保留本机现值（策略在 UI 已明示）
+                    library.replaceSnapshot(
+                        BackupCodec.mergeLibrary(oldLibrary, data.library),
+                    )
+                }
 
-            BackupImportStrategy.OVERWRITE -> {
-                library.replaceSnapshot(data.library)
-                data.playback?.let { playbackSettings.update(it) }
-                // 旧备份没有高级批字段组：那组保留本机现值，不冲默认
-                BackupCodec.restoreAudioEffects(
-                    audioEffectSettings.options(),
-                    data,
-                )?.let { audioEffectSettings.update(it) }
-                data.platform?.let { musicSourceSettings.update(it) }
-                data.theme?.let { imported ->
-                    // 背景图文件不随备份走：保留本机现有背景图，只恢复参数
-                    themeSettings.update { current ->
-                        imported.copy(
-                            backgroundImagePath = current.backgroundImagePath,
-                            // 视频壁纸同理是本机文件，备份恢复保留现值
-                            backgroundVideoPath = current.backgroundVideoPath,
-                            backgroundVideoPosterPath =
-                                current.backgroundVideoPosterPath,
-                            // 背景派生取色/亮度随本机背景图走，备份里没有，
-                            // 恢复保留本机值不被 null 冲掉
-                            backgroundAccentArgb = current.backgroundAccentArgb,
-                            backgroundLuminance = current.backgroundLuminance,
-                            backgroundLuminanceLow =
-                                current.backgroundLuminanceLow,
-                            backgroundLuminanceHigh =
-                                current.backgroundLuminanceHigh,
-                        )
+                BackupImportStrategy.OVERWRITE -> {
+                    library.replaceSnapshot(data.library)
+                    data.playback?.let { playbackSettings.update(it) }
+                    // 旧备份没有高级批字段组：那组保留本机现值，不冲默认
+                    restoredAudio?.let { audioEffectSettings.update(it) }
+                    data.platform?.let { musicSourceSettings.update(it) }
+                    data.theme?.let { imported ->
+                        // 背景图文件不随备份走：保留本机现有背景图，只恢复参数
+                        themeSettings.update { current ->
+                            imported.copy(
+                                backgroundImagePath = current.backgroundImagePath,
+                                backgroundVideoPath = current.backgroundVideoPath,
+                                backgroundVideoPosterPath =
+                                    current.backgroundVideoPosterPath,
+                                backgroundAccentArgb = current.backgroundAccentArgb,
+                                backgroundLuminance = current.backgroundLuminance,
+                                backgroundLuminanceLow =
+                                    current.backgroundLuminanceLow,
+                                backgroundLuminanceHigh =
+                                    current.backgroundLuminanceHigh,
+                            )
+                        }
                     }
-                }
-                // 均衡预设整体替换
-                eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
-                data.eqPresets.forEach { eqPresetStore.save(it) }
-                // 首页问候开关/昵称：旧备份没有此字段（null）就不动本机现值
-                listOfNotNull(
-                    data.greetingEnabled,
-                    data.nickname,
-                    data.signatureAnimation,
-                ).takeIf { it.isNotEmpty() }?.let {
-                    greetingSettings.update { current ->
-                        current.copy(
-                            enabled = data.greetingEnabled ?: current.enabled,
-                            nickname = data.nickname ?: current.nickname,
-                            signatureAnimation = data.signatureAnimation
-                                ?: current.signatureAnimation,
-                        )
+                    // 均衡预设整体替换
+                    eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
+                    data.eqPresets.forEach { eqPresetStore.save(it) }
+                    // 首页问候开关/昵称：旧备份没有此字段（null）就不动本机现值
+                    listOfNotNull(
+                        data.greetingEnabled,
+                        data.nickname,
+                        data.signatureAnimation,
+                    ).takeIf { it.isNotEmpty() }?.let {
+                        greetingSettings.update { current ->
+                            current.copy(
+                                enabled = data.greetingEnabled ?: current.enabled,
+                                nickname = data.nickname ?: current.nickname,
+                                signatureAnimation = data.signatureAnimation
+                                    ?: current.signatureAnimation,
+                            )
+                        }
                     }
+                    // app 层杂项设置/下载音质：旧备份没有（null）就不动本机
+                    data.extra?.let { extraSettings.apply(it) }
+                    data.downloadQuality?.let { downloads.setDownloadQuality(it) }
+                    // 搜索历史整体替换（history() 是新→旧，add 是置顶，所以倒序加）
+                    searchHistory.clear()
+                    data.searchHistory.asReversed().forEach { searchHistory.add(it) }
                 }
-                // app 层杂项设置/下载音质：旧备份没有（null）就不动本机
-                data.extra?.let { extraSettings.apply(it) }
-                data.downloadQuality?.let { downloads.setDownloadQuality(it) }
-                // 搜索历史整体替换（history() 是新→旧，add 是置顶，所以倒序加）
-                searchHistory.clear()
-                data.searchHistory.asReversed().forEach { searchHistory.add(it) }
             }
+        }.onFailure { error ->
+            // 逆序尽力写回旧值，单项回滚失败不挡其余项
+            runCatching {
+                searchHistory.clear()
+                oldSearch.asReversed().forEach { searchHistory.add(it) }
+            }
+            runCatching { downloads.setDownloadQuality(oldDownloadQuality) }
+            runCatching { extraSettings.apply(oldExtra) }
+            runCatching { greetingSettings.update { oldGreeting } }
+            runCatching {
+                eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
+                oldEq.forEach { eqPresetStore.save(it) }
+            }
+            runCatching { themeSettings.update { oldTheme } }
+            runCatching { musicSourceSettings.update(oldPlatform) }
+            runCatching { audioEffectSettings.update(oldAudio) }
+            runCatching { playbackSettings.update(oldPlayback) }
+            runCatching { library.replaceSnapshot(oldLibrary) }
+            throw error
         }
+        pending = null
     }
 
     override fun discardImport() {

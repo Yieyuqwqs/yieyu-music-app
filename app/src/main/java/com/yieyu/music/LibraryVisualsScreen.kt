@@ -62,6 +62,7 @@ import com.yieyu.core.domain.util.MoodCalendar
 import com.yieyu.core.domain.util.TimelineReplay
 import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.highlightClickable
 import java.text.SimpleDateFormat
@@ -132,6 +133,7 @@ private fun VisualIndexPage(
         VisualPage.MOOD_CALENDAR to "${diary.size} 天日记",
     )
     LazyColumn(
+        state = rememberRetainedLazyListState("library:visuals:index"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -459,6 +461,7 @@ private fun RelationsPage(
     }
     (graph.nodes.size >= 2 && graph.edges.isNotEmpty()).takeIf { it }?.let {
         LazyColumn(
+            state = rememberRetainedLazyListState("library:visuals:relations"),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -619,6 +622,7 @@ private fun MoodCalendarPage(viewModel: LibraryExtrasViewModel) {
     val selected = cells.firstOrNull { it.dayStartMs == selectedDay }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:visuals:mood"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

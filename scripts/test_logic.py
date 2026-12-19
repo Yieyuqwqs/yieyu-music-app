@@ -996,7 +996,9 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertNotIn("kuwoAntiUrl", src)
         self.assertIn("publicGatewayBase", src)
         self.assertIn("还没填 API KEY/卡密", src)
-        self.assertNotIn("gatewayDefault", src)
+        # 金标网关串行第一、自有 Rust 第二：gatewayDefault 只出现一次且在 resolveByYieyu 之前
+        self.assertEqual(src.count("SensitiveStrings.gatewayDefault"), 1)
+        self.assertLess(src.index("gatewayDefault"), src.index("resolveByYieyu(base"))
         self.assertNotIn("ikun", src.lower())
         settings_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/RemoteApiSettingsImpl.kt")
         self.assertIn("SensitiveStrings.publicGatewayBase", settings_src)
@@ -1005,7 +1007,7 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertNotIn("gatewayDefault", settings_src)
         inventory = src_of(ROOT / "scripts/sensitive_strings.json")
         self.assertIn('"name": "publicGatewayBase"', inventory)
-        self.assertIn('"value": "http://47.93.170.110:8080"', inventory)
+        self.assertIn('"value": "http://47.93.170.110:18083"', inventory)
         self.assertIn('"name": "publicGatewayToken"', inventory)
         self.assertIn('"value": "bzv13ikh1YU2lwexjverzMDG"', inventory)
         protocol_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/source/SourceProtocol.kt")
@@ -1338,7 +1340,9 @@ class FrozenResolveLayerTest(unittest.TestCase):
         resolve_src = src_of(RESOLVE_CLIENT_KT)
         self.assertEqual(resolve_src.count("SensitiveStrings.authstField"), 0)  # 夜雨解析不再引用
         self.assertNotIn("ikun", resolve_src.lower())
-        self.assertNotIn("gatewayDefault", resolve_src)
+        # 金标通道不带卡密字段：gatewayDefault 一处且 golden=true 标记隔离
+        self.assertEqual(resolve_src.count("SensitiveStrings.gatewayDefault"), 1)
+        self.assertIn("golden = true", resolve_src)
         self.assertNotIn("musickey", resolve_src)
         direct = find_src("musickey", "core/network/src/main/java/**/*.kt")
         self.assertIsNotNone(direct)

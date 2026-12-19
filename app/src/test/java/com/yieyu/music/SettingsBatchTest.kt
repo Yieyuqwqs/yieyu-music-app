@@ -29,6 +29,12 @@ class SettingsBatchTest {
         assertTrue(keywordsOf(SettingsPage.BACKUP).contains("导入"))
         assertTrue(keywordsOf(SettingsPage.LISTEN_TOGETHER).contains("一起听歌"))
         assertTrue(keywordsOf(SettingsPage.LISTEN_TOGETHER).contains("房间码"))
+        assertTrue(keywordsOf(SettingsPage.PLAYBACK).contains("均衡器"))
+        assertTrue(keywordsOf(SettingsPage.LYRIC_APP).contains("歌词设置"))
+        assertTrue(keywordsOf(SettingsPage.LYRIC_APP).contains("当前行高亮"))
+        assertTrue(keywordsOf(SettingsPage.RESOLVER).contains("解析器"))
+        assertTrue(keywordsOf(SettingsPage.RESOLVER).contains("自定义源"))
+        assertTrue(keywordsOf(SettingsPage.RESOLVER).contains("解析通道"))
     }
 
     @Test

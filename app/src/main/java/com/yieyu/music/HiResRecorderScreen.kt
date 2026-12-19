@@ -50,6 +50,7 @@ import com.yieyu.core.domain.util.RecorderAudio
 import com.yieyu.core.domain.util.RecordingFormat
 import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,6 +97,7 @@ internal fun HiResRecorderPage(
     }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:recorder"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             horizontal = 20.dp, vertical = 12.dp,
