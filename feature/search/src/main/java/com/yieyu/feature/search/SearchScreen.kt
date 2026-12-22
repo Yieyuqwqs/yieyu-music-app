@@ -2,7 +2,13 @@ package com.yieyu.feature.search
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
@@ -258,9 +264,17 @@ fun SearchScreen(
                 .fillMaxSize()
                 .imePadding(),
         ) {
-            header()
-            // 发现入口：不改底部 Tab，多一条"逛"的路就够
-            Row(
+            // 问候头+发现行：打字/出结果后收起让位给结果区（见 showHomeHeader），
+            // 不收的话固定头+底栏+键盘把结果挤到看不见歌名
+            AnimatedVisibility(
+                visible = state.showHomeHeader,
+                enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(240)),
+            ) {
+                Column {
+                    header()
+                    // 发现入口：不改底部 Tab，多一条"逛"的路就够
+                    Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -280,6 +294,8 @@ fun SearchScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
+                    }
+                }
             }
 
             PlatformRow(
@@ -296,13 +312,19 @@ fun SearchScreen(
                 onCoordinates = { coordinates.row = it },
             )
 
-            Text(
-                text = "搜索",
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
-            )
+            AnimatedVisibility(
+                visible = state.showHomeHeader,
+                enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(240)),
+            ) {
+                Text(
+                    text = "搜索",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                )
+            }
 
             TextField(
                 value = state.keyword,

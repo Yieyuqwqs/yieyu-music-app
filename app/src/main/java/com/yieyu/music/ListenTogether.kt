@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -389,8 +387,9 @@ internal fun ListenTogetherBody(
             OutlinedButton(onClick = { viewModel.seekBy(10000L) }) { Text("+10秒") }
         }
         Text("共享队列", style = MaterialTheme.typography.titleMedium)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(state.queue) { index, track ->
+        // 普通 Column：设置子页是单 item 懒列表无界高度，内嵌 LazyColumn 会崩
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            state.queue.forEachIndexed { index, track ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

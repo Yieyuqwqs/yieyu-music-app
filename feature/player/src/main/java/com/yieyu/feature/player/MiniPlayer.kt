@@ -328,7 +328,8 @@ private fun MiniPlayer(
                                 listOf(base, switched?.label)
                                     .filterNotNull().joinToString(" · ")
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            // 歌名与搜索/歌单行同档 bodyLarge：旧 bodyMedium 在底栏小字看不清歌名
+                            style = MaterialTheme.typography.bodyLarge,
                             color = tokens.onGlass,
                         )
                     }
@@ -446,7 +447,7 @@ private fun MiniLyricLeaf(
         derivedStateOf { positionState.value / WORD_HIGHLIGHT_BUCKET_MS }
     }
     val style = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         lineHeight = 17.sp,
         fontFamily = rememberLyricFontFamily(settings),
     )

@@ -67,6 +67,12 @@ data class SearchUiState(
     val showEmpty: Boolean
         get() = hasSearched && currentKindEmpty &&
             !isSearching && error == null
+
+    /** 首页问候头只在没输入、没搜过、没结果时占屏：一打字或一出结果就收起，
+     * 结果区拿回整段高度，不再被固定头挤到只剩一两行看不见歌名。清空关键词
+     * 时 reducer 已把 hasSearched/结果一并清掉，问候头自然回来。 */
+    val showHomeHeader: Boolean
+        get() = keyword.isBlank() && currentKindEmpty && !hasSearched
 }
 
 sealed interface SearchIntent : MviIntent {

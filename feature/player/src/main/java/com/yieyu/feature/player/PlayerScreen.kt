@@ -911,6 +911,8 @@ fun PlayerScreen(
                                 pageWidthPx = pageWidthPxState,
                             ) {
                                 LyricsTopBar(
+                                    title = state.song?.title.orEmpty(),
+                                    artist = state.song?.artist.orEmpty(),
                                     isQualitySwitching = state.isQualitySwitching,
                                     isBuffering = state.isBuffering,
                                     // 左上先回封面，不直接退出播放页回主页
@@ -1574,9 +1576,11 @@ private fun CoverTopBar(
     }
 }
 
-/** 歌词模式顶栏：左下拉收起，右更多 */
+/** 歌词模式顶栏：左下拉收起，中歌名歌手，右更多（控制区隐藏后歌名不消失） */
 @Composable
 private fun LyricsTopBar(
+    title: String,
+    artist: String,
     isQualitySwitching: Boolean,
     isBuffering: Boolean,
     onBack: () -> Unit,
@@ -1595,7 +1599,25 @@ private fun LyricsTopBar(
                 modifier = Modifier.size(32.dp),
             )
         }
-        Spacer(Modifier.weight(1f))
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = tokens.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         StatusHint(isQualitySwitching, isBuffering)
         IconButton(onClick = onMore, modifier = Modifier.size(48.dp)) {
             Icon(

@@ -64,6 +64,14 @@ class PlayerLayoutTest {
     }
 
     @Test
+    fun lyricWindow_tallEnoughForCurrentAndNeighbourLines() {
+        // 歌词窗太矮只剩一两行还被景深压暗 = 看不到歌词；常见屏至少 84dp，矮屏至少 72dp
+        assertTrue(playerLayoutMetrics(390f, 850f).lyricWindowHeightDp >= 84f)
+        assertTrue(playerLayoutMetrics(360f, 760f).lyricWindowHeightDp >= 84f)
+        assertTrue(playerLayoutMetrics(360f, 640f).lyricWindowHeightDp >= 72f)
+    }
+
+    @Test
     fun lyricsControls_liftedIntoThumbZone() {
         // 歌词页操作区抬离底边，与封面页同高不跳位
         assertEquals(52f, playerLayoutMetrics(390f, 850f).lyricsControlsBottomGapDp, 0.5f)

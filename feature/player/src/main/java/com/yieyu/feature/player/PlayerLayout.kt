@@ -52,7 +52,9 @@ internal fun playerLayoutMetrics(
     // 状态槽平时多为空：高屏留一点呼吸，矮屏收至 0，
     // 真有错误/状态时槽体自行长高（只在那一刻移位）
     val status = ((height - 720f) / 8f).coerceIn(0f, 16f)
-    val lyricBase = (height * 0.10f).coerceIn(60f, 84f)
+    // 歌词窗下限抬到能完整放下当前行+邻行：旧 60~84dp 在常见屏只剩一两行、
+    // 邻行还被景深压暗，夜雨真机报看不到歌词；多占的高度从呼吸间隙里出，黑胶不缩
+    val lyricBase = (height * 0.12f).coerceIn(72f, 104f)
 
     val fixed = PlayerLayoutSpec.TOP_BAR_DP +
         PlayerLayoutSpec.TITLE_BLOCK_DP +
