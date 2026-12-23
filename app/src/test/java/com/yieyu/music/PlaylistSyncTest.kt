@@ -1,5 +1,9 @@
 package com.yieyu.music
 
+import com.yieyu.core.domain.repository.CredentialUse
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.PlatformAccount
+import com.yieyu.core.domain.repository.PlatformAccountState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,5 +79,43 @@ class PlaylistSyncTest {
             PlaylistSyncSummary(failedNames = listOf("甲", "乙")),
         )
         assertTrue(message.contains("同步失败 2 个（甲、乙）"))
+    }
+
+    @Test
+    fun autoSyncPending_loggedInOnlyOncePerProcess() {
+        val accounts = mapOf(
+            MusicPlatform.NETEASE to PlatformAccount(
+                MusicPlatform.NETEASE, PlatformAccountState.LOGGED_IN,
+            ),
+            MusicPlatform.QQ to PlatformAccount(
+                MusicPlatform.QQ, PlatformAccountState.LOGGED_IN,
+            ),
+            MusicPlatform.KUGOU to PlatformAccount(
+                MusicPlatform.KUGOU, PlatformAccountState.EXPIRED,
+            ),
+            MusicPlatform.KUWO to PlatformAccount(
+                MusicPlatform.KUWO, PlatformAccountState.LOGGED_IN,
+            ),
+        )
+        val uses = mapOf(
+            MusicPlatform.KUWO to CredentialUse(allowSyncPlaylists = false),
+        )
+        // 已登录+开关开才进名单；过期、关开关不进
+        assertEquals(
+            listOf(MusicPlatform.NETEASE, MusicPlatform.QQ),
+            autoSyncPending(accounts, uses, emptySet()),
+        )
+        // 本次进程自动跑过的平台不再进名单（手动按钮不受此限）
+        assertEquals(
+            listOf(MusicPlatform.QQ),
+            autoSyncPending(accounts, uses, setOf(MusicPlatform.NETEASE)),
+        )
+        assertEquals(
+            emptyList<MusicPlatform>(),
+            autoSyncPending(
+                accounts, uses,
+                setOf(MusicPlatform.NETEASE, MusicPlatform.QQ),
+            ),
+        )
     }
 }

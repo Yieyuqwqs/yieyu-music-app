@@ -146,6 +146,35 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun relay_manifestRunAndDataGate() {
+        // 中继清单 versionCode = run×10+ABI 偏移（7542 是 754 的 arm64 包）
+        assertEquals(754, UpdateChecker.relayRemoteRun(7542))
+        assertEquals(755, UpdateChecker.relayRemoteRun(7550))
+        // 清单没填（0）/形态不对：无数据，回退 GitHub 直连
+        assertNull(UpdateChecker.relayRemoteRun(0))
+        assertNull(UpdateChecker.relayRemoteRun(9))
+        assertTrue(
+            UpdateChecker.relayHasData(
+                7552, "https://example.invalid/app-arm64-v8a-release.apk",
+            ),
+        )
+        assertFalse(UpdateChecker.relayHasData(0, "https://example.invalid/a.apk"))
+        assertFalse(UpdateChecker.relayHasData(7552, "  "))
+    }
+
+    @Test
+    fun relay_cloudBaseUrlFromGatewayBase() {
+        assertEquals(
+            "http://host.invalid:18082",
+            UpdateChecker.cloudBaseUrl("http://host.invalid:18083"),
+        )
+        assertEquals(
+            "http://host.invalid:18082",
+            UpdateChecker.cloudBaseUrl("http://host.invalid:8080"),
+        )
+    }
+
+    @Test
     fun isNewer_unparseableNeverNewer() {
         assertFalse(UpdateChecker.isNewer("latest", "1.0.1"))
         assertFalse(UpdateChecker.isNewer("", "1.0.1"))

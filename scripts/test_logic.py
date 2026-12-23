@@ -996,9 +996,9 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertNotIn("kuwoAntiUrl", src)
         self.assertIn("publicGatewayBase", src)
         self.assertIn("还没填 API KEY/卡密", src)
-        # 金标网关串行第一、自有 Rust 第二：gatewayDefault 只出现一次且在 resolveByYieyu 之前
+        # 北京自有解析串行第一、金标网关兜底（2026-12-23 夜雨拍板）：gatewayDefault 只出现一次且在 resolveByYieyu 之后
         self.assertEqual(src.count("SensitiveStrings.gatewayDefault"), 1)
-        self.assertLess(src.index("gatewayDefault"), src.index("resolveByYieyu(base"))
+        self.assertLess(src.index("resolveByYieyu(base"), src.index("gatewayDefault"))
         self.assertNotIn("ikun", src.lower())
         settings_src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/RemoteApiSettingsImpl.kt")
         self.assertIn("SensitiveStrings.publicGatewayBase", settings_src)

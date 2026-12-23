@@ -1,6 +1,7 @@
 package com.yieyu.music
 
 import android.os.Build
+import com.yieyu.core.domain.util.SensitiveStrings
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
@@ -39,10 +40,10 @@ sealed interface UpdateCheckResult {
     data class Failed(val reason: String) : UpdateCheckResult
 }
 
-/** 查 GitHub 滚动 prerelease「ci-latest」（仓库只有这一个 release，prerelease 不进
- * 正式版 latest 入口）。versionName 恒为 0.0.0.1 比不出新旧，按 release notes 里的
- * CI run 编号与本机包的 BuildConfig.CI_RUN_NUMBER 比。只提示 + 给出按本机 ABI
- * 选好的 APK 直链，绝不自动下载/安装——装不装由用户自己决定。 */
+/** 查新包双路：优先自有云服务中继（北京同机 18082 更新清单，国内直连稳），
+ * 中继无数据/失败再回退 GitHub 滚动 prerelease「ci-latest」（国内直连常超时）。
+ * versionName 恒为 0.0.0.1 比不出新旧，按 CI 编号与本机包的
+ * BuildConfig.CI_RUN_NUMBER 比。只提示 + 给 APK 直链，绝不自动下载/安装。 */
 internal data class ApkAsset(val name: String, val downloadUrl: String)
 
 /** 新旧判定：远端编号缺失或本机是本地包（编号 0）都算比不出，不冒充已是最新 */
@@ -60,6 +61,87 @@ object UpdateChecker {
 
     suspend fun check(currentVersionName: String): UpdateCheckResult =
         withContext(Dispatchers.IO) {
+            checkRelay() ?: checkGitHub()
+        }
+
+    /** 云服务中继地址：与一起听同口径，从预置解析地址换同机云服务端口 */
+    internal fun cloudBaseUrl(gatewayBase: String): String =
+        gatewayBase.removeSuffix(":18083").removeSuffix(":8080") + ":18082"
+
+    /** 中继清单 versionCode 口径 run 编号×10+ABI 偏移，还原 run 编号；
+     * 清单没填（0）或形态不对回 null，上层回退 GitHub，不猜。 */
+    internal fun relayRemoteRun(versionCode: Int): Int? =
+        (versionCode / 10).takeIf { versionCode >= 10 }
+
+    /** 中继有可用数据：编号与直链都得有，缺一算没填、回退直连 */
+    internal fun relayHasData(versionCode: Int, url: String): Boolean =
+        relayRemoteRun(versionCode) != null && url.isNotBlank()
+
+    /** 先问自有中继：有清单数据就按它判新旧；无数据/鉴权不过/网络失败回 null
+     * 让上层回退 GitHub 直连，不把中继没填装成已是最新。 */
+    private fun checkRelay(): UpdateCheckResult? {
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = cloudBaseUrl(SensitiveStrings.publicGatewayBase) +
+                SensitiveStrings.cloudUpdatePath
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6_000
+                readTimeout = 6_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "YieYuMusic-UpdateCheck")
+                setRequestProperty(
+                    "Authorization",
+                    "Bearer ${SensitiveStrings.publicGatewayToken}",
+                )
+            }
+            val conn = checkNotNull(connection)
+            (conn.responseCode in 200..299).takeIf { it } ?: return null
+            val body = conn.inputStream.use {
+                it.readBytesCapped(
+                    MAX_RESPONSE_BYTES,
+                    "更新清单过大（超过 ${MAX_RESPONSE_BYTES / 1024}KB）",
+                ).decodeToString()
+            }
+            val latest = JSONObject(body).optJSONObject("latest") ?: return null
+            val versionCode = latest.optInt("versionCode")
+            val downloadUrl = latest.optString("url").trim()
+            relayHasData(versionCode, downloadUrl).takeIf { it } ?: return null
+            val remoteRun = relayRemoteRun(versionCode)
+            val currentRun = BuildConfig.CI_RUN_NUMBER
+            when (verdict(remoteRun, currentRun)) {
+                UpdateVerdict.UP_TO_DATE -> UpdateCheckResult.UpToDate(
+                    latestTag = "ci-latest",
+                    remoteRun = remoteRun,
+                    currentRun = currentRun,
+                )
+                UpdateVerdict.NEWER, UpdateVerdict.UNKNOWN ->
+                    UpdateCheckResult.NewVersion(
+                        tag = "ci-latest",
+                        name = latest.optString("versionName")
+                            .ifBlank { "CI 包" },
+                        notes = latest.optString("notes").trim(),
+                        pageUrl = RELEASES_PAGE,
+                        downloadUrl = downloadUrl,
+                        assetName = downloadUrl.substringAfterLast('/')
+                            .takeIf { it.endsWith(".apk", ignoreCase = true) },
+                        remoteRun = remoteRun,
+                        currentRun = currentRun,
+                        comparisonUnknown =
+                            verdict(remoteRun, currentRun) ==
+                                UpdateVerdict.UNKNOWN,
+                    )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun checkGitHub(): UpdateCheckResult =
+        run {
             var connection: HttpURLConnection? = null
             try {
                 connection = (URL(CI_LATEST_API).openConnection()
@@ -72,18 +154,18 @@ object UpdateChecker {
                 val conn = checkNotNull(connection)
                 val code = conn.responseCode
                 (code == 404).takeIf { it }?.let { _ ->
-                    return@withContext UpdateCheckResult.Failed(
+                    return@run UpdateCheckResult.Failed(
                         "GitHub 上还没有 CI 包（ci-latest 不存在），稍后再试",
                     )
                 }
                 (code == 403 || code == 429).takeIf { it }?.let { _ ->
-                    return@withContext UpdateCheckResult.Failed(
+                    return@run UpdateCheckResult.Failed(
                         "检查被 GitHub 限流了（HTTP $code），稍后再试；" +
                             "这不代表已是最新",
                     )
                 }
                 (code !in 200..299).takeIf { it }?.let { _ ->
-                    return@withContext UpdateCheckResult.Failed(
+                    return@run UpdateCheckResult.Failed(
                         "检查失败：GitHub 回 HTTP $code，稍后再试",
                     )
                 }
@@ -96,7 +178,7 @@ object UpdateChecker {
                 val json = JSONObject(body)
                 val tag = json.optString("tag_name").trim()
                 tag.isEmpty().takeIf { it }?.let { _ ->
-                    return@withContext UpdateCheckResult.Failed(
+                    return@run UpdateCheckResult.Failed(
                         "检查失败：发布信息里没有版本号",
                     )
                 }

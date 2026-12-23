@@ -73,9 +73,8 @@ internal fun AboutSettingsPage(
                     android.os.Build.VERSION_CODES.P -> info.longVersionCode
                 else -> @Suppress("DEPRECATION") info.versionCode.toLong()
             }
-            "${info.versionName ?: "未知"}（$code）" +
-                (" · CI #${BuildConfig.CI_RUN_NUMBER}"
-                    .takeIf { BuildConfig.CI_RUN_NUMBER > 0 } ?: "")
+            // 包号只内部比新旧、检查更新结果里报，关于页不露
+            "${info.versionName ?: "未知"}（$code）"
         }.getOrDefault("未知")
     }
     val icon = remember(context) {

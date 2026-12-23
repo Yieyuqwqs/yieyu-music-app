@@ -49,7 +49,7 @@ data class ResolvedPlay(
     val trial: Boolean = false,
 )
 
-/** 夜雨解析「id → 直链」：默认内置公开 LX 网关，自定义网关优先。 */
+/** 夜雨解析「id → 直链」：默认北京自有解析第一、金标网关兜底，亲手自定义只走自定义。 */
 @Singleton
 class ResolveClient @Inject constructor(
     private val client: OkHttpClient,
@@ -107,19 +107,20 @@ class ResolveClient @Inject constructor(
     ): ResolvedPlay {
         // 配置层已区分内置与自定义；空地址只作防御回落到内置服务
         val base = settings.baseUrl().ifBlank { SensitiveStrings.publicGatewayBase }
-        // 默认金标网关串行第一（不用填卡密）、自有 Rust 第二；亲手自定义只走自定义
+        // 默认北京自有解析串行第一、金标网关兜底（夜雨 2026-12-23 拍板：金标在他网络慢/不通
+        // 会堵住北京）；亲手自定义只走自定义，用户排的通道顺序不受影响
         val chains = listOf<List<suspend () -> ResolvedPlay>>(
             listOf(
                 { resolveByLxSource(base, platform, songId, quality, title, artist, durationSec) },
             ),
             listOf(
+                { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
                 {
                     resolveByLxSource(
                         SensitiveStrings.gatewayDefault, platform, songId, quality,
                         title, artist, durationSec, golden = true,
                     )
                 },
-                { resolveByYieyu(base, platform, songId, quality, title, artist, durationSec) },
             ),
         )[settings.usesBuiltInGateway().compareTo(false)]
         var lastError: Exception? = null

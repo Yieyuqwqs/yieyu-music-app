@@ -672,6 +672,10 @@
   {
    "name": "qqListeningMethod",
    "value": "ListeningMusicReport"
+  },
+  {
+   "name": "cloudUpdatePath",
+   "value": "/api/v1/update"
   }
  ]
 }

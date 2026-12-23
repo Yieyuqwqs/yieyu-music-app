@@ -92,7 +92,7 @@ private val MY_PLAYLIST_PLATFORMS = setOf(
 
 /** 扫码确认直达：二维码内容本身就是官方确认链接时，点一下拉起官方 App 确认，免存图片再扫。
  * 只认 https 链接形态（QQ 是图片码、酷狗可能只是令牌串，都不给假按钮，保存图片扫码兜底照旧）。 */
-internal data class QrConfirmTarget(val url: String, val packageName: String)
+data class QrConfirmTarget(val url: String, val packageName: String)
 
 internal fun qrConfirmTarget(
     platform: MusicPlatform,
@@ -107,6 +107,17 @@ internal fun qrConfirmTarget(
         else -> return null
     }
     return QrConfirmTarget(url = url, packageName = packageName)
+}
+
+/** 进页自动补同步名单：支持个人歌单、已登录、同步开关开、本次进程没自动跑过 */
+internal fun autoSyncPending(
+    accounts: Map<MusicPlatform, PlatformAccount>,
+    credentialUses: Map<MusicPlatform, CredentialUse>,
+    alreadyAutoSynced: Set<MusicPlatform>,
+): List<MusicPlatform> = MY_PLAYLIST_PLATFORMS.filter { platform ->
+    platform !in alreadyAutoSynced &&
+        accounts[platform]?.state == PlatformAccountState.LOGGED_IN &&
+        (credentialUses[platform] ?: CredentialUse()).allowSyncPlaylists
 }
 
 /** 一次整批同步的实数账：成功几个、共多少首、新增多少、没拿到多少、失败哪几个 */
@@ -199,13 +210,36 @@ class PlatformAccountsViewModel @Inject constructor(
     private var qrSession: QrLoginSession? = null
     private var syncJob: Job? = null
 
-    /** 进设置页探活已登录平台（昵称回填/过期标记），网络失败不误判 */
+    /** 进平台账号页：探活已登录平台，再给已登录平台补一次自动同步。
+     * 只挂登录成功回调时，覆盖更新的已登录用户永不触发、歌单进不来；
+     * 同平台本次进程只自动跑一次，防反复进页刷爆，手动按钮仍可再跑。 */
     fun refreshAll() {
         viewModelScope.launch {
             accounts.value.values
                 .filter { it.state != PlatformAccountState.LOGGED_OUT }
                 .forEach { runCatching { accountsRepo.refreshAccount(it.platform) } }
+            autoSyncLoggedInOnce()
         }
+    }
+
+    private suspend fun autoSyncLoggedInOnce() {
+        val pending = autoSyncPending(
+            accounts = accounts.value,
+            credentialUses = credentialUses.value,
+            alreadyAutoSynced = autoSyncedPlatforms,
+        )
+        pending.forEach { platform ->
+            autoSyncedPlatforms += platform
+            // 整批同步一次只跑一个平台，等上一批收尾再接下一个
+            while (_state.value.syncingPlatform != null) delay(500)
+            syncAllPlaylists(platform)
+            syncJob?.join()
+        }
+    }
+
+    private companion object {
+        /** 本次进程已自动补同步过的平台（进程级，页面重建不重跑） */
+        val autoSyncedPlatforms = mutableSetOf<MusicPlatform>()
     }
 
     fun webLoginUrl(platform: MusicPlatform): String? = accountsRepo.webLoginUrl(platform)
