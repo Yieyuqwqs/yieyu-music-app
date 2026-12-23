@@ -65,6 +65,8 @@ val obfuscationCommit: String =
         ?: ProcessBuilder("git", "rev-parse", "HEAD").directory(rootProject.projectDir)
             .start().inputStream.bufferedReader().readText().trim()
             .ifBlank { "local" }
+// 构建身份进包：软件内更新按 CI 编号比新旧（versionName 恒定比不出），本地包编号 0
+val ciRunNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val obfuscationGenDir = layout.buildDirectory.dir("generated/obfuscation")
 val generateObfuscationRules by tasks.registering(Exec::class) {
     inputs.property("seed", obfuscationSeed)
@@ -93,6 +95,8 @@ android {
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCertSha256\"")
+        buildConfigField("String", "BUILD_COMMIT", "\"$obfuscationCommit\"")
+        buildConfigField("int", "CI_RUN_NUMBER", "$ciRunNumber")
     }
 
     signingConfigs {

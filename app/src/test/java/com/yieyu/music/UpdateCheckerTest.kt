@@ -100,6 +100,52 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun parseCiRunNumber_fromReleaseNotes() {
+        // CI publish 步 notes 原文形态
+        assertEquals(
+            754,
+            UpdateChecker.parseCiRunNumber(
+                "CI 最新包（非正式版）：commit f67c4bdae88df35fea76343819cad3222087eba9，run #754。versionName 不变",
+            ),
+        )
+        assertEquals(753, UpdateChecker.parseCiRunNumber("run #753"))
+        assertNull(UpdateChecker.parseCiRunNumber("没有编号的说明"))
+        assertNull(UpdateChecker.parseCiRunNumber("run #"))
+        assertNull(UpdateChecker.parseCiRunNumber("run #0"))
+        assertNull(UpdateChecker.parseCiRunNumber(""))
+    }
+
+    @Test
+    fun parseCiCommit_targetFirstThenNotes() {
+        assertEquals(
+            "f67c4bd",
+            UpdateChecker.parseCiCommit(
+                notes = "commit abcdef1234567，run #754",
+                targetCommitish = "f67c4bdae88df35fea76343819cad3222087eba9",
+            ),
+        )
+        assertEquals(
+            "abcdef1",
+            UpdateChecker.parseCiCommit(
+                notes = "commit abcdef1234567，run #754",
+                targetCommitish = "main",
+            ),
+        )
+        assertNull(UpdateChecker.parseCiCommit("啥都没有", ""))
+    }
+
+    @Test
+    fun verdict_byCiRunNumberUnknownNeverUpToDate() {
+        assertEquals(UpdateVerdict.NEWER, UpdateChecker.verdict(754, 753))
+        assertEquals(UpdateVerdict.UP_TO_DATE, UpdateChecker.verdict(753, 753))
+        assertEquals(UpdateVerdict.UP_TO_DATE, UpdateChecker.verdict(752, 753))
+        // 本地包编号 0 / 远端解析不出编号：比不出，不冒充已是最新
+        assertEquals(UpdateVerdict.UNKNOWN, UpdateChecker.verdict(754, 0))
+        assertEquals(UpdateVerdict.UNKNOWN, UpdateChecker.verdict(null, 753))
+        assertEquals(UpdateVerdict.UNKNOWN, UpdateChecker.verdict(null, 0))
+    }
+
+    @Test
     fun isNewer_unparseableNeverNewer() {
         assertFalse(UpdateChecker.isNewer("latest", "1.0.1"))
         assertFalse(UpdateChecker.isNewer("", "1.0.1"))

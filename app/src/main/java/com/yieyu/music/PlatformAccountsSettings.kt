@@ -50,6 +50,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -85,6 +86,54 @@ private val MY_PLAYLIST_PLATFORMS = setOf(
     MusicPlatform.BILIBILI,
 )
 
+/** 一次整批同步的实数账：成功几个、共多少首、新增多少、没拿到多少、失败哪几个 */
+internal data class PlaylistSyncSummary(
+    val syncedPlaylists: Int = 0,
+    val totalSongs: Int = 0,
+    val addedSongs: Int = 0,
+    val missingSongs: Int = 0,
+    val failedNames: List<String> = emptyList(),
+) {
+    operator fun plus(other: PlaylistSyncSummary): PlaylistSyncSummary =
+        PlaylistSyncSummary(
+            syncedPlaylists = syncedPlaylists + other.syncedPlaylists,
+            totalSongs = totalSongs + other.totalSongs,
+            addedSongs = addedSongs + other.addedSongs,
+            missingSongs = missingSongs + other.missingSongs,
+            failedNames = failedNames + other.failedNames,
+        )
+}
+
+/** 同步写入计划：同名复用已有歌单只加新歌，不加后缀堆副本；空白名给兜底名 */
+internal data class PlaylistSyncWritePlan(val name: String, val reuseExisting: Boolean)
+
+internal fun playlistSyncWritePlan(
+    importedName: String,
+    existingNames: Set<String>,
+): PlaylistSyncWritePlan {
+    val name = importedName.trim().takeIf { it.isNotEmpty() } ?: "未命名歌单"
+    return PlaylistSyncWritePlan(name = name, reuseExisting = name in existingNames)
+}
+
+/** 同步完成的人话实数：几个歌单、共多少首、新增多少，失败与没拿到的都点名 */
+internal fun playlistSyncSummaryMessage(
+    platformLabel: String,
+    summary: PlaylistSyncSummary,
+): String = when {
+    summary.syncedPlaylists == 0 && summary.failedNames.isEmpty() ->
+        "${platformLabel}账号下没有歌单，没什么可同步的"
+    summary.syncedPlaylists == 0 ->
+        "${platformLabel}歌单同步失败 ${summary.failedNames.size} 个" +
+            "（${summary.failedNames.joinToString("、")}），稍后点「同步全部歌单」重试"
+    else -> "已同步 ${summary.syncedPlaylists} 个${platformLabel}歌单" +
+        "，共 ${summary.totalSongs} 首，新增 ${summary.addedSongs} 首" +
+        ("，${summary.missingSongs} 首下架/超上限没拿到"
+            .takeIf { summary.missingSongs > 0 } ?: "") +
+        ("，失败 ${summary.failedNames.size} 个" +
+            "（${summary.failedNames.joinToString("、")}）"
+            .takeIf { summary.failedNames.isNotEmpty() } ?: "")
+}
+
 data class PlatformAccountsUiState(
     val message: String? = null,
     val busyPlatform: MusicPlatform? = null,
@@ -97,6 +146,8 @@ data class PlatformAccountsUiState(
     val myPlaylistsPlatform: MusicPlatform? = null,
     val loadingPlaylists: Boolean = false,
     val importingPlaylistId: String? = null,
+    /** 正在整批同步歌单的平台（防重复触发，进度走 message） */
+    val syncingPlatform: MusicPlatform? = null,
 )
 
 @HiltViewModel
@@ -121,6 +172,7 @@ class PlatformAccountsViewModel @Inject constructor(
 
     private var qrJob: Job? = null
     private var qrSession: QrLoginSession? = null
+    private var syncJob: Job? = null
 
     /** 进设置页探活已登录平台（昵称回填/过期标记），网络失败不误判 */
     fun refreshAll() {
@@ -153,14 +205,8 @@ class PlatformAccountsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val account = accountsRepo.completeWebLogin(platform, cookieHeader)
-                _state.update {
-                    it.copy(
-                        busyPlatform = null,
-                        webPlatform = null,
-                        message = "${platform.label}登录成功" +
-                            (account.nickname?.let { name -> "（$name）" } ?: ""),
-                    )
-                }
+                _state.update { it.copy(busyPlatform = null, webPlatform = null) }
+                onLoginSuccess(platform, account.nickname)
             } catch (e: PlatformLoginException) {
                 _state.update {
                     it.copy(busyPlatform = null, message = e.message)
@@ -206,14 +252,8 @@ class PlatformAccountsViewModel @Inject constructor(
                         return@launch
                     }
                     is QrPollResult.Success -> {
-                        _state.update {
-                            it.copy(
-                                qrPlatform = null,
-                                qrBitmap = null,
-                                message = "${platform.label}登录成功" +
-                                    (result.account.nickname?.let { name -> "（$name）" } ?: ""),
-                            )
-                        }
+                        _state.update { it.copy(qrPlatform = null, qrBitmap = null) }
+                        onLoginSuccess(platform, result.account.nickname)
                         return@launch
                     }
                     is QrPollResult.Failed -> {
@@ -233,6 +273,9 @@ class PlatformAccountsViewModel @Inject constructor(
     }
 
     fun logout(platform: MusicPlatform) {
+        (platform == _state.value.syncingPlatform).takeIf { it }?.let { _ ->
+            syncJob?.cancel()
+        }
         viewModelScope.launch {
             accountsRepo.logout(platform)
             // WebView cookie 全清：其它平台的已存登录态不受影响，
@@ -246,13 +289,17 @@ class PlatformAccountsViewModel @Inject constructor(
                         .takeUnless { platform == state.myPlaylistsPlatform },
                     myPlaylistsPlatform = state.myPlaylistsPlatform
                         .takeUnless { platform == it },
+                    syncingPlatform = state.syncingPlatform
+                        .takeUnless { platform == it },
                 )
             }
         }
     }
 
     fun loadMyPlaylists(platform: MusicPlatform) {
-        _state.value.loadingPlaylists.takeIf { it }?.let { _ -> return }
+        _state.value.takeIf {
+            !it.loadingPlaylists && it.syncingPlatform == null
+        } ?: return
         _state.update { it.copy(loadingPlaylists = true, message = null) }
         viewModelScope.launch {
             try {
@@ -277,27 +324,144 @@ class PlatformAccountsViewModel @Inject constructor(
         }
     }
 
-    /** 点歌单 = 导入到本机资料库（走既有歌单导入链路拉曲目） */
+    /** 登录成功即同步：支持个人歌单的平台直接整批同步，其余只报登录成功 */
+    private fun onLoginSuccess(platform: MusicPlatform, nickname: String?) {
+        val note = "${platform.label}登录成功" +
+            (nickname?.let { name -> "（$name）" } ?: "")
+        platform.takeIf { it in MY_PLAYLIST_PLATFORMS }
+            ?.let { syncAllPlaylists(it, note) }
+            ?: _state.update { it.copy(message = note) }
+    }
+
+    /** 整批同步该平台全部个人歌单到本机；登录后自动走这里，已登录也可一键补同步 */
+    fun syncAllPlaylists(platform: MusicPlatform, loginNote: String? = null) {
+        _state.value.takeIf {
+            it.syncingPlatform == null && it.importingPlaylistId == null
+        } ?: return
+        val allowSync = (credentialUses.value[platform] ?: CredentialUse())
+            .allowSyncPlaylists
+        allowSync.takeIf { it }?.let { _ ->
+            _state.update {
+                it.copy(
+                    syncingPlatform = platform,
+                    message = listOfNotNull(
+                        loginNote, "正在同步${platform.label}歌单…",
+                    ).joinToString("。"),
+                )
+            }
+            syncJob = viewModelScope.launch {
+                try {
+                    val summary = syncPlaylists(platform, loginNote)
+                    _state.update {
+                        it.copy(
+                            syncingPlatform = null,
+                            message = listOfNotNull(
+                                loginNote,
+                                playlistSyncSummaryMessage(platform.label, summary),
+                            ).joinToString("。"),
+                        )
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(
+                            syncingPlatform = null,
+                            message = listOfNotNull(
+                                loginNote,
+                                syncFailureMessage(platform, e),
+                            ).joinToString("。"),
+                        )
+                    }
+                }
+            }
+        } ?: _state.update {
+            it.copy(
+                message = listOfNotNull(
+                    loginNote,
+                    "「仅同步歌单」开关关着，没同步歌单；" +
+                        "在本平台行打开「仅同步歌单」后点「同步全部歌单」",
+                ).joinToString("。"),
+            )
+        }
+    }
+
+    /** 逐个同步：单个失败记名字继续下一个，整批拉取失败直接抛给上层如实报 */
+    private suspend fun syncPlaylists(
+        platform: MusicPlatform,
+        loginNote: String?,
+    ): PlaylistSyncSummary {
+        val playlists = accountsRepo.myPlaylists(platform)
+        _state.update {
+            it.copy(myPlaylists = playlists, myPlaylistsPlatform = platform)
+        }
+        return playlists.foldIndexed(PlaylistSyncSummary()) { index, acc, playlist ->
+            _state.update {
+                it.copy(
+                    message = listOfNotNull(
+                        loginNote,
+                        "正在同步${platform.label}歌单" +
+                            "（第 ${index + 1}/${playlists.size} 个「${playlist.name}」）…",
+                    ).joinToString("。"),
+                )
+            }
+            acc + syncOnePlaylist(platform, playlist)
+        }
+    }
+
+    private suspend fun syncOnePlaylist(
+        platform: MusicPlatform,
+        playlist: OnlinePlaylist,
+    ): PlaylistSyncSummary = runCatching {
+        val imported = playlistImport.fetch(platform, playlist.id)
+        PlaylistSyncSummary(
+            syncedPlaylists = 1,
+            totalSongs = imported.songs.size,
+            addedSongs = writeToLibrary(imported.name, imported.songs),
+            missingSongs = imported.missingCount,
+        )
+    }.getOrElse { e ->
+        when (e) {
+            // 退出登录取消同步时不许把取消吞成单个失败继续跑
+            is kotlinx.coroutines.CancellationException -> throw e
+            else -> PlaylistSyncSummary(failedNames = listOf(playlist.name))
+        }
+    }
+
+    /** 同名歌单往里加（addAll 按歌曲键去重只加新歌），没有才新建，不堆副本 */
+    private fun writeToLibrary(name: String, songs: List<Song>): Int {
+        val plan = playlistSyncWritePlan(name, library.playlists.map { it.name }.toSet())
+        val target = library.playlists.firstOrNull { it.name == plan.name }
+            ?: library.createPlaylist(plan.name)
+            ?: throw PlatformLoginException("本机歌单创建失败")
+        return library.addAllToPlaylist(target.id, songs)
+    }
+
+    private fun syncFailureMessage(platform: MusicPlatform, e: Throwable): String =
+        when (e) {
+            is PlatformLoginException -> e.message ?: "${platform.label}歌单同步失败"
+            else -> "${platform.label}歌单同步失败，请稍后重试；还不行就重新登录后再同步"
+        }
+
+    /** 点歌单 = 同步这一个到本机资料库（与整批同步同口径：同名只加新歌） */
     fun importMyPlaylist(platform: MusicPlatform, playlist: OnlinePlaylist) {
-        _state.value.importingPlaylistId?.let { _ -> return }
+        _state.value.takeIf {
+            it.importingPlaylistId == null && it.syncingPlatform == null
+        } ?: return
         _state.update { it.copy(importingPlaylistId = playlist.id) }
         viewModelScope.launch {
             try {
                 val imported = playlistImport.fetch(platform, playlist.id)
-                val existingNames = library.playlists.map { it.name }.toSet()
-                var name = imported.name
-                var suffix = 2
-                while (name in existingNames) {
-                    name = "${imported.name} (${suffix++})"
-                }
-                val created = library.createPlaylist(name)
-                    ?: throw PlatformLoginException("本机歌单创建失败")
-                val added = library.addAllToPlaylist(created.id, imported.songs)
+                val plan = playlistSyncWritePlan(
+                    imported.name, library.playlists.map { it.name }.toSet(),
+                )
+                val added = writeToLibrary(imported.name, imported.songs)
                 _state.update {
                     it.copy(
                         importingPlaylistId = null,
-                        message = "已导入「$name」$added 首" +
-                            ("（${imported.missingCount} 首下架/超上限没拿到）"
+                        message = "已同步「${plan.name}」新增 $added 首" +
+                            "（共 ${imported.songs.size} 首）" +
+                            ("，${imported.missingCount} 首下架/超上限没拿到"
                                 .takeIf { imported.missingCount > 0 } ?: ""),
                     )
                 }
@@ -305,7 +469,7 @@ class PlatformAccountsViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         importingPlaylistId = null,
-                        message = e.message ?: "导入失败",
+                        message = syncFailureMessage(platform, e),
                     )
                 }
             }
@@ -375,6 +539,10 @@ fun PlatformAccountsSection(
                     onMyPlaylists = platform
                         .takeIf { it in MY_PLAYLIST_PLATFORMS }
                         ?.let { { viewModel.loadMyPlaylists(platform) } },
+                    onSyncAll = platform
+                        .takeIf { it in MY_PLAYLIST_PLATFORMS }
+                        ?.let { { viewModel.syncAllPlaylists(platform) } },
+                    syncing = state.syncingPlatform == platform,
                     loadingPlaylists = state.loadingPlaylists,
                     credentialUse = credentialUses[platform] ?: CredentialUse(),
                     onCredentialUse = { use ->
@@ -410,6 +578,7 @@ fun PlatformAccountsSection(
                                     strokeWidth = 2.dp,
                                 )
                             } ?: TextButton(
+                                    enabled = state.syncingPlatform == null,
                                     onClick = {
                                         state.myPlaylistsPlatform?.let { platform ->
                                             viewModel.importMyPlaylist(platform, playlist)
@@ -499,6 +668,8 @@ private fun PlatformAccountRow(
     onQrLogin: () -> Unit,
     onLogout: () -> Unit,
     onMyPlaylists: (() -> Unit)?,
+    onSyncAll: (() -> Unit)?,
+    syncing: Boolean,
     loadingPlaylists: Boolean,
     credentialUse: CredentialUse,
     onCredentialUse: (CredentialUse) -> Unit,
@@ -534,6 +705,11 @@ private fun PlatformAccountRow(
                 onMyPlaylists?.let { onMyPlaylists ->
                     TextButton(onClick = onMyPlaylists, enabled = !loadingPlaylists) {
                         Text("拉取中…".takeIf { loadingPlaylists } ?: "我的歌单")
+                    }
+                }
+                onSyncAll?.let { onSyncAll ->
+                    TextButton(onClick = onSyncAll, enabled = !syncing) {
+                        Text("同步中…".takeIf { syncing } ?: "同步全部歌单")
                     }
                 }
                 TextButton(onClick = onLogout) { Text("退出") }

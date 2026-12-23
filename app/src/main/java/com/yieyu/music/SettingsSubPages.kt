@@ -2374,8 +2374,8 @@ private fun AdvancedPage(
     )
 }
 
-/** 版本更新检查：查 GitHub Releases 最新版。有新版只提示 + 跳转发布页，绝不自动下载安装；
- * 无新版/失败如实文案。 */
+/** 版本更新检查：查 GitHub 滚动 CI 包 ci-latest，按 CI 编号比新旧。有新版只提示 + 跳转下载，
+ * 绝不自动下载安装；无新版/比不出/失败如实文案。 */
 @Composable
 internal fun UpdateCheckSection(currentVersionName: String) {
     val context = LocalContext.current
@@ -2424,7 +2424,17 @@ internal fun UpdateCheckSection(currentVersionName: String) {
     when (val r = result) {
         is UpdateCheckResult.NewVersion -> {
             Text(
-                "有新版本 ${r.tag}（当前 $currentVersionName）",
+                when {
+                    r.comparisonUnknown ->
+                        "查到 CI 包" +
+                            (r.remoteRun?.let { " #$it" } ?: "") +
+                            (r.commit?.let { "（$it）" } ?: "") +
+                            "，但比不出和本机新旧，自己核对再装"
+                    r.remoteRun != null ->
+                        "有新包 CI #${r.remoteRun}（当前 #${r.currentRun}" +
+                            (r.commit?.let { "，$it" } ?: "") + "）"
+                    else -> "有新版本 ${r.tag}（当前 $currentVersionName）"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = LocalYieYuTokens.current.accent,
             )
@@ -2455,7 +2465,11 @@ internal fun UpdateCheckSection(currentVersionName: String) {
             )
         }
         is UpdateCheckResult.UpToDate -> SettingsNote(
-            "已是最新版本（GitHub 最新 ${r.latestTag}，当前 $currentVersionName）。",
+            when (val remoteRun = r.remoteRun) {
+                null -> "已是最新版本（GitHub 最新 ${r.latestTag}，当前 $currentVersionName）。"
+                else -> "已是最新 CI 包 #$remoteRun（当前 #${r.currentRun}" +
+                    (r.commit?.let { "，$it" } ?: "") + "）。"
+            },
         )
         is UpdateCheckResult.Failed -> SettingsNote(r.reason)
         null -> Unit

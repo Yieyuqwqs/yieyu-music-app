@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** 版本更新检查结果：三种结局分开呈现，不把失败装成「已是最新」 */
+/** 版本更新检查结果：结局分开呈现，不把失败/比不出装成「已是最新」 */
 sealed interface UpdateCheckResult {
     data class NewVersion(
         val tag: String,
@@ -19,21 +19,39 @@ sealed interface UpdateCheckResult {
         val downloadUrl: String?,
         /** 选中的 APK 文件名（带架构，用户下载前能核对） */
         val assetName: String?,
+        /** 远端 CI 编号（解析不出为 null）；新旧按它比，不看恒定的 versionName */
+        val remoteRun: Int? = null,
+        /** 本机包的 CI 编号，本地包为 0 */
+        val currentRun: Int = 0,
+        /** 远端短 commit，核对用 */
+        val commit: String? = null,
+        /** true = 查到 CI 包但比不出新旧（本地包/远端无编号），给直链自己核对 */
+        val comparisonUnknown: Boolean = false,
     ) : UpdateCheckResult
 
-    data class UpToDate(val latestTag: String) : UpdateCheckResult
+    data class UpToDate(
+        val latestTag: String,
+        val remoteRun: Int? = null,
+        val currentRun: Int = 0,
+        val commit: String? = null,
+    ) : UpdateCheckResult
 
     data class Failed(val reason: String) : UpdateCheckResult
 }
 
-/** 查 GitHub Releases 最新版（Yieyuqwqs/yieyu-music-app）。只提示 +
- * 给出按本机 ABI 选好的 APK 直链（选不到退回发布页），绝不自动下载/安装——装不装由用户自己决定。 */
+/** 查 GitHub 滚动 prerelease「ci-latest」（仓库只有这一个 release，prerelease 不进
+ * 正式版 latest 入口）。versionName 恒为 0.0.0.1 比不出新旧，按 release notes 里的
+ * CI run 编号与本机包的 BuildConfig.CI_RUN_NUMBER 比。只提示 + 给出按本机 ABI
+ * 选好的 APK 直链，绝不自动下载/安装——装不装由用户自己决定。 */
 internal data class ApkAsset(val name: String, val downloadUrl: String)
+
+/** 新旧判定：远端编号缺失或本机是本地包（编号 0）都算比不出，不冒充已是最新 */
+internal enum class UpdateVerdict { NEWER, UP_TO_DATE, UNKNOWN }
 
 object UpdateChecker {
 
-    private const val LATEST_RELEASE_API =
-        "https://api.github.com/repos/Yieyuqwqs/yieyu-music-app/releases/latest"
+    private const val CI_LATEST_API =
+        "https://api.github.com/repos/Yieyuqwqs/yieyu-music-app/releases/tags/ci-latest"
     const val RELEASES_PAGE =
         "https://github.com/Yieyuqwqs/yieyu-music-app/releases"
 
@@ -44,7 +62,7 @@ object UpdateChecker {
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(LATEST_RELEASE_API).openConnection()
+                connection = (URL(CI_LATEST_API).openConnection()
                     as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 10_000
@@ -55,12 +73,18 @@ object UpdateChecker {
                 val code = conn.responseCode
                 (code == 404).takeIf { it }?.let { _ ->
                     return@withContext UpdateCheckResult.Failed(
-                        "GitHub 上还没有发布版本（releases 为空）",
+                        "GitHub 上还没有 CI 包（ci-latest 不存在），稍后再试",
+                    )
+                }
+                (code == 403 || code == 429).takeIf { it }?.let { _ ->
+                    return@withContext UpdateCheckResult.Failed(
+                        "检查被 GitHub 限流了（HTTP $code），稍后再试；" +
+                            "这不代表已是最新",
                     )
                 }
                 (code !in 200..299).takeIf { it }?.let { _ ->
                     return@withContext UpdateCheckResult.Failed(
-                        "检查失败：GitHub 回 HTTP $code",
+                        "检查失败：GitHub 回 HTTP $code，稍后再试",
                     )
                 }
                 val body = conn.inputStream.use {
@@ -76,21 +100,41 @@ object UpdateChecker {
                         "检查失败：发布信息里没有版本号",
                     )
                 }
-                isNewer(tag, currentVersionName).takeIf { it }?.let { _ ->
-                    val asset = selectApkAsset(
-                        assets = parseApkAssets(json),
-                        supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                val notes = json.optString("body").trim()
+                val remoteRun = parseCiRunNumber(notes)
+                val currentRun = BuildConfig.CI_RUN_NUMBER
+                val commit = parseCiCommit(
+                    notes = notes,
+                    targetCommitish = json.optString("target_commitish").trim(),
+                )
+                when (verdict(remoteRun, currentRun)) {
+                    UpdateVerdict.UP_TO_DATE -> UpdateCheckResult.UpToDate(
+                        latestTag = tag,
+                        remoteRun = remoteRun,
+                        currentRun = currentRun,
+                        commit = commit,
                     )
-                    UpdateCheckResult.NewVersion(
-                        tag = tag,
-                        name = json.optString("name").ifBlank { tag },
-                        notes = json.optString("body").trim(),
-                        pageUrl = json.optString("html_url").ifBlank { RELEASES_PAGE },
-                        downloadUrl = asset?.downloadUrl,
-                        assetName = asset?.name,
-                    )
-                } ?: run {
-                    UpdateCheckResult.UpToDate(tag)
+                    UpdateVerdict.NEWER, UpdateVerdict.UNKNOWN -> {
+                        val asset = selectApkAsset(
+                            assets = parseApkAssets(json),
+                            supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                        )
+                        UpdateCheckResult.NewVersion(
+                            tag = tag,
+                            name = json.optString("name").ifBlank { tag },
+                            notes = notes,
+                            pageUrl = json.optString("html_url")
+                                .ifBlank { RELEASES_PAGE },
+                            downloadUrl = asset?.downloadUrl,
+                            assetName = asset?.name,
+                            remoteRun = remoteRun,
+                            currentRun = currentRun,
+                            commit = commit,
+                            comparisonUnknown =
+                                verdict(remoteRun, currentRun) ==
+                                    UpdateVerdict.UNKNOWN,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -103,6 +147,40 @@ object UpdateChecker {
                 // 挂在 keep-alive 池里等超时
                 connection?.disconnect()
             }
+        }
+
+    /** 从 release notes 手动解析 CI 编号（格式「run #754」），不用正则；
+     * 解析不出回 null，上层按比不出处理，不猜。 */
+    internal fun parseCiRunNumber(notes: String): Int? {
+        val marker = "run #"
+        val start = notes.indexOf(marker).takeIf { it >= 0 }
+            ?.plus(marker.length) ?: return null
+        val digits = notes.substring(start).takeWhile { it.isDigit() }
+        return digits.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    /** 远端 commit：优先 target_commitish（标签指向的提交），
+     * 缺了再从 notes 的「commit <sha>」里手动取，取短 7 位核对用。 */
+    internal fun parseCiCommit(notes: String, targetCommitish: String): String? {
+        val fromTarget = targetCommitish.trim()
+            .takeIf { it.length >= 7 && it.all { c -> c.isHexDigit() } }
+        val marker = "commit "
+        val fromNotes = notes.indexOf(marker).takeIf { it >= 0 }
+            ?.let { notes.substring(it + marker.length) }
+            ?.takeWhile { it.isHexDigit() }
+            ?.takeIf { it.length >= 7 }
+        return (fromTarget ?: fromNotes)?.take(7)
+    }
+
+    private fun Char.isHexDigit(): Boolean =
+        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    /** 按 CI 编号判新旧：远端缺编号或本机本地包（0）都比不出 */
+    internal fun verdict(remoteRun: Int?, currentRun: Int): UpdateVerdict =
+        when {
+            remoteRun == null || currentRun <= 0 -> UpdateVerdict.UNKNOWN
+            remoteRun > currentRun -> UpdateVerdict.NEWER
+            else -> UpdateVerdict.UP_TO_DATE
         }
 
     /** 分包架构全集：名字里带这些词的包只许给对应架构的设备 */
@@ -137,7 +215,8 @@ object UpdateChecker {
         }
     }
 
-    /** 语义版本比较：剥 v 前缀与 -后缀，按段比数字；解析不了就不算新版 */
+    /** 语义版本比较：剥 v 前缀与 -后缀，按段比数字；解析不了就不算新版。
+     * 现行口径按 CI 编号比（见 verdict），此函数留给正式版 tag 出现时复用。 */
     internal fun isNewer(tag: String, currentVersionName: String): Boolean {
         val latest = parseVersion(tag) ?: return false
         val current = parseVersion(currentVersionName) ?: return false

@@ -2831,9 +2831,9 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
       artifact 名即文件名 app-<架构>-<debug|release>.apk。mapping.txt
       是混淆对照、只留私有 artifact，绝不进 Release 附件。
     - Release assets：滚动 prerelease 标签 ci-latest 直挂 4 个 release
-      APK，删旧重建覆盖不堆旧包；prerelease 不进
-      releases/latest，应用内更新检查不会把 CI 包误判正式升级；
-      不升 versionName、不冒充正式版（1000-CI-Pass）。
+      APK，删旧重建覆盖不堆旧包；不升 versionName、不冒充
+      正式版（1000-CI-Pass）。应用内更新查 ci-latest 本身，
+      按 notes 里的 CI run 编号与本机包编号比新旧。
     - contents 写权限只给发布 job，其余 job 只读；只在 push main
       发布，PR/tag 不触发。
     """
@@ -2859,8 +2859,11 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
             "if: always() && needs.release.result == 'success' && "
             "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             workflow)
-        # 滚动 prerelease：删旧重建、不堆旧包、不进 releases/latest
+        # 滚动 prerelease：删旧重建、不堆旧包；notes 带 commit 与 run 编号，
+        # 是应用内更新比新旧的唯一依据，格式不许悄悄改掉
         self.assertIn("ci-latest", workflow)
+        self.assertIn("commit ${GITHUB_SHA}", workflow)
+        self.assertIn("run #${{ github.run_number }}", workflow)
         self.assertIn("--prerelease", workflow)
         self.assertIn("--cleanup-tag", workflow)
         for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal"):
@@ -2874,11 +2877,19 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
         self.assertEqual(workflow.count("contents: write"), 1)
         publish = workflow.split("publish-ci-apk:", 1)[1]
         self.assertIn("contents: write", publish)
-        # 更新检查认 releases/latest，prerelease 天然被排除，双保险：
-        # ci-latest 也解析不出语义版本，isNewer 必为假
+        # 更新检查认 ci-latest 本身（仓库只有滚动 prerelease，
+        # releases/latest 永远 404）：按 CI 编号比新旧，构建身份
+        # （commit + run 编号）必须进包，限流不许报成已是最新
         checker = src_of(
             ROOT / "app/src/main/java/com/yieyu/music/UpdateChecker.kt")
-        self.assertIn("releases/latest", checker)
+        self.assertIn("releases/tags/ci-latest", checker)
+        self.assertNotIn("releases/latest", checker)
+        self.assertIn("parseCiRunNumber", checker)
+        self.assertIn("BuildConfig.CI_RUN_NUMBER", checker)
+        gradle = src_of(ROOT / "app/build.gradle.kts")
+        self.assertIn('"BUILD_COMMIT"', gradle)
+        self.assertIn('"CI_RUN_NUMBER"', gradle)
+        self.assertIn("GITHUB_RUN_NUMBER", gradle)
 
 
 class FormalVerificationGuardTest(unittest.TestCase):
