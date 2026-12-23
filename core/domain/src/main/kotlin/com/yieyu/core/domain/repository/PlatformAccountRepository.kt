@@ -32,8 +32,9 @@ fun MusicPlatform.loginCapability(): PlatformLoginCapability = when (this) {
 enum class PlatformAccountState { LOGGED_OUT, LOGGED_IN, EXPIRED }
 
 /** 登录凭据的用途（2026-12-14 夜雨拍板吸收 MPDL 凭据用途分离）：每平台两个开关，
- * 用户决定登录态能被拿去干什么。 */
-enum class CredentialPurpose { SYNC_PLAYLISTS, RESOLVE }
+ * 用户决定登录态能被拿去干什么。[POST_COMMENT] 是用户点发送/点赞的主动动作，
+ * 不在两开关覆盖内、不另设开关，点之前不发任何写请求。 */
+enum class CredentialPurpose { SYNC_PLAYLISTS, RESOLVE, POST_COMMENT }
 
 /** 「用于解析」用途对这个平台是否真有消费方：只有直连解析通道（[MusicPlatform.
  * directPlay]）拿登录态取链。 */
@@ -48,6 +49,7 @@ data class CredentialUse(
     fun allows(purpose: CredentialPurpose): Boolean = when (purpose) {
         CredentialPurpose.SYNC_PLAYLISTS -> allowSyncPlaylists
         CredentialPurpose.RESOLVE -> allowResolve
+        CredentialPurpose.POST_COMMENT -> true
     }
 }
 

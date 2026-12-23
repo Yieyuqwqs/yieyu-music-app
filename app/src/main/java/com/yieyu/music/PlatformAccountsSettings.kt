@@ -4,8 +4,11 @@ package com.yieyu.music
 // 不查询/不扫描本地媒体库 ALLOW_LOGIN_WEBVIEW：仅用于打开各平台官方登录页（域名白名单）；ALLOW_LOGIN_WEBVIEW：仅用于打开各平台官方登录页（域名白名单），密码只进官方页面。
 
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -26,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +90,25 @@ private val MY_PLAYLIST_PLATFORMS = setOf(
     MusicPlatform.BILIBILI,
 )
 
+/** 扫码确认直达：二维码内容本身就是官方确认链接时，点一下拉起官方 App 确认，免存图片再扫。
+ * 只认 https 链接形态（QQ 是图片码、酷狗可能只是令牌串，都不给假按钮，保存图片扫码兜底照旧）。 */
+internal data class QrConfirmTarget(val url: String, val packageName: String)
+
+internal fun qrConfirmTarget(
+    platform: MusicPlatform,
+    qrContent: String?,
+): QrConfirmTarget? {
+    val url = qrContent?.trim()?.takeIf { it.startsWith("https://") } ?: return null
+    val packageName = when (platform) {
+        MusicPlatform.NETEASE -> "com.netease.cloudmusic"
+        MusicPlatform.BILIBILI -> "tv.danmaku.bili"
+        MusicPlatform.KUGOU -> "com.kugou.android"
+        MusicPlatform.QISHUI -> "com.luna.music"
+        else -> return null
+    }
+    return QrConfirmTarget(url = url, packageName = packageName)
+}
+
 /** 一次整批同步的实数账：成功几个、共多少首、新增多少、没拿到多少、失败哪几个 */
 internal data class PlaylistSyncSummary(
     val syncedPlaylists: Int = 0,
@@ -140,6 +163,8 @@ data class PlatformAccountsUiState(
     val qrPlatform: MusicPlatform? = null,
     val qrBitmap: Bitmap? = null,
     val qrStatus: String = "",
+    /** 点一下跳官方 App 确认的目标（链接形态不成立时为 null，不给假按钮） */
+    val qrConfirmTarget: QrConfirmTarget? = null,
     val webPlatform: MusicPlatform? = null,
     /** 已拉到的个人歌单及其平台（一次只展示一个平台的） */
     val myPlaylists: List<OnlinePlaylist>? = null,
@@ -218,7 +243,13 @@ class PlatformAccountsViewModel @Inject constructor(
     fun startQrLogin(platform: MusicPlatform) {
         dismissQrLogin()
         _state.update {
-            it.copy(qrPlatform = platform, qrBitmap = null, qrStatus = "正在生成二维码…", message = null)
+            it.copy(
+                qrPlatform = platform,
+                qrBitmap = null,
+                qrStatus = "正在生成二维码…",
+                qrConfirmTarget = null,
+                message = null,
+            )
         }
         qrJob = viewModelScope.launch {
             val session = try {
@@ -235,10 +266,14 @@ class PlatformAccountsViewModel @Inject constructor(
                     _state.update { it.copy(qrStatus = "二维码图片生成失败，请重试") }
                     return@launch
                 }
+            val confirmTarget = qrConfirmTarget(platform, session.qrContent)
             _state.update {
                 it.copy(
                     qrBitmap = bitmap,
-                    qrStatus = "请用${platform.label} App 扫码（同机可保存图片后扫）",
+                    qrConfirmTarget = confirmTarget,
+                    qrStatus = confirmTarget?.let { _ ->
+                        "点下面按钮打开${platform.label} App 确认就行，不行再保存图片扫码"
+                    } ?: "请用${platform.label} App 扫码（同机可保存图片后扫）",
                 )
             }
             while (true) {
@@ -252,7 +287,9 @@ class PlatformAccountsViewModel @Inject constructor(
                         return@launch
                     }
                     is QrPollResult.Success -> {
-                        _state.update { it.copy(qrPlatform = null, qrBitmap = null) }
+                        _state.update {
+                            it.copy(qrPlatform = null, qrBitmap = null, qrConfirmTarget = null)
+                        }
                         onLoginSuccess(platform, result.account.nickname)
                         return@launch
                     }
@@ -269,7 +306,14 @@ class PlatformAccountsViewModel @Inject constructor(
         qrJob?.cancel()
         qrJob = null
         qrSession = null
-        _state.update { it.copy(qrPlatform = null, qrBitmap = null, qrStatus = "") }
+        _state.update {
+            it.copy(qrPlatform = null, qrBitmap = null, qrStatus = "", qrConfirmTarget = null)
+        }
+    }
+
+    /** 跳官方 App 确认后的状态文案（轮询不停，切回来照常等确认结果） */
+    fun noteQrStatus(text: String) {
+        _state.update { it.copy(qrStatus = text) }
     }
 
     fun logout(platform: MusicPlatform) {
@@ -550,6 +594,28 @@ fun PlatformAccountsSection(
                     },
                 )
             }
+            // QQ「我在听歌」状态同步开关：播 QQ 歌时上报，QQ 状态显示在听什么歌
+            val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("同步QQ听歌状态", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "登录QQ后播QQ的歌，QQ上「我在听歌」状态同步显示",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onBackgroundVariant,
+                    )
+                }
+                Switch(
+                    checked = appPrefs.qqListeningSyncEnabled,
+                    onCheckedChange = { value ->
+                        AppPrefs.update { it.copy(qqListeningSyncEnabled = value) }
+                    },
+                )
+            }
             state.myPlaylists?.let { playlists ->
                 playlists.isNotEmpty().takeIf { it }?.let { _ ->
                     Text(
@@ -634,6 +700,15 @@ fun PlatformAccountsSection(
                         text = state.qrStatus,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    state.qrConfirmTarget?.let { target ->
+                        Button(
+                            onClick = {
+                                viewModel.noteQrStatus(
+                                    openQrConfirmApp(context, platform, target),
+                                )
+                            },
+                        ) { Text("打开${platform.label} App 确认") }
+                    }
                 }
             },
             confirmButton = {
@@ -885,6 +960,31 @@ private fun WebLoginDialog(
     }
 }
 
+
+/** 拉起官方 App 打开确认链接：指定包名优先，拉不起退通用打开（浏览器/系统选择），
+ * 再不行如实提示没装或用保存图片扫码；轮询在后台照常跑，确认完切回来自动接着同步。 */
+private fun openQrConfirmApp(
+    context: Context,
+    platform: MusicPlatform,
+    target: QrConfirmTarget,
+): String {
+    val uri = Uri.parse(target.url)
+    val opened = runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(target.packageName))
+    }.isSuccess
+    val fallbackOpened = opened || runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    }.isSuccess
+    return when {
+        opened ->
+            "已打开${platform.label} App，在那边确认登录后切回来就行，这边会自动接着同步"
+        fallbackOpened ->
+            "没能直接拉起${platform.label} App，已打开确认链接；在那边确认后切回来，" +
+                "不行就保存图片扫码"
+        else ->
+            "打不开${platform.label} App，可能还没装；装了再试，或保存图片后扫码"
+    }
+}
 
 /** 保存二维码到相册（同机扫码用）；API 29 以下落 App 外部目录并如实提示 */
 private fun saveQrImage(

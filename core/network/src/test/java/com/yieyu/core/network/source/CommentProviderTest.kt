@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import com.yieyu.core.domain.model.CommentWriteResult
 import org.junit.Test
 
 /** 评论解析纯函数：样本按 2026-12-11 匿名实测的字段形态截断构造（内容为虚构短句，不贴真实评论）。接口形态一变，
@@ -214,5 +215,163 @@ class CommentProviderTest {
         )
         assertEquals("b3a52a7a958bf0aed0ebfba2e9a818b7", page.songs[0].id)
         assertEquals("32100650", page.songs[0].altId)
+    }
+
+    // ------------------------------------------------------------ 发评论/点赞写路径
+
+    @Test
+    fun neteaseWrite_formsAndCodeMapping() {
+        assertEquals(
+            "threadId=R_SO_4_347924&content=%E5%A5%BD%E5%90%AC",
+            neteasePostForm("347924", "好听"),
+        )
+        assertEquals(
+            "threadId=R_SO_4_1&commentId=9&t=1",
+            neteaseLikeForm("1", "9", like = true),
+        )
+        assertEquals(
+            "threadId=R_SO_4_1&commentId=9&t=0",
+            neteaseLikeForm("1", "9", like = false),
+        )
+        assertEquals(
+            CommentWriteResult.Success,
+            parseNeteaseWrite(obj("{\"code\":200}"), "评论发送"),
+        )
+        // 匿名探活实证形态：code=301
+        val expired = parseNeteaseWrite(obj("{\"code\":301}"), "点赞")
+        assertTrue(expired is CommentWriteResult.Failure)
+        assertTrue((expired as CommentWriteResult.Failure).message.contains("重新登录"))
+    }
+
+    @Test
+    fun bilibiliWrite_formsPicturesAndCodeMapping() {
+        assertEquals(
+            "oid=170001&type=1&message=hi&csrf=tok",
+            bilibiliPostForm("170001", "hi", "tok", picture = null),
+        )
+        val withPic = bilibiliPostForm(
+            "170001", "hi", "tok",
+            BilibiliPicture("https://i.example/a.png", 800, 600, 12.5),
+        )
+        assertTrue(withPic.contains("pictures="))
+        assertTrue(withPic.contains("img_src"))
+        assertEquals(
+            "oid=170001&type=1&rpid=55&action=1&csrf=tok",
+            bilibiliLikeForm("170001", "55", like = true, csrf = "tok"),
+        )
+        assertEquals(
+            CommentWriteResult.Success,
+            parseBilibiliWrite(obj("{\"code\":0}"), "评论发送"),
+        )
+        // 匿名探活实证形态：code=-101 账号未登录
+        val notLogged = parseBilibiliWrite(
+            obj("{\"code\":-101,\"message\":\"账号未登录\"}"), "点赞",
+        )
+        assertTrue(notLogged is CommentWriteResult.Failure)
+        assertTrue(
+            (notLogged as CommentWriteResult.Failure).message.contains("重新登录"),
+        )
+    }
+
+    @Test
+    fun bilibiliUpload_parsesUrlAndRejectsFailure() {
+        val pic = parseBilibiliUpload(
+            obj(
+                "{\"code\":0,\"data\":{\"image_url\":\"https://i.example/a.png\"," +
+                    "\"image_width\":800,\"image_height\":600,\"img_size\":12.5}}",
+            ),
+            byteSize = 12800,
+        )
+        assertEquals("https://i.example/a.png", pic?.url)
+        assertEquals(800, pic?.width)
+        assertNull(parseBilibiliUpload(obj("{\"code\":-101}"), byteSize = 1))
+    }
+
+    @Test
+    fun bilibiliComments_carryLikedAndPictures() {
+        val page = parseBilibiliComments(
+            obj(
+                "{\"code\":0,\"data\":{\"page\":{\"count\":1},\"replies\":[" +
+                    "{\"rpid_str\":\"55\",\"like\":7,\"action\":1,\"ctime\":1796990681," +
+                    "\"member\":{\"uname\":\"甲\",\"avatar\":\"https://i.example/u.jpg\"}," +
+                    "\"content\":{\"message\":\"\",\"pictures\":[" +
+                    "{\"img_src\":\"http://i.example/p.jpg\",\"img_width\":10}]}}]}}",
+            ),
+        )
+        // 纯图片评论不被空正文过滤，图片 http 升级 https，已赞态带出
+        assertEquals(1, page.hot.size)
+        assertTrue(page.hot[0].liked)
+        assertEquals(listOf("https://i.example/p.jpg"), page.hot[0].imageUrls)
+    }
+
+    @Test
+    fun qqWrite_queriesGtkAndCodeMapping() {
+        assertEquals(
+            "g_tk=5381&loginUin=12345&hostUin=0&format=json&inCharset=utf8" +
+                "&outCharset=utf-8&cmd=1&reqtype=2&biztype=1&topid=237773700" +
+                "&content=%E5%A5%BD%E5%90%AC",
+            qqPostQuery("237773700", "12345", 5381L, "好听"),
+        )
+        assertTrue(qqLikeQuery("99", "12345", 5381L, like = true).contains("cmd=1"))
+        assertTrue(qqLikeQuery("99", "12345", 5381L, like = false).contains("cmd=2"))
+        // g_tk 公开哈希：空 key 回 5381，非空按 5381 逐字滚动
+        assertEquals(5381L, qqGtkHash(null))
+        assertEquals(5381L, qqGtkHash(""))
+        assertEquals(177670L, qqGtkHash("a"))
+        assertEquals(
+            CommentWriteResult.Success,
+            parseQqWrite(obj("{\"code\":0}"), "评论发送"),
+        )
+        // 匿名探活实证形态：code=1000 login check failed
+        val expired = parseQqWrite(
+            obj("{\"code\":1000,\"msg\":\"login check failed\"}"), "点赞",
+        )
+        assertTrue(expired is CommentWriteResult.Failure)
+        assertTrue((expired as CommentWriteResult.Failure).message.contains("重新登录"))
+    }
+
+    @Test
+    fun kuwoLike_queryAndCodeMapping() {
+        assertEquals(
+            "f=web&type=click_like&digest=15&sid=80958029&uid=777&cid=55&prod=newWeb",
+            kuwoLikeQuery("80958029", "55", "777", like = true),
+        )
+        assertTrue(
+            kuwoLikeQuery("80958029", "55", "777", like = false)
+                .contains("type=cancel_like"),
+        )
+        assertEquals(
+            CommentWriteResult.Success,
+            parseKuwoWrite(obj("{\"code\":\"200\"}"), "点赞"),
+        )
+        // 匿名探活实证形态：code=603 登陆过期（乱写 type 回 600，形态可区分）
+        val expired = parseKuwoWrite(
+            obj("{\"code\":\"603\",\"msg\":\"登陆过期，请重新登录后再尝试\"}"),
+            "点赞",
+        )
+        assertTrue(expired is CommentWriteResult.Failure)
+        assertTrue((expired as CommentWriteResult.Failure).message.contains("重新登录"))
+    }
+
+    @Test
+    fun qqKuwoComments_carryLiked() {
+        val qq = parseQqComments(
+            obj(
+                "{\"code\":0,\"comment\":{\"commenttotal\":1,\"commentlist\":[" +
+                    "{\"commentid\":\"9\",\"nick\":\"甲\",\"rootcommentcontent\":\"好\"," +
+                    "\"time\":1796990681,\"praisenum\":3,\"ispraise\":1}]}}",
+            ),
+        )
+        assertTrue(qq.comments[0].liked)
+        val kuwo = parseKuwoComments(
+            obj(
+                "{\"code\":\"200\",\"comments_counts\":1,\"comments\":[" +
+                    "{\"id\":\"55\",\"u_name\":\"乙\",\"msg\":\"好\"," +
+                    "\"time\":1796990681,\"like_num\":\"2\",\"is_like\":\"true\"}]}",
+            ),
+            page = 0,
+            pageSize = 20,
+        )
+        assertTrue(kuwo.comments[0].liked)
     }
 }

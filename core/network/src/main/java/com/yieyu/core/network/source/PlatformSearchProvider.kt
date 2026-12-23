@@ -155,11 +155,54 @@ class PlatformHttp(
         headers: Map<String, String> = emptyMap(),
     ): String = requestText(url, platformLabel, headers, body, contentType)
 
+    /** multipart 上传（评论带图传图用）：字段 + 一个文件，cookie 注入与重定向口径同 [postText]。 */
+    suspend fun postMultipartText(
+        url: String,
+        platformLabel: String,
+        fields: Map<String, String>,
+        fileField: String,
+        fileName: String,
+        mimeType: String,
+        fileBytes: ByteArray,
+        headers: Map<String, String> = emptyMap(),
+    ): String {
+        val boundary = "----YieyuBoundary" + System.nanoTime().toString(16)
+        val head = buildString {
+            fields.forEach { (k, v) ->
+                append("--$boundary\r\n")
+                append("Content-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n")
+            }
+            append("--$boundary\r\n")
+            append(
+                "Content-Disposition: form-data; name=\"$fileField\"; " +
+                    "filename=\"$fileName\"\r\n",
+            )
+            append("Content-Type: $mimeType\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        return requestBytes(
+            url, platformLabel, headers,
+            head + fileBytes + tail,
+            "multipart/form-data; boundary=$boundary",
+        )
+    }
+
     private suspend fun requestText(
         url: String,
         platformLabel: String,
         headers: Map<String, String>,
         body: String?,
+        contentType: String?,
+    ): String = requestBytes(
+        url, platformLabel, headers,
+        body?.toByteArray(Charsets.UTF_8), contentType,
+    )
+
+    private suspend fun requestBytes(
+        url: String,
+        platformLabel: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
         contentType: String?,
     ): String {
         var currentUrl = url

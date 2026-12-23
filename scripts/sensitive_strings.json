@@ -632,6 +632,46 @@
   {
    "name": "yieyuKeyHeader",
    "value": "x-yieyu-key"
+  },
+  {
+   "name": "bilibiliReplyAdd",
+   "value": "https://api.bilibili.com/x/v2/reply/add"
+  },
+  {
+   "name": "bilibiliReplyAction",
+   "value": "https://api.bilibili.com/x/v2/reply/action"
+  },
+  {
+   "name": "bilibiliUploadBfs",
+   "value": "https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs"
+  },
+  {
+   "name": "music163ResourceCommentsAdd",
+   "value": "https://music.163.com/api/v1/resource/comments/add"
+  },
+  {
+   "name": "music163CommentLike",
+   "value": "https://music.163.com/api/v1/comment/like"
+  },
+  {
+   "name": "bilibiliJctField",
+   "value": "bili_jct"
+  },
+  {
+   "name": "neteaseCsrfField",
+   "value": "__csrf"
+  },
+  {
+   "name": "cYQqBaseFcgiGlobalCommentPraiseH5",
+   "value": "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_praise_h5.fcg"
+  },
+  {
+   "name": "qqListeningModule",
+   "value": "music.richFlag.listening"
+  },
+  {
+   "name": "qqListeningMethod",
+   "value": "ListeningMusicReport"
   }
  ]
 }

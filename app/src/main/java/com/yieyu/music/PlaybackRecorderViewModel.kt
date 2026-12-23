@@ -2,9 +2,13 @@ package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.LibraryRepository
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.network.source.QqListeningReporter
 import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.domain.util.StatsSessionTracker
+import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
@@ -21,6 +25,7 @@ class PlaybackRecorderViewModel @Inject constructor(
     player: MusicPlayer,
     private val library: LibraryRepository,
     private val listeningStats: ListeningStatsRepository,
+    private val qqListening: QqListeningReporter,
 ) : ViewModel() {
 
     /** 听歌统计的会话折算（纯状态机，结算时机见 StatsSessionTracker） */
@@ -103,6 +108,60 @@ class PlaybackRecorderViewModel @Inject constructor(
                 }
         }
 
+        // ---- QQ「我在听歌」状态同步 ----播 QQ 歌且开关开着才上报：
+        // 切歌即报、播放中 30 秒续报保鲜、seek 跳变防抖后立刻重报对齐落点
+        // （含暂停拖动），停播/切走就停报等服务端过期。失败静默。
+        viewModelScope.launch {
+            var syncJob: kotlinx.coroutines.Job? = null
+            var syncKey: String? = null
+            player.state.collect { state ->
+                val song = state.currentSong
+                    ?.takeIf { it.source == MusicPlatform.QQ && !state.isCompleted }
+                val key = song?.let { "${it.id}|${state.index}" }
+                (key == syncKey).takeIf { it }?.let { _ -> return@collect }
+                syncKey = key
+                syncJob?.cancel()
+                syncJob = song?.let { target ->
+                    launch { qqListeningLoop(player, target) }
+                }
+            }
+        }
+    }
+
+    /** 单曲状态同步循环：1 秒采样进度判 seek，防抖合并来回拖动，
+     * 以最后落点为准立刻上报，不等 30 秒续报。 */
+    private suspend fun qqListeningLoop(player: MusicPlayer, song: Song) {
+        var lastReportAtMs = 0L
+        var lastPositionMs = player.positionMs.value
+        var seekPendingSinceMs: Long? = null
+        while (true) {
+            val now = System.currentTimeMillis()
+            val positionMs = player.positionMs.value
+            val playing = player.state.value.isPlaying
+            val jumped = qqSeekJumped(
+                lastPositionMs = lastPositionMs,
+                positionMs = positionMs,
+                playing = playing,
+            )
+            seekPendingSinceMs = when {
+                jumped -> now
+                else -> seekPendingSinceMs
+            }
+            lastPositionMs = positionMs
+            val due = qqListeningDue(
+                nowMs = now,
+                lastReportAtMs = lastReportAtMs,
+                seekPendingSinceMs = seekPendingSinceMs,
+                playing = playing,
+                enabled = AppPrefs.state.value.qqListeningSyncEnabled,
+            )
+            due.takeIf { it }?.let { _ ->
+                lastReportAtMs = now
+                seekPendingSinceMs = null
+                runCatching { qqListening.report(song) }
+            }
+            kotlinx.coroutines.delay(QQ_SYNC_TICK_MS)
+        }
     }
 
     private fun flushStats(flushes: List<StatsSessionTracker.Flush>) {
@@ -129,6 +188,7 @@ class PlaybackRecorderViewModel @Inject constructor(
 
     private companion object {
         const val STATS_TICK_MS = 1_000L
+        const val QQ_SYNC_TICK_MS = 250L
     }
 }
 
@@ -141,4 +201,30 @@ private fun localDayStartMs(nowMs: Long): Long {
     calendar.set(Calendar.SECOND, 0)
     calendar.set(Calendar.MILLISECOND, 0)
     return calendar.timeInMillis
+}
+
+/** seek 跳变判定（纯逻辑单测）：采样间隔 250ms，正常播放进度增量约 250ms；
+ * 与预期差超过 3 秒即拖动落点，暂停时进度动了就是拖动。 */
+internal fun qqSeekJumped(
+    lastPositionMs: Long,
+    positionMs: Long,
+    playing: Boolean,
+): Boolean {
+    val expectedMs = lastPositionMs + listOf(0L, 250L)[playing.asBit()]
+    return kotlin.math.abs(positionMs - expectedMs) > 3_000L
+}
+
+
+/** 是否该上报（纯逻辑单测）：开关关永不报；seek 防抖 800ms 后立刻报
+ * （来回拖以最后落点为准，含暂停拖动）；否则播放中每 30 秒续报保鲜，
+ * 首报 lastReportAtMs=0 天然到期。 */
+internal fun qqListeningDue(
+    nowMs: Long,
+    lastReportAtMs: Long,
+    seekPendingSinceMs: Long?,
+    playing: Boolean,
+    enabled: Boolean,
+): Boolean = enabled && when {
+    seekPendingSinceMs != null -> nowMs - seekPendingSinceMs >= 800L
+    else -> playing && nowMs - lastReportAtMs >= 30_000L
 }

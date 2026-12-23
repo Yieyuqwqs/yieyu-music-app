@@ -51,6 +51,8 @@ data class AppPrefsState(
     val localLosslessOnly: Boolean = false,
     /** 收藏排序方式（歌单页选，持久化，进备份） */
     val favoriteSortMode: FavoriteSortMode = FavoriteSortMode.RECENT_FIRST,
+    /** 同步 QQ「我在听歌」状态：播 QQ 歌时上报，QQ 状态显示在听什么歌 */
+    val qqListeningSyncEnabled: Boolean = true,
 )
 
 object AppPrefs {
@@ -89,6 +91,7 @@ object AppPrefs {
             favoriteSortMode = FavoriteSortMode.fromName(
                 p.getString(KEY_FAVORITE_SORT, null),
             ),
+            qqListeningSyncEnabled = p.getBoolean(KEY_QQ_LISTENING_SYNC, true),
         )
     }
 
@@ -114,6 +117,7 @@ object AppPrefs {
             putInt(KEY_LOCAL_MIN_SEC, next.localMinDurationSec)
             putBoolean(KEY_LOCAL_LOSSLESS_ONLY, next.localLosslessOnly)
             putString(KEY_FAVORITE_SORT, next.favoriteSortMode.name)
+            putBoolean(KEY_QQ_LISTENING_SYNC, next.qqListeningSyncEnabled)
             apply()
         }
     }
@@ -155,6 +159,7 @@ object AppPrefs {
     private const val KEY_LOCAL_MIN_SEC = "local_min_duration_sec"
     private const val KEY_LOCAL_LOSSLESS_ONLY = "local_lossless_only"
     private const val KEY_FAVORITE_SORT = "favorite_sort_mode"
+    private const val KEY_QQ_LISTENING_SYNC = "qq_listening_sync_enabled"
 }
 
 /** 解析链配置快照（顺序/禁用/第三方总开关），组装层一次读齐。 */
