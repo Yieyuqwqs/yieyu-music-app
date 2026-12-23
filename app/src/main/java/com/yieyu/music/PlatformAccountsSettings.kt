@@ -72,6 +72,7 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -239,7 +240,7 @@ class PlatformAccountsViewModel @Inject constructor(
 
     private companion object {
         /** 本次进程已自动补同步过的平台（进程级，页面重建不重跑） */
-        val autoSyncedPlatforms = mutableSetOf<MusicPlatform>()
+        val autoSyncedPlatforms: MutableSet<MusicPlatform> = ConcurrentHashMap.newKeySet()
     }
 
     fun webLoginUrl(platform: MusicPlatform): String? = accountsRepo.webLoginUrl(platform)

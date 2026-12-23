@@ -27,7 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** 夜雨解析守卫：默认走内置公开 LX 网关，自定义网关没填卡密如实报错；
+/** 夜雨解析守卫：默认北京自有解析第一、金标网关兜底（夜雨 2026-12-23 拍板），自定义网关没填卡密如实报错；
  * 限流如实上抛、瞬时断连同档只重试一次、无串行锁。 */
 class ResolveClientTest {
 
@@ -92,8 +92,8 @@ class ResolveClientTest {
     }
 
     @Test
-    fun blankAddress_defaultExternalGateway(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+    fun blankAddress_beijingFirst(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(FakeSettings("", key = "user-key"), gateway)
             .resolve(
                 MusicPlatform.NETEASE, "123", AudioQuality.HIGH,
@@ -102,15 +102,15 @@ class ResolveClientTest {
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals(AudioQuality.HIGH, resolved.quality)
         assertEquals(1, gateway.requests.size)
-        assertEquals("GET", gateway.requests[0].method)
-        assertEquals("c.wwwweb.top", gateway.requests[0].url.host)
-        assertEquals("/api/v0/url/wy/123/320k", gateway.requests[0].url.encodedPath)
-        assertEquals("山丘", gateway.requests[0].url.queryParameter("title"))
+        assertEquals("POST", gateway.requests[0].method)
+        assertEquals(18083, gateway.requests[0].url.port)
+        assertEquals("/yieyu/v1/resolve", gateway.requests[0].url.encodedPath)
+        assertTrue(bodyText(gateway.requests[0]).contains("\"title\":\"山丘\""))
     }
 
     @Test
     fun builtInGateway_requestCarriesPublicToken(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(
             FakeSettings(
                 SensitiveStrings.publicGatewayBase,
@@ -120,10 +120,10 @@ class ResolveClientTest {
         ).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
         assertEquals(1, gateway.requests.size)
-        assertEquals("c.wwwweb.top", gateway.requests[0].url.host)
+        assertEquals(18083, gateway.requests[0].url.port)
         assertEquals(
             SensitiveStrings.publicGatewayToken,
-            gateway.requests[0].header("X-Request-Key"),
+            gateway.requests[0].header(SensitiveStrings.yieyuKeyHeader),
         )
         assertNull(gateway.requests[0].url.queryParameter("key"))
     }
@@ -142,14 +142,15 @@ class ResolveClientTest {
     }
 
     @Test
-    fun blankAddress_cardKeyOnlyUsesDefaultGateway(): Unit = runBlocking {
-        val gateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+    fun blankAddress_cardKeyOnlyUsesBeijingFirst(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ -> jsonResponse(request, yieyuOk) }
         val resolved = client(FakeSettings("", cardKey = "card-1"), gateway)
             .resolve(MusicPlatform.KUWO, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
-        assertEquals("c.wwwweb.top", gateway.requests[0].url.host)
-        assertEquals("/api/v0/url/kw/123/320k", gateway.requests[0].url.encodedPath)
-        assertEquals("card-1", gateway.requests[0].header("X-Request-Key"))
+        assertEquals(18083, gateway.requests[0].url.port)
+        assertEquals("/yieyu/v1/resolve", gateway.requests[0].url.encodedPath)
+        assertTrue(bodyText(gateway.requests[0]).contains("\"platform\":\"kuwo\""))
+        assertEquals("card-1", gateway.requests[0].header(SensitiveStrings.yieyuKeyHeader))
         assertEquals(1, gateway.requests.size)
     }
 
@@ -468,11 +469,11 @@ class ResolveClientTest {
     }
 
     @Test
-    fun goldenFails_fallbackToOwnRust(): Unit = runBlocking {
+    fun beijingFails_fallbackToGolden(): Unit = runBlocking {
         val gateway = RecordingGateway { request, _ ->
             when (request.url.host) {
-                "c.wwwweb.top" -> jsonResponse(request, """{"code":502,"msg":"bad gateway"}""", 502)
-                else -> jsonResponse(request, yieyuOk)
+                "c.wwwweb.top" -> jsonResponse(request, lxOk)
+                else -> jsonResponse(request, """{"code":502,"msg":"bad gateway"}""", 502)
             }
         }
         // 内置形态与真机一致：地址空回落内置、密钥是内置公开令牌
@@ -480,8 +481,8 @@ class ResolveClientTest {
             FakeSettings("", key = SensitiveStrings.publicGatewayToken), gateway,
         ).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH)
         assertEquals("https://cdn.example.com/a.mp3", resolved.url)
-        assertEquals("c.wwwweb.top", gateway.requests.first().url.host)
-        assertEquals(18083, gateway.requests.last().url.port)
-        assertEquals("/yieyu/v1/resolve", gateway.requests.last().url.encodedPath)
+        assertEquals(18083, gateway.requests.first().url.port)
+        assertEquals("/yieyu/v1/resolve", gateway.requests.first().url.encodedPath)
+        assertEquals("c.wwwweb.top", gateway.requests.last().url.host)
     }
 }
