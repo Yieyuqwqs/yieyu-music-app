@@ -1014,6 +1014,8 @@ class ExoMusicPlayer @Inject constructor(
         val error: String?,
     )
 
+    internal data class CachedUrlRef(val url: String)
+
     /** resolve 的包装：CancellationException 必须放行，不能吞掉结构化并发。不套解析总超时；
      * 走全候选序列（UrlResolver 序列口径）。 */
     internal suspend fun resolveCatching(

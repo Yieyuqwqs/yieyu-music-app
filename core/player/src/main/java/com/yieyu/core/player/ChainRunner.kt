@@ -171,7 +171,6 @@ internal class ChainRunner(private val host: ExoMusicPlayer) {
             ExoMusicPlayer.ResolveOutcome(null, e.message ?: "解析失败（${e.javaClass.simpleName}）")
         }
 
-        internal data class ExoMusicPlayer.CachedUrlRef(val url: String)
     }
 
     /** 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量口径见 [PrefetchPolicy]。 */
