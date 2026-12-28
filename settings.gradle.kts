@@ -26,3 +26,7 @@ include(":core:customsource") // 落雪式 JS 自定义源：沙箱引擎 + 脚�
 include(":feature:search")
 include(":feature:player")
 include(":feature:together")
+include(":feature:tools")
+include(":feature:discovery")
+include(":feature:settings")
+include(":feature:library")

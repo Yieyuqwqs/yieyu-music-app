@@ -4340,7 +4340,7 @@ fn checkStaticBareCollection(files: &[SourceFile]) -> Vec<Problem> {
 // 规则 63：@Volatile 非原子读改写。volatile 只保可见性不保原子性：+=/翻转/自引用赋值是读-改-写三步，
 // 两个线程交错就丢更新。
 const VOLATILE_RMW_BASELINE: &[(&str, &str)] = &[(
-    "app/src/main/java/com/yieyu/music/HiResRecorder.kt",
+    "feature/tools/src/main/java/com/yieyu/music/HiResRecorder.kt",
     "pauseRequested",
 )];
 
@@ -5562,7 +5562,7 @@ fn selftest() -> i32 {
 
   // 规则 57：设置大圆角玻璃风令牌收口
   fn sheet_theme_ok() -> SourceText { source_text("core/ui/src/main/java/com/yieyu/core/ui/AppTheme.kt", "shapes = Shapes(extraLarge = YieYuShapes.dialog)") }
-  fn sheet_screen_ok() -> SourceText { source_text("app/src/main/java/com/yieyu/music/SettingsScreen.kt", "SettingsCard { a() } SettingsCard { b() } shape = YieYuShapes.pill") }
+  fn sheet_screen_ok() -> SourceText { source_text("feature/settings/src/main/java/com/yieyu/music/SettingsScreen.kt", "SettingsCard { a() } SettingsCard { b() } shape = YieYuShapes.pill") }
   expect!("规则57 令牌收口放行", checkSettingsSheetStyle(&[sheet_theme_ok(), sheet_screen_ok()]), 0);
   expect!("规则57 设置写死圆角必须报", checkSettingsSheetStyle(&[
     sheet_theme_ok(),

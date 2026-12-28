@@ -27,6 +27,10 @@ MODULE_DUTIES = {
     ":feature:search": "搜索与结果",
     ":feature:player": "播放页与播放相关交互",
     ":feature:together": "一起听歌",
+    ":feature:library": "歌单、资料库、下载、导入、专辑歌手",
+    ":feature:settings": "全部设置页、外观、账号、解析器、歌词设置",
+    ":feature:discovery": "发现页、首页问候、智能电台",
+    ":feature:tools": "工具箱：练习、专业工具、创意工具、闹钟、分轨",
 }
 
 # (规则, 模块, 目标) -> 理由。目标为 project 路径或库标记 media3/quickjs。

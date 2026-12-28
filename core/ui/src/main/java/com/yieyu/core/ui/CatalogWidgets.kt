@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.util.asBit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 

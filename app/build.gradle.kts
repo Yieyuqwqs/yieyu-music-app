@@ -186,6 +186,10 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":feature:search"))
     implementation(project(":feature:player"))
+    implementation(project(":feature:library"))
+    implementation(project(":feature:settings"))
+    implementation(project(":feature:discovery"))
+    implementation(project(":feature:tools"))
     implementation(project(":feature:together"))
 
     implementation(libs.androidx.core.ktx)

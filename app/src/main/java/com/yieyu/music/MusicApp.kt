@@ -14,6 +14,7 @@ import com.yieyu.music.widget.NowPlayingWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 import javax.inject.Provider
+import com.yieyu.core.ui.AppPrefs
 
 @HiltAndroidApp
 class MusicApp : Application() {

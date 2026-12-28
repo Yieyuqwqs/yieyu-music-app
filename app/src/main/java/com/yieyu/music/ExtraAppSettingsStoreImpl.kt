@@ -15,6 +15,8 @@ import com.yieyu.core.ui.FontStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.yieyu.core.ui.AppPrefs
+import com.yieyu.core.ui.BottomBarStyle
 
 /** [ExtraAppSettingsStore] 的 app 层实现：
  * AppPrefs / 桌面歌词 / 已下载字体清单进备份。 */

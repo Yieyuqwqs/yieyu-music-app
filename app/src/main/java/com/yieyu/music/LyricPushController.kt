@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.yieyu.core.ui.AppPrefs
+import com.yieyu.core.ui.AppPrefsState
 
 /** 系统歌词推送（Lyricon / 音乐上岛）的唯一控制器：数据源与播放页、
  * 桌面歌词共用 [NowPlayingLyricStore] 一份，不重复拉歌词。 */

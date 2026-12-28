@@ -34,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import com.yieyu.core.domain.util.catching
 
 /** 桌面小组件的更新器：观察播放状态 + 当前歌词，把 RemoteViews 推给桌面。 */
 @Singleton
@@ -241,7 +242,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
             artworkJob = scope.launch {
                 // catching 重抛 CancellationException：runCatching 吞取消会让
                 // 已停的小组件观察在取消后继续回写 failedCoverUrl 并重推
-                val fetched = com.yieyu.music.catching {
+                val fetched = catching {
                     artworkCache.ensure(url, artworkSourceProvider.get())
                 }.getOrNull()
                 ensuringCoverUrl = ensuringCoverUrl.takeUnless { it == url }

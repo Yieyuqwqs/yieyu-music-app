@@ -84,6 +84,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
+import com.yieyu.core.player.LocalSongReader
+import com.yieyu.core.ui.AppPrefs
+import com.yieyu.core.ui.BottomBarStyle
 
 /** 路由表 */
 sealed class AppRoute(val route: String) {
@@ -496,6 +499,26 @@ private fun MusicAppRoot(
                     },
                     sharedImportText = sharedImportText,
                     onSharedImportConsumed = onSharedImportConsumed,
+                    externalPages = LibraryExternalPages(
+                        playground = { onMessage, onOpenArtist, onOpenAlbum ->
+                            PlaygroundHost(
+                                onMessage = onMessage,
+                                onOpenArtist = onOpenArtist,
+                                onOpenAlbum = onOpenAlbum,
+                                togetherContent = { ListenTogetherBody() },
+                            )
+                        },
+                        creative = { onMessage -> CreativeToolsPage(onMessage = onMessage) },
+                        proTools = { onMessage -> ProToolsHost(onMessage = onMessage) },
+                        recorder = { HiResRecorderPage() },
+                        discoverySmart = { onMessage, onOpenArtist, onOpenAlbum ->
+                            DiscoverySmartPage(
+                                onMessage = onMessage,
+                                onOpenArtist = onOpenArtist,
+                                onOpenAlbum = onOpenAlbum,
+                            )
+                        },
+                    ),
                 )
                             }
             }
@@ -528,6 +551,19 @@ private fun MusicAppRoot(
                 BottomReservedPage(reservedBottom) {
                     SettingsRoute(
                         resetToListTick = settingsResetTick,
+                        externalPages = SettingsExternalPages(
+                            together = { ListenTogetherBody() },
+                            stem = { StemPage() },
+                            practice = { PracticePage() },
+                            hearing = { HearingPage() },
+                            spatial = { SpatialPage() },
+                            roomIr = { RoomIrPage() },
+                            gestureSkip = { GestureSkipPage() },
+                            focusStats = { FocusAndStatsPage() },
+                            greetingSection = { HomeGreetingSettingsSection() },
+                            dlnaSection = { DlnaSettingsSection() },
+                            alarmSection = { MusicAlarmSettingsSection() },
+                        ),
                         initialPage = SettingsPage.entries.firstOrNull {
                             it.name ==
                                 entry.arguments

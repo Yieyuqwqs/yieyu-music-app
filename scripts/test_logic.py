@@ -43,7 +43,7 @@ WORKFLOW_YML = ROOT / ".github/workflows/android.yml"
 APP_BUILD_KTS = ROOT / "app/build.gradle.kts"
 MINI_PLAYER_KT = ROOT / "feature/player/src/main/java/com/yieyu/feature/player/MiniPlayer.kt"
 MAIN_ACTIVITY_KT = ROOT / "app/src/main/java/com/yieyu/music/MainActivity.kt"
-APP_PREFS_KT = ROOT / "app/src/main/java/com/yieyu/music/AppPrefs.kt"
+APP_PREFS_KT = ROOT / "core/ui/src/main/java/com/yieyu/core/ui/AppPrefs.kt"
 EXO_PLAYER_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt"
 SESSION_PLAYER_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/SessionMusicPlayer.kt"
 HEADER_DS_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/audio/HeaderAwareDataSources.kt"
@@ -1015,7 +1015,7 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertIn("恢复默认内置服务", protocol_src)
 
     def test_default_gateway_settings_ui_copy(self):
-        ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        ui = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         self.assertIn("夜雨解析 · 内置服务", ui)
         self.assertIn("内置夜雨解析已启用", ui)
         self.assertIn("打开就能用", ui)
@@ -2191,7 +2191,7 @@ class DownloadBackupQueueTest(unittest.TestCase):
         self.assertIn("MAX_BYTES", src)
 
     def test_greeting_signature_wiring(self):
-        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
+        src = src_of(ROOT / "feature/discovery/src/main/java/com/yieyu/music/HomeGreeting.kt")
         self.assertIn("YieYuSignature(nickname = prefs.nickname", src)  # 跟昵称不硬编码
         self.assertIn("0.618", src)
 
@@ -2222,7 +2222,7 @@ class P0WiringTest(unittest.TestCase):
         self.assertNotIn("AttemptPlan.build", src)
 
     def test_signature_unskippable_once_vector(self):
-        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
+        src = src_of(ROOT / "feature/discovery/src/main/java/com/yieyu/music/HomeGreeting.kt")
         self.assertIn("SIGNATURE_STROKE_BASE_MS = 2_700", src)
         self.assertIn("SIGNATURE_STROKE_MAX_MS = 3_600", src)
         self.assertIn('DEFAULT_SIGNATURE_TEXT = "夜雨"', src)
@@ -2240,7 +2240,7 @@ class P0WiringTest(unittest.TestCase):
         self.assertIn("BOUNDARY_TIMES", src)
 
     def test_settings_hierarchy_complete(self):
-        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
+        src = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsScreen.kt")
         enum_body = src[src.index("enum class SettingsPage"):]
         enum_body = enum_body[:enum_body.index("\n    ;")] if "\n    ;" in enum_body else enum_body[:2000]
         pages = _indented_enum_names(enum_body)
@@ -2283,7 +2283,7 @@ class ComposeE2eWiringTest(unittest.TestCase):
         test = src_of(ROOT / "app/src/androidTest/java/com/yieyu/music/DualEarComposeTest.kt")
         self.assertIn("createComposeRule", test)
         self.assertIn("EarCard", test)
-        screen = src_of(ROOT / "app/src/main/java/com/yieyu/music/PlaygroundScreen.kt")
+        screen = src_of(ROOT / "feature/tools/src/main/java/com/yieyu/music/PlaygroundScreen.kt")
         for tag in ("dualEarToggle-", "dualEarNext-", "dualEarVolume-", "dualEarProgress-"):
             self.assertIn(tag, screen, tag)
             self.assertIn(tag, test, tag)
@@ -2420,7 +2420,7 @@ class RecompositionHotspotTest(unittest.TestCase):
         self.assertIn("derivedStateOf", window)
 
     def test_long_lists_have_stable_keys(self):
-        library = src_of(ROOT / "app/src/main/java/com/yieyu/music/LibraryScreen.kt")
+        library = src_of(ROOT / "feature/library/src/main/java/com/yieyu/music/LibraryScreen.kt")
         self.assertGreaterEqual(library.count("key = {"), 3)
         self.assertIn("identityKey()", library)
 
@@ -2664,7 +2664,7 @@ class LyricCenterCoordinateGuardTest(unittest.TestCase):
             self.assertNotIn("LazyColumn(", surface)
 
     def test_center_selectors_reset_offset(self):
-        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
+        src = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
         # 点选屏幕居中选项联动清偏移，存量 +50% 不再钉底装失灵
         self.assertIn("lyricCenterOffsetPercent = 0f", src[src.index("fun setCenterBasis"):src.index("fun resetCenterOffset")])
 
@@ -2796,7 +2796,7 @@ class AbiSplitsGuardTest(unittest.TestCase):
 
     def test_update_checker_selects_device_abi_then_universal(self):
         checker = src_of(
-            ROOT / "app/src/main/java/com/yieyu/music/UpdateChecker.kt")
+            ROOT / "feature/settings/src/main/java/com/yieyu/music/UpdateChecker.kt")
         self.assertIn("Build.SUPPORTED_ABIS", checker)
         self.assertIn("fun selectApkAsset(", checker)
         self.assertIn('"universal"', checker)
@@ -2881,7 +2881,7 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
         # releases/latest 永远 404）：按 CI 编号比新旧，构建身份
         # （commit + run 编号）必须进包，限流不许报成已是最新
         checker = src_of(
-            ROOT / "app/src/main/java/com/yieyu/music/UpdateChecker.kt")
+            ROOT / "feature/settings/src/main/java/com/yieyu/music/UpdateChecker.kt")
         self.assertIn("releases/tags/ci-latest", checker)
         self.assertNotIn("releases/latest", checker)
         self.assertIn("parseCiRunNumber", checker)
@@ -3560,17 +3560,17 @@ class FormalVerificationGuardTest(unittest.TestCase):
     def test_formal_report_outline_in_app_offline(self):
         # 夜雨拍板：报告精简成中文大纲写进安装包，离线也能看。
         # 入口在关于页，内容硬编码，不联网、不塞模型文件/验证工具。
-        screen = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
+        screen = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsScreen.kt")
         self.assertIn('FORMAL_REPORT("形式化验证报告"', screen)
         self.assertIn("SettingsPage.FORMAL_REPORT", screen)
-        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        sub = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         self.assertIn("SettingsPage.FORMAL_REPORT -> FormalReportPage()", sub)
         # 入口随关于页重构移到 AboutSettingsPage.kt，仍在关于页内
         about = src_of(
-            ROOT / "app/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
+            ROOT / "feature/settings/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
         self.assertIn("onNavigate(SettingsPage.FORMAL_REPORT)", about)
         report = src_of(
-            ROOT / "app/src/main/java/com/yieyu/music/FormalReportSettings.kt")
+            ROOT / "feature/settings/src/main/java/com/yieyu/music/FormalReportSettings.kt")
         for phrase in (
             "正式版出包前必过门禁",
             "测试版不跑",
@@ -3786,9 +3786,9 @@ class MpdlFailurePolicyGuardTest(unittest.TestCase):
                       "settings/PlaybackSettingsImpl.kt")
         self.assertIn("failure_step_order", impl)
         self.assertIn("failure_step_disabled", impl)
-        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        sub = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         self.assertIn("FailurePolicySection", sub)
-        vm = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsViewModel.kt")
+        vm = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsViewModel.kt")
         self.assertIn("onFailurePolicy", vm)
 
     def test_player_no_longer_walks_ladder(self):
@@ -3835,7 +3835,7 @@ class MpdlCredentialPurposeGuardTest(unittest.TestCase):
         http = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
                       "network/source/PlatformSearchProvider.kt")
         self.assertIn("credentialPurpose", http)
-        accounts_ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+        accounts_ui = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/"
                              "PlatformAccountsSettings.kt")
         self.assertIn("仅同步歌单", accounts_ui)
         self.assertIn("用于解析", accounts_ui)
@@ -4102,7 +4102,7 @@ class AuditFixGuardTest(unittest.TestCase):
                          "domain/repository/PlatformAccountRepository.kt")
         self.assertIn("resolveCredentialApplicable", repo)
         self.assertIn("directPlay", repo)
-        ui = self._src("app/src/main/java/com/yieyu/music/"
+        ui = self._src("feature/settings/src/main/java/com/yieyu/music/"
                        "PlatformAccountsSettings.kt")
         self.assertIn("resolveCredentialApplicable", ui)
         self.assertIn("不适用", ui)
@@ -4328,7 +4328,7 @@ class KunyinBatch1GuardTest(unittest.TestCase):
             "SessionMusicPlayer.kt",
             "core/player/src/main/java/com/yieyu/core/player/"
             "ExoMusicPlayer.kt",
-            "app/src/main/java/com/yieyu/music/SettingsViewModel.kt",
+            "feature/settings/src/main/java/com/yieyu/music/SettingsViewModel.kt",
         ):
             self.assertIn("duckVolumePercent", self._src(rel), rel)
         exo = self._src(
@@ -4337,10 +4337,10 @@ class KunyinBatch1GuardTest(unittest.TestCase):
         self.assertIn(
             "initialDuckVolumePercent = featureOptions.duckVolumePercent",
             exo)
-        vm = self._src("app/src/main/java/com/yieyu/music/"
+        vm = self._src("feature/settings/src/main/java/com/yieyu/music/"
                        "SettingsViewModel.kt")
         self.assertIn("fun onDuckVolumePercent", vm)
-        ui = self._src("app/src/main/java/com/yieyu/music/"
+        ui = self._src("feature/settings/src/main/java/com/yieyu/music/"
                        "SettingsSubPages.kt")
         # 三档胶囊下常显滑块，非 DUCK 灰掉（enabled=false 置灰不藏）
         self.assertIn("CapsuleSlider(", ui)
@@ -4407,7 +4407,7 @@ class KunyinBatch1GuardTest(unittest.TestCase):
             "core/network/src/main/java/com/yieyu/core/network/"
             "MusicRepositoryImpl.kt")
         self.assertIn("finder.find(song, auto = true)", repo)
-        manual = self._src("app/src/main/java/com/yieyu/music/"
+        manual = self._src("feature/library/src/main/java/com/yieyu/music/"
                            "CrossSourceViewModel.kt")
         self.assertIn("finder.find(song)", manual)
         self.assertNotIn("auto = true", manual)
@@ -4858,14 +4858,14 @@ class KunyinBatch2GuardTest(unittest.TestCase):
             server.server_close()
 
     def test_smart_cache_resume_wiring_part_never_deleted_on_failure(self):
-        manager = self._src("app/src/main/java/com/yieyu/music/SmartCacheManager.kt")
+        manager = self._src("feature/library/src/main/java/com/yieyu/music/SmartCacheManager.kt")
         self.assertIn("SmartCacheDownloader.download(", manager)
         cache_one = manager[manager.index("private suspend fun cacheOne"):]
         cache_one = cache_one[:cache_one.index("private fun evictOverLimit")]
         # 失败/取消/commit 失败都不删 .part，下次带 Range 续下
         self.assertNotIn("part.delete()", cache_one)
         downloader = self._src(
-            "app/src/main/java/com/yieyu/music/SmartCacheDownloader.kt")
+            "feature/library/src/main/java/com/yieyu/music/SmartCacheDownloader.kt")
         self.assertIn("bytes=$existing-", downloader)
         self.assertIn("RangeResponseValidator.inspect(", downloader)
         self.assertIn("FileOutputStream(target, append)", downloader)
@@ -5070,7 +5070,7 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
             pos = end + 1
 
     def test_settings_row_id_sequence_snapshot(self):
-        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        sub = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         ids = self._ids_in(sub)
         self.assertEqual(ids, list(self.SETTINGS_IDS))
         self.assertEqual(len(ids), len(set(ids)))
@@ -5083,7 +5083,7 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_setting_rows_renderer_contract(self):
-        rows = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingRows.kt")
+        rows = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingRows.kt")
         # key(id) 保 Compose 身份（滑杆/开关/密码框不串行）
         self.assertIn("key(row.id)", rows)
         self.assertIn("sealed interface SettingRow", rows)
@@ -5103,7 +5103,7 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         self.assertIn("chevron = true", player)
 
     def test_bottom_bar_rows_and_about_unchanged_tokens(self):
-        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        sub = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         # 底栏三项只换载体：文案与 AppPrefs 字段逐字保留
         for token in ("底栏样式", "底栏文字标签", "迷你播放器",
                       "bottomBarStyle", "bottomBarLabels",
@@ -5122,7 +5122,7 @@ class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
         return src_of(ROOT / rel)
 
     def test_about_mpdl_structure_and_sheet(self):
-        src = self._src("app/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
+        src = self._src("feature/settings/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
         for token in ("账号信息", "更新与公告", "社区与反馈", "许可与协议",
                       "软件开发", "特别鸣谢", "我知道了", "YieYuShapes.sheet",
                       "夜雨音乐使用协议与免责声明", "设计与开发 · Yieyuqwqs"):
@@ -5131,7 +5131,7 @@ class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
         self.assertNotIn("MAX", src)
 
     def test_resolver_total_switch_and_import_entries(self):
-        sub = self._src("app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        sub = self._src("feature/settings/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         self.assertIn("启用第三方解析", sub)
         self.assertIn("脚本设置 · 展开", sub)
         custom = self._src(
@@ -5150,7 +5150,7 @@ class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
 
     def test_lyric_settings_and_arrow_selector(self):
         src = self._src(
-            "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
+            "feature/settings/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
         for token in ("显示翻译", "显示音译", "歌词对齐方式", "滚动歌词对齐规则",
                       "当前行位置基准", "屏幕位置参照区域", "迷你歌词",
                       "恢复迷你动效默认值", "全局偏移", "箭头选择原地切换"):
@@ -5167,7 +5167,7 @@ class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
             "VideoWallpaperPlayer.kt")
         self.assertIn("onPlayerError", wallpaper)
         appearance = self._src(
-            "app/src/main/java/com/yieyu/music/AppearanceSettings.kt")
+            "feature/settings/src/main/java/com/yieyu/music/AppearanceSettings.kt")
         for token in ("动态壁纸总开关", "省电降级静态", "掉帧自动降级",
                       "动图壁纸", "壁纸存储占用"):
             self.assertIn(token, appearance, token)
@@ -5570,7 +5570,7 @@ class LyricMotionSwitchGuardTest(unittest.TestCase):
         return (ROOT / rel).read_text(encoding="utf-8")
 
     def test_entry_and_persist_wired(self):
-        page = self._src("app/src/main/java/com/yieyu/music/"
+        page = self._src("feature/settings/src/main/java/com/yieyu/music/"
                          "LyricAppearanceSettings.kt")
         for token in ("val motionOn = settings.lyricAnimationEnabled",
                       "checked = motionOn",
@@ -5590,7 +5590,7 @@ class LyricMotionSwitchGuardTest(unittest.TestCase):
             self.assertIn(token, codec, token)
 
     def test_preview_commit_never_overwrites_switches(self):
-        page = self._src("app/src/main/java/com/yieyu/music/"
+        page = self._src("feature/settings/src/main/java/com/yieyu/music/"
                          "LyricAppearanceSettings.kt")
         commit = page[page.index("fun commitPreview()"):]
         commit = commit[:commit.index("override fun onCleared()")]

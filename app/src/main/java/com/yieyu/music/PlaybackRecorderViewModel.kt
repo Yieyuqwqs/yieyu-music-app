@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.yieyu.core.ui.AppPrefs
 
 /** 播放记录器：没有界面，只在根布局里挂一次。为什么不写在歌单页里：歌单页不开着的时候，用户照样在听歌，
  * "最近播放"应该照记不误。 */

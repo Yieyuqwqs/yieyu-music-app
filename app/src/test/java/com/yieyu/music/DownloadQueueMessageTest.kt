@@ -2,6 +2,7 @@ package com.yieyu.music
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.yieyu.core.domain.util.DownloadQueueMessage
 
 /** 下载入队文案收口：四页 ViewModel 共用，added=0 是去重命中，
  * 文案与收口前各页逐字一致。 */
