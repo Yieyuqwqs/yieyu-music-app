@@ -1,4 +1,4 @@
-package com.yieyu.music
+package com.yieyu.core.domain.util
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
