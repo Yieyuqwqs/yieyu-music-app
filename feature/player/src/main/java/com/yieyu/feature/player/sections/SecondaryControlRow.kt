@@ -20,7 +20,7 @@ import com.yieyu.core.player.PlayMode
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.collect
 import com.yieyu.feature.player.components.SecondaryButton
-import com.yieyu.feature.player.PlayMode
+import com.yieyu.feature.player.icon
 
 /** 次控制行：音质 / 音量 / 加入歌单 / 下载 / 循环模式 / 更多 */
 @Composable
