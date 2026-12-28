@@ -4,6 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.yieyu.feature.player.sections.PagerDirection
+import com.yieyu.feature.player.sections.pagerDirectionLock
+import com.yieyu.feature.player.sections.pagerFlipTargetOffset
+import com.yieyu.feature.player.sections.pagerLayerTranslationX
+import com.yieyu.feature.player.sections.pagerRubberOffset
+import com.yieyu.feature.player.sections.pagerShouldFlip
 
 class PlayerPagerLogicTest {
 

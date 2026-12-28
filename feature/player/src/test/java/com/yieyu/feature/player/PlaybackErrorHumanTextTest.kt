@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
+import com.yieyu.feature.player.sections.playbackErrorHumanText
 
 /** 播放错误人话表：原文只认标记、只出表内文案，技术细节与敏感串永不回显到界面。 */
 class PlaybackErrorHumanTextTest {
