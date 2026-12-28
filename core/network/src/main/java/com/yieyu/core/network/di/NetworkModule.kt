@@ -95,7 +95,7 @@ object NetworkModule {
         val pins = BuildConfig.GATEWAY_CERT_PINS.split(',')
             .map { it.trim() }
             .filter { it.startsWith("sha256/") }
-        if (pins.size < 2) return null
+        pins.takeIf { it.size >= 2 } ?: return null
         val host = runCatching { URI(ExternalStrings.baseUrl).host }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
         return CertificatePinner.Builder()

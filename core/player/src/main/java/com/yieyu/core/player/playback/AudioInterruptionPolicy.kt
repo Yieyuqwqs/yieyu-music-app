@@ -143,7 +143,7 @@ class AudioInterruptionPolicy(
         FocusEvent.LOSS_TRANSIENT_CAN_DUCK -> when (behavior) {
             AudioFocusBehavior.DUCK -> {
                 // 导航提示：压低继续播，GAIN 时恢复音量
-                if (intendsPlay) isDucked = true
+                isDucked = isDucked || intendsPlay
                 decision()
             }
             AudioFocusBehavior.PAUSE -> {

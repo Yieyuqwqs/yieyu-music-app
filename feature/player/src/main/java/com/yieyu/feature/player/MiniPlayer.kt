@@ -512,25 +512,17 @@ internal fun selectMiniLyricLine(lines: List<LyricLine>, positionMs: Long): Lyri
             hi = mid - 1
         }
     }
-    if (index < 0) return null
-    val current = lines[index]
-    if (current.text.isBlank()) return null
+    val current = lines.getOrNull(index)?.takeIf { it.text.isNotBlank() } ?: return null
     val next = lines.getOrNull(index + 1)
     val currentEndMs = current.words.lastOrNull()?.let { last ->
         LyricTiming.wordEndMs(last.startMs, last.durationMs, null)
     }
-    if (next != null) {
-        val interlude = LyricTiming.isInterlude(
+    val hidden = next?.let {
+        LyricTiming.isInterlude(
             positionMs = positionMs,
-            currentLineEndMs = currentEndMs ?: next.timeMs,
-            nextLineStartMs = next.timeMs,
+            currentLineEndMs = currentEndMs ?: it.timeMs,
+            nextLineStartMs = it.timeMs,
         )
-        if (interlude) return null
-    } else if (
-        currentEndMs != null &&
-        positionMs > currentEndMs + LyricTiming.INTERLUDE_THRESHOLD_MS
-    ) {
-        return null
-    }
-    return current
+    } ?: (currentEndMs?.let { positionMs > it + LyricTiming.INTERLUDE_THRESHOLD_MS } ?: false)
+    return current.takeUnless { hidden }
 }

@@ -1344,17 +1344,19 @@ private fun ResolvePrioritySection(
                                         var from = order.indexOf(channel)
                                         // 越过邻行中线就交换预览序，并扣掉
                                         // 邻行占位，拖动行始终贴在手指下
-                                        while (from < order.lastIndex) {
+                                        while (from < order.lastIndex &&
+                                            offset > (rowHeightPx(order[from + 1]) + gapPx) / 2f
+                                        ) {
                                             val neighbor = rowHeightPx(order[from + 1]) + gapPx
-                                            if (offset <= neighbor / 2f) break
                                             order[from] = order[from + 1]
                                             order[from + 1] = channel
                                             offset -= neighbor
                                             from++
                                         }
-                                        while (from > 0) {
+                                        while (from > 0 &&
+                                            offset < -(rowHeightPx(order[from - 1]) + gapPx) / 2f
+                                        ) {
                                             val neighbor = rowHeightPx(order[from - 1]) + gapPx
-                                            if (offset >= -neighbor / 2f) break
                                             order[from] = order[from - 1]
                                             order[from - 1] = channel
                                             offset += neighbor

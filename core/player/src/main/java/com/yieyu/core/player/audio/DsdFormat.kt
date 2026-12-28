@@ -88,13 +88,13 @@ object DsdFormat {
 
     /** 解析 DSF 头。 */
     fun parseDsf(header: ByteArray, fileLength: Long): DsdStreamInfo {
-        if (header.size < 92 || header.asciiAt(0, 4) != "DSD ") {
-            throw DsdFormatException("DSF 文件头不完整或已损坏")
-        }
+        throwFirstFailure(
+            listOf(
+                (header.size >= 92 && header.asciiAt(0, 4) == "DSD ") to "DSF 文件头不完整或已损坏",
+                (header.asciiAt(28, 4) == "fmt ") to "DSF 缺少 fmt 块，文件可能已损坏",
+            ),
+        )
         val metadataOffset = header.u64Le(20)
-        if (header.asciiAt(28, 4) != "fmt ") {
-            throw DsdFormatException("DSF 缺少 fmt 块，文件可能已损坏")
-        }
         val fmtSize = header.u64Le(32)
         val formatId = header.u32Le(44)
         val channelCount = header.u32Le(52).toInt()
@@ -116,11 +116,13 @@ object DsdFormat {
             ),
         )
         val dataHeaderOffset = 28L + fmtSize
-        if (header.size < dataHeaderOffset + 12 ||
-            header.asciiAt(dataHeaderOffset.toInt(), 4) != "data"
-        ) {
-            throw DsdFormatException("DSF 缺少 data 块，文件可能已损坏")
-        }
+        throwFirstFailure(
+            listOf(
+                (header.size >= dataHeaderOffset + 12 &&
+                    header.asciiAt(dataHeaderOffset.toInt(), 4) == "data") to
+                    "DSF 缺少 data 块，文件可能已损坏",
+            ),
+        )
         val declaredDataBytes = header.u64Le(dataHeaderOffset.toInt() + 4) - 12L
         val dataOffset = dataHeaderOffset + 12L
         // 数据区按块组填充：不能按 sampleCount 直接截断字节数，
@@ -163,11 +165,12 @@ object DsdFormat {
         readAt: (offset: Long, length: Int) -> ByteArray,
     ): Pair<DsdStreamInfo, DsdTags> {
         val head = readAt(0L, 16)
-        if (head.size < 16 || head.asciiAt(0, 4) != "FRM8" ||
-            head.asciiAt(12, 4) != "DSD "
-        ) {
-            throw DsdFormatException("DFF 文件头不完整或已损坏")
-        }
+        throwFirstFailure(
+            listOf(
+                (head.size >= 16 && head.asciiAt(0, 4) == "FRM8" &&
+                    head.asciiAt(12, 4) == "DSD ") to "DFF 文件头不完整或已损坏",
+            ),
+        )
         var sampleRate = 0
         var channelCount = 0
         var compression: String? = null
@@ -180,11 +183,10 @@ object DsdFormat {
         var guard = 0
         val limit = fileLength.takeIf { it > 0 } ?: Long.MAX_VALUE
         while (pos + 12 <= limit && guard++ < MAX_CHUNKS) {
-            val chunkHead = readAt(pos, 12)
-            if (chunkHead.size < 12) break
+            val chunkHead = readAt(pos, 12).takeIf { it.size >= 12 } ?: break
             val id = chunkHead.asciiAt(0, 4)
-            val size = chunkHead.u64Be(4)
-            if (size < 0L) throw DsdFormatException("DFF 块 $id 长度异常")
+            val size = chunkHead.u64Be(4).takeIf { it >= 0L }
+                ?: throw DsdFormatException("DFF 块 $id 长度异常")
             val payload = pos + 12L
             when (id) {
                 "PROP" -> {
@@ -260,7 +262,7 @@ object DsdFormat {
         while (pos + 12 <= prop.size && guard++ < MAX_CHUNKS) {
             val id = prop.asciiAt(pos, 4)
             val size = prop.u64Be(pos + 4)
-            if (size < 0L || pos + 12 + size > prop.size + 1) break
+                .takeIf { it >= 0L && pos + 12 + it <= prop.size + 1 } ?: break
             val payload = pos + 12
             when (id) {
                 "FS  " -> size.takeIf { it >= 4L }
@@ -285,7 +287,7 @@ object DsdFormat {
         while (pos + 12 <= diin.size && guard++ < MAX_CHUNKS) {
             val id = diin.asciiAt(pos, 4)
             val size = diin.u64Be(pos + 4)
-            if (size < 0L || pos + 12 + size > diin.size + 1) break
+                .takeIf { it >= 0L && pos + 12 + it <= diin.size + 1 } ?: break
             val payload = pos + 12
             val text = size.takeIf { it >= 4L }?.let {
                 val textLength = diin.u32Be(payload).toInt()

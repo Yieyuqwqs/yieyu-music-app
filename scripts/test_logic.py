@@ -3343,7 +3343,7 @@ class FormalVerificationGuardTest(unittest.TestCase):
         policy = src_of(
             ROOT / "core/player/src/main/java/com/yieyu/core/player/"
                    "playback/AudioInterruptionPolicy.kt")
-        self.assertIn("if (intendsPlay) isDucked = true", policy)
+        self.assertIn("isDucked = isDucked || intendsPlay", policy)
         # duck 系数已可调（percent/100），TLA 的 DuckPercent=20
         # 对应默认 percent 实例；decision 仍读定稿后的 isDucked
         self.assertIn(

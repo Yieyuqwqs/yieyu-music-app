@@ -46,8 +46,7 @@ class KuwoSearchProvider @Inject constructor(
     }
 
     override suspend fun lyric(song: Song): PlatformLyric? {
-        val id = song.id.trim().removePrefix("MUSIC_")
-        if (id.isEmpty()) return null
+        val id = song.id.trim().removePrefix("MUSIC_").takeIf { it.isNotEmpty() } ?: return null
         val text = try {
             http.getText(
                 "${SensitiveStrings.kuwoNewh5SinglesSonginfoandlrc}?musicId=${PlatformHttp.encode(id)}&httpsStatus=1",

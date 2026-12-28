@@ -607,8 +607,10 @@ private fun qualityText(task: DownloadTask): String {
 
 /** 真实文件状态一行：文件名 + 磁盘大小；文件被手动删了如实说缺失，目录查不到说未知，
  * 不拿任务记录的字节数冒充磁盘现状。 */
+private val FILE_INFO_STATES = setOf(DownloadState.DONE, DownloadState.FAILED)
+
 private fun fileInfoText(task: DownloadTask, info: DownloadedFileInfo?): String? {
-    if (task.state != DownloadState.DONE && task.state != DownloadState.FAILED) return null
+    task.takeIf { it.state in FILE_INFO_STATES } ?: return null
     val name = info?.fileName ?: task.fileName ?: return null
     // sizeBytes 是跨模块 public 属性，when 条件里判空后不能智能转换，用 let 绑定
     return info?.let { current ->

@@ -47,8 +47,7 @@ class KugouSearchProvider @Inject constructor(
     }
 
     override suspend fun lyric(song: Song): PlatformLyric? {
-        val hash = song.id.trim().lowercase()
-        if (hash.isEmpty()) return null
+        val hash = song.id.trim().lowercase().takeIf { it.isNotEmpty() } ?: return null
         return try {
             val keyword = listOf(song.artist, song.title)
                 .filter { it.isNotBlank() }.joinToString(" - ")

@@ -253,12 +253,8 @@ class CatalogRepositoryImpl @Inject constructor(
     private suspend fun detailCached(id: String): NeteasePlaylistDetail? {
         fun fresh(): NeteasePlaylistDetail? = synchronized(cacheLock) {
             val cached = playlistCache[id] ?: return null
-            if (System.currentTimeMillis() - cached.at < CACHE_TTL_MS) {
-                cached.detail
-            } else {
-                playlistCache.remove(id)
-                null
-            }
+            cached.detail.takeIf { System.currentTimeMillis() - cached.at < CACHE_TTL_MS }
+                ?: run { playlistCache.remove(id); null }
         }
         fresh()?.let { return it }
         val lock = fetchLocks.getOrPut(id) { kotlinx.coroutines.sync.Mutex() }
