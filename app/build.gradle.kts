@@ -139,8 +139,15 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
+            // 漂移验证第二包只比 arm64（audit compare 只看 arm64），
+            // 只出 arm64 单包省掉其余 ABI 的打包/R8 后处理；正式出包不带此属性、四包照旧。
+            if (project.hasProperty("driftArm64Only")) {
+                include("arm64-v8a")
+                isUniversalApk = false
+            } else {
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+                isUniversalApk = true
+            }
         }
     }
 
