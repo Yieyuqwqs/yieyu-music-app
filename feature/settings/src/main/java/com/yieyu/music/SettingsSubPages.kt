@@ -2490,7 +2490,7 @@ fun UpdateCheckSection(currentVersionName: String) {
                                     "没找到适合本机架构的直链，去发布页自己核对架构再装"
                                 else -> when (
                                     val outcome = UpdateDownloader.download(
-                                        context, url, r.assetName,
+                                        context, url, r.assetName, r.sha256,
                                     ) { downloaded, total ->
                                         progress = when {
                                             total > 0 ->

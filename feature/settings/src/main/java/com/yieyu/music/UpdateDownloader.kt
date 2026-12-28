@@ -35,6 +35,7 @@ object UpdateDownloader {
         context: Context,
         url: String,
         assetName: String?,
+        sha256: String? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): UpdateDownloadResult = withContext(Dispatchers.IO) {
         runCatching {
@@ -46,6 +47,7 @@ object UpdateDownloader {
             val target = File(dir, name)
             val part = File(dir, "$name.part")
             fetch(url, part, onProgress)
+            verifySha256(part, sha256)
             verify(context, part)
             part.renameTo(target).takeIf { it }
                 ?: error("下载完成但文件落盘失败")
@@ -102,6 +104,24 @@ object UpdateDownloader {
                 ?: error("下载不完整（$downloaded/$total 字节）")
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    /** 清单带了 SHA256 就核对下载物，不符如实报、不弹安装；没带则跳过，
+     * 后面还有包名与签名校验兜底。 */
+    private fun verifySha256(file: File, expected: String?) {
+        expected?.let { want ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(BUFFER_BYTES)
+                generateSequence { input.read(buffer) }
+                    .takeWhile { it > 0 }
+                    .forEach { digest.update(buffer, 0, it) }
+            }
+            val actual = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            (actual == want.lowercase()).takeIf { it }
+                ?: error("SHA256 校验不符，下载物与清单对不上，已拒绝安装")
         }
     }
 

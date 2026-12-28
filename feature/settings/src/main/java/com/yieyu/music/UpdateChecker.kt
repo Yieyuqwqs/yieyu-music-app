@@ -31,6 +31,8 @@ sealed interface UpdateCheckResult {
         val commit: String? = null,
         /** true = 查到 CI 包但比不出新旧（本地包/远端无编号），给直链自己核对 */
         val comparisonUnknown: Boolean = false,
+        /** 清单/发布资产带的 SHA256 校验值（小写十六进制），下载完核对；缺了为 null */
+        val sha256: String? = null,
     ) : UpdateCheckResult
 
     data class UpToDate(
@@ -48,7 +50,11 @@ sealed interface UpdateCheckResult {
  * versionName 恒为 0.0.0.1 比不出新旧，按 CI 编号与本机包的
  * BuildConfig.CI_RUN_NUMBER 比。查到新版由用户点软件内下载（UpdateDownloader），
  * 校验后弹系统安装，不自动下载。 */
-data class ApkAsset(val name: String, val downloadUrl: String)
+data class ApkAsset(
+    val name: String,
+    val downloadUrl: String,
+    val sha256: String? = null,
+)
 
 /** 新旧判定：远端编号缺失或本机是本地包（编号 0）都算比不出，不冒充已是最新 */
 enum class UpdateVerdict { NEWER, UP_TO_DATE, UNKNOWN }
@@ -148,6 +154,7 @@ object UpdateChecker {
                         comparisonUnknown =
                             verdict(remoteRun, currentRun) ==
                                 UpdateVerdict.UNKNOWN,
+                        sha256 = normalizeSha256(latest.optString("sha256")),
                     )
             }
         } catch (e: CancellationException) {
@@ -235,6 +242,7 @@ object UpdateChecker {
                             comparisonUnknown =
                                 verdict(remoteRun, currentRun) ==
                                     UpdateVerdict.UNKNOWN,
+                            sha256 = asset?.sha256,
                         )
                     }
                 }
@@ -273,6 +281,12 @@ object UpdateChecker {
             ?.takeIf { it.length >= 7 }
         return (fromTarget ?: fromNotes)?.take(7)
     }
+
+    /** SHA256 校验值归一：剥 sha256: 前缀、转小写，形态不对（非 64 位十六进制）
+     * 回 null 按没带校验值处理，不拿坏值误杀下载。 */
+    internal fun normalizeSha256(raw: String): String? =
+        raw.trim().lowercase().removePrefix("sha256:")
+            .takeIf { it.length == 64 && it.all { c -> c.isHexDigit() } }
 
     private fun Char.isHexDigit(): Boolean =
         this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
@@ -313,9 +327,10 @@ object UpdateChecker {
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val name = item.optString("name").trim()
             val url = item.optString("browser_download_url").trim()
-            ApkAsset(name, url).takeIf {
-                name.isNotEmpty() && isTrustedUpdateUrl(url)
-            }
+            ApkAsset(name, url, normalizeSha256(item.optString("digest")))
+                .takeIf {
+                    name.isNotEmpty() && isTrustedUpdateUrl(url)
+                }
         }
     }
 

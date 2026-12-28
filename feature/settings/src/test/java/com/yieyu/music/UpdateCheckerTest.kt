@@ -194,6 +194,16 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun normalizeSha256_stripsPrefixAndRejectsBadShape() {
+        val hex = "a".repeat(64)
+        assertEquals(hex, UpdateChecker.normalizeSha256("sha256:$hex"))
+        assertEquals(hex, UpdateChecker.normalizeSha256(hex.uppercase()))
+        assertEquals(null, UpdateChecker.normalizeSha256(""))
+        assertEquals(null, UpdateChecker.normalizeSha256("sha256:xyz"))
+        assertEquals(null, UpdateChecker.normalizeSha256("g".repeat(64)))
+    }
+
+    @Test
     fun isNewer_unparseableNeverNewer() {
         assertFalse(UpdateChecker.isNewer("latest", "1.0.1"))
         assertFalse(UpdateChecker.isNewer("", "1.0.1"))
