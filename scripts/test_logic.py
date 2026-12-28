@@ -54,10 +54,12 @@ def src_of(path):
     text = path.read_text(encoding="utf-8")
     # 第五批拆器官后播放核心 = 门面 + 六协作类，守卫按合并文本断言（口径不变）
     if path.name == "ExoMusicPlayer.kt":
-        for keeper in sorted(path.parent.glob("*Keeper.kt")) + \
-                sorted(path.parent.glob("ChainRunner.kt")) + \
-                sorted(path.parent.glob("AudioChain.kt")):
-            text += "\n" + keeper.read_text(encoding="utf-8")
+        # 协作类在前：按函数名切片时先命中函数体，门面委托在后
+        parts = [keeper.read_text(encoding="utf-8")
+                 for keeper in sorted(path.parent.glob("*Keeper.kt")) +
+                 sorted(path.parent.glob("ChainRunner.kt")) +
+                 sorted(path.parent.glob("AudioChain.kt"))]
+        text = "\n".join(parts + [text])
     return text
 
 

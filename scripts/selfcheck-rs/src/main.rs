@@ -3906,7 +3906,11 @@ fn checkAutoAdvanceWiring(sources: &[SourceText]) -> Vec<Problem> {
         Some(player) => player,
         None => return problems,
     };
-    let text = &player.text;
+    // 第五批拆器官后 warmUp 本体在 StreamKeeper，守卫按门面+协作类合并文本断言
+    let merged = sources.iter()
+        .filter(|f| f.path.contains("/core/player/") && (f.path.ends_with("Keeper.kt") || f.path.ends_with("ChainRunner.kt") || f.path.ends_with("AudioChain.kt")))
+        .fold(player.text.clone(), |acc, f| acc + "\n" + &f.text);
+    let text = &merged;
     if !text.contains("AutoAdvancePolicy.warmUpTargetIndex")
         || !text.contains("exoPlayer.nextMediaItemIndex")
     {
