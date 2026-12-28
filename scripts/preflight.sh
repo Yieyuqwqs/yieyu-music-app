@@ -235,6 +235,13 @@ fi
 
 sh scripts/check_impl.sh || FAILED=1
 
+# ---------- 架构依赖规则 R1-R8（ARCHITECTURE.md，第一批落地） ----------
+if python3 scripts/check_architecture.py; then
+  ok "架构依赖规则"
+else
+  fail "架构依赖规则违规（见上）"
+fi
+
 # ---------- if/正则上限（只降不升，+1 就红；降了自动收紧） ----------
 if python3 scripts/check_if_regex_ceiling.py; then
   ok "生产 if/正则未超上限"

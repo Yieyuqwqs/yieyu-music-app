@@ -26,10 +26,10 @@ android {
 }
 
 dependencies {
-    api(project(":core:domain"))
-    api(project(":core:native"))
-    api(libs.androidx.media3.exoplayer)
-    api(libs.androidx.media3.common)
+    implementation(project(":core:domain"))
+    implementation(project(":core:native"))
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource)
     // 播放流走 OkHttp 与解析共用连接池（秒播：同 CDN 复用 TLS 连接）
     implementation(libs.androidx.media3.datasource.okhttp)

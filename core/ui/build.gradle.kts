@@ -28,6 +28,8 @@ dependencies {
     api(libs.androidx.compose.foundation)
     api(libs.androidx.compose.animation)
     implementation(project(":core:domain"))
+    // MviViewModel 基类（原 core:mvi 并入本模块）：子类在 feature，ViewModel 类型须可见
+    api(libs.androidx.lifecycle.viewmodel.ktx)
     // 歌词居中/弹簧纯数学在 C++（NativeLyricCenter）
     implementation(project(":core:native"))
     implementation(libs.coil.compose)
@@ -42,5 +44,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     testImplementation(libs.junit)
+    // MviViewModelTest 的 viewModelScope Main 调度器靠 coroutines-test 注入
+    testImplementation(libs.kotlinx.coroutines.test)
     ksp(libs.hilt.compiler)
 }

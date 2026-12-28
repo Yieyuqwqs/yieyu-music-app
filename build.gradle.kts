@@ -13,12 +13,11 @@ plugins {
     alias(libs.plugins.kover)
 }
 
-// 覆盖率总报告包含全部模块（含 app/ui/mvi 的新单测）。不设 verify 硬门槛：
+// 覆盖率总报告包含全部模块（含 app/ui 的新单测）。不设 verify 硬门槛：
 // 先看 CI 首跑的真实数字，再决定防倒退下限，避免拍脑袋的门槛挂 CI。
 dependencies {
     kover(project(":app"))
     kover(project(":core:domain"))
-    kover(project(":core:mvi"))
     kover(project(":core:network"))
     kover(project(":core:native"))
     kover(project(":core:ui"))

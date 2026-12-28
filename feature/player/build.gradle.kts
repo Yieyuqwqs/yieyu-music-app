@@ -21,7 +21,8 @@ android {
 
 dependencies {
     implementation(project(":core:domain"))
-    implementation(project(":core:mvi"))
+    // EQ/耳机/扩展器等 5 文件直用 NativeAudioBridge：显式声明，不靠 core:player 透传（架构 R5）
+    implementation(project(":core:native"))
     implementation(project(":core:ui"))
     implementation(project(":core:player"))
 
@@ -43,6 +44,4 @@ dependencies {
     implementation(libs.androidx.core.ktx)
 
     testImplementation(libs.junit)
-    // JVM 单测取敏感常量密钥半边（debug 变体，不进 APK）
-    testImplementation(project(":core:native"))
 }

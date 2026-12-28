@@ -49,7 +49,7 @@ fi
 
 # ---- 3. MviViewModel 子类必须声明 reducer ----
 grep -rl 'MviViewModel<' --include='*.kt' . \
-  | grep 'ViewModel\.kt$' | grep -v '^\./core/mvi/' > $TMP/vms.txt || true
+  | grep 'ViewModel\.kt$' | grep -v '^\./core/ui/src/main/java/com/yieyu/core/mvi/' > $TMP/vms.txt || true
 BAD=0
 if [ -s $TMP/vms.txt ]; then
   while read -r f; do
