@@ -1,4 +1,4 @@
-package com.yieyu.core.ui
+package com.yieyu.core.player
 
 /** 动态壁纸掉帧降级阶梯：持续掉帧先降分辨率/帧率，再停动态显首帧；
  * 恢复需长稳定期迟滞防抖。只动壁纸解码，绝不碰音频链。 */

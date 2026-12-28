@@ -1,7 +1,5 @@
 package com.yieyu.core.ui
 
-// ALLOW_VIDEO_WALLPAPER：动态视频壁纸独立静音渲染器（preflight 红线放行标记）
-
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,16 +11,8 @@ import android.os.PowerManager
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.util.Log
-import android.view.Choreographer
-import android.view.TextureView
 import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -67,6 +57,13 @@ fun AppBackground(
     settings: ThemeSettings = ThemeSettings(),
     modifier: Modifier = Modifier,
     driftActive: Boolean = true,
+    // 动态视频壁纸播放面由 app 持有注入：core:ui 只留容器不认识播放器
+    videoWallpaperLayer: @Composable (
+        videoPath: String,
+        playing: Boolean,
+        jankDegradeEnabled: Boolean,
+        modifier: Modifier,
+    ) -> Unit = { _, _, _, _ -> },
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val tokens = LocalYieYuTokens.current
@@ -214,7 +211,7 @@ fun AppBackground(
         }
         videoPath?.takeIf { dynamicOn }?.let { videoPath ->
             // 全 App 共用一层：根布局只建一次，不随页面/转场重建、不参与布局
-            VideoWallpaperLayer(
+            videoWallpaperLayer(
                 videoPath = videoPath,
                 playing = dynamicPlaying,
                 jankDegradeEnabled =
@@ -292,131 +289,6 @@ private fun AnimatedWallpaperLayer(
             },
             modifier = modifier,
         )
-    }
-}
-
-/** 动态视频壁纸层：ExoPlayer + TextureView 静音循环，清晰不模糊。
- * 掉帧持续时按阶梯降档（540p/24 → 停动态显首帧），恢复带迟滞；
- * 解码错误停层露首帧海报并记日志，不静默黑屏。 */
-@Composable
-private fun VideoWallpaperLayer(
-    videoPath: String,
-    playing: Boolean,
-    jankDegradeEnabled: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    var failed by remember(videoPath) { mutableStateOf(false) }
-    var tier by remember(videoPath, jankDegradeEnabled) {
-        mutableStateOf(WallpaperTier.FULL)
-    }
-    // 监测 streak 是普通变量：逐帧只改 holder，tier 真变才写 Compose 状态
-    val degrade = remember(videoPath, jankDegradeEnabled) {
-        WallpaperDegradeHolder()
-    }
-    val trackSelector = remember(videoPath) { DefaultTrackSelector(context) }
-    val player = remember(videoPath) {
-        ExoPlayer.Builder(context)
-            .setTrackSelector(trackSelector)
-            .build()
-            .apply {
-                volume = 0f
-                repeatMode = Player.REPEAT_MODE_ALL
-                setMediaItem(MediaItem.fromUri(File(videoPath).toURI().toString()))
-                prepare()
-            }
-    }
-    // 档位 → 轨道封顶（STATIC 停播露首帧）
-    LaunchedEffect(trackSelector, tier) {
-        trackSelector.parameters = trackSelector.buildUponParameters()
-            .setMaxVideoSize(
-                tier.maxWidth.coerceAtLeast(1), tier.maxHeight.coerceAtLeast(1),
-            )
-            .setMaxVideoFrameRate(tier.maxFps.coerceAtLeast(1))
-            .build()
-    }
-    // 帧间隔监测：只在真播放且降级开关开时挂 Choreographer
-    val monitorActive = playing && jankDegradeEnabled && !failed
-    DisposableEffect(monitorActive, degrade) {
-        val choreographer = Choreographer.getInstance()
-        var lastFrameNs = 0L
-        val callback = object : Choreographer.FrameCallback {
-            override fun doFrame(frameTimeNs: Long) {
-                val last = lastFrameNs
-                lastFrameNs = frameTimeNs
-                when {
-                    last > 0L -> degrade.onFrame(
-                        (frameTimeNs - last) / 1_000_000L,
-                    ).takeIf { it != tier }?.let { tier = it }
-                    else -> Unit
-                }
-                choreographer.postFrameCallback(this)
-            }
-        }
-        when (monitorActive) {
-            true -> choreographer.postFrameCallback(callback)
-            false -> Unit
-        }
-        onDispose { choreographer.removeFrameCallback(callback) }
-    }
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                Log.w("Wallpaper", "video wallpaper failed: ${error.message}")
-                failed = true
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-    LaunchedEffect(player, playing, failed, tier) {
-        player.playWhenReady = playing && !failed &&
-            tier != WallpaperTier.STATIC
-    }
-    when (failed) {
-        true -> Unit
-        false -> AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).also { view ->
-                    player.setVideoTextureView(view)
-                    view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-                        applyCenterCrop(view, player.videoSize, r - l, b - t)
-                    }
-                    player.addListener(object : Player.Listener {
-                        override fun onVideoSizeChanged(videoSize: VideoSize) {
-                            applyCenterCrop(
-                                view, videoSize, view.width, view.height,
-                            )
-                        }
-                    })
-                }
-            },
-            modifier = modifier,
-        )
-    }
-}
-
-private fun applyCenterCrop(
-    view: TextureView,
-    videoSize: VideoSize,
-    viewWidth: Int,
-    viewHeight: Int,
-) {
-    (viewWidth > 0 && viewHeight > 0 &&
-        videoSize.width > 0 && videoSize.height > 0).takeIf { it }?.let {
-        val videoAspect = videoSize.width.toFloat() / videoSize.height
-        val viewAspect = viewWidth.toFloat() / viewHeight
-        val matrix = android.graphics.Matrix()
-        matrix.setScale(
-            maxOf(1f, videoAspect / viewAspect),
-            maxOf(1f, viewAspect / videoAspect),
-            viewWidth / 2f,
-            viewHeight / 2f,
-        )
-        view.setTransform(matrix)
     }
 }
 

@@ -31,7 +31,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
-import com.yieyu.core.nativebridge.NativeLyricCenter
+import androidx.compose.runtime.compositionLocalOf
+import com.yieyu.core.domain.lyric.FallbackLyricCenterCalculator
+import com.yieyu.core.domain.lyric.LyricCenterCalculator
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -42,8 +44,13 @@ import kotlinx.coroutines.launch
 /** 歌词锚点定位（借鉴坤音 / music-lyric-player 的每行 Animatable 法）；
  * 每行一个 Animatable、无回位按钮；背景不参与模糊。 */
 
-/** 锚点位置（当前行目标中心）仍走 C++ 纯数学（lyric_center.h，经 [NativeLyricCenter]）；
- * so 不可用时兜底公式同口径：默认屏幕正中心换算、偏移钳制。公式改动须两边同步。 */
+/** 歌词居中算法注入点：app 组装 native 实现，未注入时兜底公式同口径。 */
+val LocalLyricCenterCalculator = compositionLocalOf<LyricCenterCalculator> {
+    FallbackLyricCenterCalculator
+}
+
+/** 锚点位置（当前行目标中心）：算法经 domain 接口注入，数值口径不变。 */
+@Composable
 fun lyricDesiredCenterPx(
     basis: LyricCenterBasis,
     reference: LyricCenterReference,
@@ -51,38 +58,13 @@ fun lyricDesiredCenterPx(
     viewportPx: Float,
     rootHeightPx: Int,
     listTopInRootPx: Float,
-): Float = when {
-    NativeLyricCenter.isAvailable -> NativeLyricCenter.desiredCenterPx(
-        basis, reference, offsetPercent, viewportPx, rootHeightPx, listTopInRootPx,
-    )
-    else -> {
-        val referenceCenterPx = when (reference) {
-            LyricCenterReference.APP_WINDOW -> when {
-                rootHeightPx > 0 && viewportPx > 0f ->
-                    (rootHeightPx / 2f - listTopInRootPx)
-                        .coerceIn(0f, viewportPx)
-                else -> viewportPx / 2f
-            }
-            LyricCenterReference.LYRIC_AREA -> viewportPx / 2f
-        }
-        val basisHeightPx = when {
-            basis == LyricCenterBasis.SCREEN && rootHeightPx > 0 ->
-                rootHeightPx.toFloat()
-            else -> viewportPx
-        }
-        (referenceCenterPx +
-            offsetPercent.coerceIn(-50f, 50f) / 100f * basisHeightPx)
-            .coerceIn(0f, viewportPx)
-    }
-}
+): Float = LocalLyricCenterCalculator.current.desiredCenterPx(
+    basis, reference, offsetPercent, viewportPx, rootHeightPx, listTopInRootPx,
+)
 
-fun lyricWindowCenterPx(viewportPx: Float, offsetPercent: Float): Float = when {
-    NativeLyricCenter.isAvailable ->
-        NativeLyricCenter.windowCenterPx(viewportPx, offsetPercent)
-    else -> (viewportPx / 2f +
-        offsetPercent.coerceIn(-50f, 50f) / 100f * viewportPx)
-        .coerceIn(0f, viewportPx)
-}
+@Composable
+fun lyricWindowCenterPx(viewportPx: Float, offsetPercent: Float): Float =
+    LocalLyricCenterCalculator.current.windowCenterPx(viewportPx, offsetPercent)
 
 /** 每行顶边累加：tops[i] = Σ(行高 + 行距)（i 之前全部行） */
 fun lyricLineTopsPx(heightsPx: List<Float>, itemSpacingPx: Float): FloatArray {

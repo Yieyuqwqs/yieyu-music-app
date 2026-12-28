@@ -68,7 +68,9 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.domain.util.PlaybackIntents
+import com.yieyu.core.nativebridge.NativeLyricCenterCalculator
 import com.yieyu.core.ui.AppBackground
+import com.yieyu.core.ui.LocalLyricCenterCalculator
 import com.yieyu.core.ui.LocalAppLanguage
 import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.BackgroundImageStore
@@ -254,9 +256,18 @@ class MainActivity : ComponentActivity() {
                         ?.copy(accentArgb = accent) ?: current
                 }
             }
-            CompositionLocalProvider(LocalAppLanguage provides appPrefs.language) {
+            CompositionLocalProvider(
+                LocalAppLanguage provides appPrefs.language,
+                LocalLyricCenterCalculator provides NativeLyricCenterCalculator,
+            ) {
             YieYuTheme(settings = themeSettings) {
-                AppBackground(settings = themeSettings, driftActive = driftActive) {
+                AppBackground(
+                    settings = themeSettings,
+                    driftActive = driftActive,
+                    videoWallpaperLayer = { path, playing, jank, modifier ->
+                        VideoWallpaperLayer(path, playing, jank, modifier)
+                    },
+                ) {
                     HapticsGate {
                     MusicAppRoot(
                         openPlayerRequests = openPlayerRequests,

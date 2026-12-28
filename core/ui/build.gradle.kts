@@ -30,17 +30,12 @@ dependencies {
     implementation(project(":core:domain"))
     // MviViewModel 基类（原 core:mvi 并入本模块）：子类在 feature，ViewModel 类型须可见
     api(libs.androidx.lifecycle.viewmodel.ktx)
-    // 歌词居中/弹簧纯数学在 C++（NativeLyricCenter）
-    implementation(project(":core:native"))
     implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.palette)
     // AppBackground 漂移的前台判断（LocalLifecycleOwner）
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.hilt.android)
-    // 动态视频壁纸背景层（ExoPlayer 静音循环）
-    implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.common)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     testImplementation(libs.junit)

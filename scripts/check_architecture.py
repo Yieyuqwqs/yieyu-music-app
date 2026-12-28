@@ -30,14 +30,6 @@ MODULE_DUTIES = {
 
 # (规则, 模块, 目标) -> 理由。目标为 project 路径或库标记 media3/quickjs。
 EXEMPTIONS = {
-    ("R2", ":core:ui", ":core:native"):
-        "歌词居中算法直连 native，第二批改 domain 接口注入后删除",
-    ("R6", ":core:ui", ":core:native"):
-        "同上，第二批归位",
-    ("R6", ":core:ui", "media3"):
-        "动态视频壁纸在 AppBackground，第二批迁出 core:ui 后删除",
-    ("R7", ":core:ui", "media3"):
-        "同上，第二批归位",
     ("R7", ":core:native", "media3"):
         "SpectrumAudioProcessor 是 DSP 桥接的 AudioProcessor 实现，"
         "media3-common 为其接口面；待架构文档裁定归属后收紧",

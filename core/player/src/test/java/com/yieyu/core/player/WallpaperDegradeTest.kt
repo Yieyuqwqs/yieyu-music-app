@@ -1,4 +1,4 @@
-package com.yieyu.core.ui
+package com.yieyu.core.player
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
