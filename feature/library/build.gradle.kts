@@ -43,5 +43,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.zxing.core)\n    testImplementation(libs.junit)
+    implementation(libs.zxing.core)
+    testImplementation(libs.junit)
 }

@@ -1682,7 +1682,7 @@ class ThemeFontRedLineTest(unittest.TestCase):
                          "core/ui/src/main/java/**/*.kt")
         self.assertIsNotNone(theme)
         appearance = find_src("只有一套完全自定义的主题配置，没有预设主题可选",
-                              "app/src/main/java/**/*.kt")
+                              "feature/settings/src/main/java/**/*.kt")
         self.assertIsNotNone(appearance)
 
     def test_fonts_complete_plugin_sha_pinned(self):
@@ -5348,8 +5348,11 @@ class BatchBAppSearchUiNativeGuardTest(unittest.TestCase):
             if "@Composable" in path.read_text(encoding="utf-8"):
                 continue
             files.append(path)
-        for rel in ("feature/search/src/main", "core/ui/src/main",
-                    "core/native/src/main"):
+        for rel in ("feature/search/src/main", "feature/tools/src/main",
+                    "feature/discovery/src/main", "feature/settings/src/main",
+                    "feature/library/src/main", "feature/together/src/main",
+                    "core/ui/src/main", "core/native/src/main",
+                    "core/domain/src/main"):
             for path in sorted((ROOT / rel).rglob("*.kt")):
                 if any(tag in path.name
                        for tag in ("Screen", "Settings", "Stem")):
@@ -5424,7 +5427,9 @@ class StemSeparationWiringGuardTest(unittest.TestCase):
     APP = ROOT / "app/src/main/java/com/yieyu/music"
 
     def _src(self, name):
-        return (self.APP / name).read_text(encoding="utf-8")
+        hits = sorted(ROOT.glob(f"feature/*/src/main/java/com/yieyu/music/{name}"))
+        path = hits[0] if hits else self.APP / name
+        return path.read_text(encoding="utf-8")
 
     def test_entry_progress_cancel_and_switch_wired(self):
         settings = self._src("StemSettings.kt")
