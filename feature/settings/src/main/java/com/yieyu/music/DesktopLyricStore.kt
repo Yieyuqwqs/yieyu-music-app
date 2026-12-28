@@ -190,7 +190,7 @@ object DesktopLyricStore {
             ?.apply()
     }
 
-    internal fun setRunning(running: Boolean) {
+    fun setRunning(running: Boolean) {
         _running.value = running
     }
 }
