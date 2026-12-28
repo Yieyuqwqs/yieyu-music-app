@@ -76,9 +76,24 @@ object UpdateChecker {
     internal fun relayRemoteRun(versionCode: Int): Int? =
         (versionCode / 10).takeIf { versionCode >= 10 }
 
-    /** 中继有可用数据：编号与直链都得有，缺一算没填、回退直连 */
+    /** 下载链接白名单：只许 https + GitHub 域。中继走明文 HTTP，清单可被中间人
+     * 篡改，链接不合规整份清单作废、回退 GitHub 直连，绝不把任意地址递给用户点。 */
+    private val TRUSTED_UPDATE_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
+
+    internal fun isTrustedUpdateUrl(url: String): Boolean =
+        runCatching { java.net.URI(url.trim()) }.getOrNull()?.let { uri ->
+            uri.scheme?.lowercase() == "https" &&
+                uri.host?.lowercase() in TRUSTED_UPDATE_HOSTS &&
+                uri.userInfo == null
+        } ?: false
+
+    /** 中继有可用数据：编号与白名单直链都得有，缺一算没填/被篡改、回退直连 */
     internal fun relayHasData(versionCode: Int, url: String): Boolean =
-        relayRemoteRun(versionCode) != null && url.isNotBlank()
+        relayRemoteRun(versionCode) != null && isTrustedUpdateUrl(url)
 
     /** 先问自有中继：有清单数据就按它判新旧；无数据/鉴权不过/网络失败回 null
      * 让上层回退 GitHub 直连，不把中继没填装成已是最新。 */
@@ -209,7 +224,8 @@ object UpdateChecker {
                             name = json.optString("name").ifBlank { tag },
                             notes = notes,
                             pageUrl = json.optString("html_url")
-                                .ifBlank { RELEASES_PAGE },
+                                .takeIf { isTrustedUpdateUrl(it) }
+                                ?: RELEASES_PAGE,
                             downloadUrl = asset?.downloadUrl,
                             assetName = asset?.name,
                             remoteRun = remoteRun,
@@ -296,7 +312,9 @@ object UpdateChecker {
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val name = item.optString("name").trim()
             val url = item.optString("browser_download_url").trim()
-            ApkAsset(name, url).takeIf { name.isNotEmpty() && url.isNotEmpty() }
+            ApkAsset(name, url).takeIf {
+                name.isNotEmpty() && isTrustedUpdateUrl(url)
+            }
         }
     }
 

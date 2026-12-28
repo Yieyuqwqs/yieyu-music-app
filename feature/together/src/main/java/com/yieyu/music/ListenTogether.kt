@@ -31,7 +31,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -189,8 +188,10 @@ class ListenTogetherViewModel @Inject constructor(
             var attempt = 0
             while (currentCoroutineContext().isActive) {
                 runCatching {
-                    val query = "?peerId=${encode(room.peerId)}&token=${encode(room.token)}"
-                    val conn = open("$base/api/v1/rooms/${room.roomCode}/stream$query")
+                    // token 只走请求头不进查询串：查询串易进日志（服务端实测认头）
+                    val conn = open("$base/api/v1/rooms/${room.roomCode}/stream")
+                    conn.setRequestProperty("X-Peer-Id", room.peerId)
+                    conn.setRequestProperty("X-Peer-Token", room.token)
                     conn.readTimeout = 0
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).useLines { lines ->
                         lines.filter { it.startsWith("data:") }
@@ -318,7 +319,6 @@ class ListenTogetherViewModel @Inject constructor(
             ?: error("HTTP ${conn.responseCode}")
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun humanError(error: Throwable): String =
         "连不上一起听歌服务，稍后再试"

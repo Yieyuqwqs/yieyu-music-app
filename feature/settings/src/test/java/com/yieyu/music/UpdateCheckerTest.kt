@@ -155,11 +155,30 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.relayRemoteRun(9))
         assertTrue(
             UpdateChecker.relayHasData(
-                7552, "https://example.invalid/app-arm64-v8a-release.apk",
+                7552,
+                "https://github.com/Yieyuqwqs/yieyu-music-app/releases/" +
+                    "download/ci-latest/app-arm64-v8a-release.apk",
             ),
         )
-        assertFalse(UpdateChecker.relayHasData(0, "https://example.invalid/a.apk"))
+        assertFalse(UpdateChecker.relayHasData(0, "https://github.com/a.apk"))
         assertFalse(UpdateChecker.relayHasData(7552, "  "))
+        // 中继清单被篡改形态：非 GitHub 域 / 明文 http / 带 userinfo 一律作废回退
+        assertFalse(
+            UpdateChecker.relayHasData(7552, "https://example.invalid/a.apk"),
+        )
+        assertFalse(
+            UpdateChecker.relayHasData(7552, "http://github.com/a.apk"),
+        )
+        assertFalse(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://github.com@evil.invalid/a.apk",
+            ),
+        )
+        assertTrue(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://release-assets.githubusercontent.com/x/a.apk",
+            ),
+        )
     }
 
     @Test
