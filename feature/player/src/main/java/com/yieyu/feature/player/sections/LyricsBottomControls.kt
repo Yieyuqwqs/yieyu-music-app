@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.PlayerIntent
+import com.yieyu.feature.player.PlayerLayoutMetrics
+import com.yieyu.feature.player.PlayerUiState
 
 /** 歌词模式底部控制：overlay 定位由调用处 modifier 决定，显隐不挤歌词 */
 @Composable

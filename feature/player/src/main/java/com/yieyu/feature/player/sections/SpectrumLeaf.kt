@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.SpectrumStyle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.SpectrumView
 
 @Composable
 internal fun SpectrumLeaf(

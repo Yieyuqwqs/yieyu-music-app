@@ -9,6 +9,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.Lyric
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.LyricWindow
+import com.yieyu.feature.player.PlayerIntent
 
 /** 歌词窗叶子：同上，读单一时钟 */
 @Composable

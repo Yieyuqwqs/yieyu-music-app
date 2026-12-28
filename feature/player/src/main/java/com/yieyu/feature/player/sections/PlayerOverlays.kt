@@ -32,6 +32,16 @@ import kotlinx.coroutines.flow.collect
 import com.yieyu.feature.player.components.MenuRow
 import com.yieyu.feature.player.components.PlayerSheet
 import com.yieyu.feature.player.components.SheetHeader
+import com.yieyu.feature.player.CommentSheet
+import com.yieyu.feature.player.EqEditor
+import com.yieyu.feature.player.FluidVisualizer
+import com.yieyu.feature.player.LyricPosterDialog
+import com.yieyu.feature.player.LyricVideoDialog
+import com.yieyu.feature.player.PlayerIntent
+import com.yieyu.feature.player.PlayerUiState
+import com.yieyu.feature.player.QualitySection
+import com.yieyu.feature.player.SongNotesSheet
+import com.yieyu.feature.player.SongStoryDialog
 
 /** 面板与对话框（独立窗口，不占播放页布局）；开关状态见 [PlayerOverlayState] */
 @Composable

@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.PlayerIntent
 
 /** 状态行固定高度槽：播放错误/歌词失败/播放工具状态三选一，出现与消失都不改变布局尺寸（不挤压封面、不抖）。 */
 @Composable

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.formatDuration
 import kotlinx.coroutines.flow.collect
 import com.yieyu.feature.player.components.InfoRow
+import com.yieyu.feature.player.PlayerUiState
 
 /** 歌曲信息：元信息 */
 @Composable

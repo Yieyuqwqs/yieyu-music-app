@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.BufferingSpinner
 
 /** 缓冲/切音质时的小提示（平时不占视觉，截图里顶栏是干净的） */
 @Composable

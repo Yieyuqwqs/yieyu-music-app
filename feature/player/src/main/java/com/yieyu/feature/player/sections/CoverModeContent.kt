@@ -29,6 +29,11 @@ import com.yieyu.core.ui.ArtistAlbumText
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.MarqueeText
+import com.yieyu.feature.player.PlayerIntent
+import com.yieyu.feature.player.PlayerLayoutMetrics
+import com.yieyu.feature.player.VinylCoverArt
+import com.yieyu.feature.player.lyricWindowHeightDp
 
 /** 封面模式主体：大圆黑胶 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。 */
 @Composable

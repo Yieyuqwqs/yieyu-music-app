@@ -11,6 +11,7 @@ import com.yieyu.core.ui.ImmersiveLyrics
 import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricWordUi
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.PlayerIntent
 
 /** 沉浸歌词叶子：读单一时钟，换行/逐字才重组对应行，整页不动 */
 @Composable

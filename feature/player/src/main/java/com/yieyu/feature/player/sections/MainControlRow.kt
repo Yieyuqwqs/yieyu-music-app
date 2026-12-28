@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.BufferingSpinner
+import com.yieyu.feature.player.PlayerIntent
 
 /** 主控制行：收藏 / 上一首 / 播放暂停（强调色大图标无底）/ 下一首 / 队列 */
 @Composable

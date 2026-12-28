@@ -27,6 +27,7 @@ import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.formatDuration
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.PlayerIntent
 
 /** 细进度条区：强调色细轨 + 两端时间（对齐参考截图）。拖动本地状态不被时钟回弹，松手才 seek；
  * [onInteraction] 供歌词模式续命控制区。 */

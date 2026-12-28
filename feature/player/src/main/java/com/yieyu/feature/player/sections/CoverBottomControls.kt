@@ -21,6 +21,10 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import com.yieyu.feature.player.PlayerIntent
+import com.yieyu.feature.player.PlayerLayoutMetrics
+import com.yieyu.feature.player.PlayerLayoutSpec
+import com.yieyu.feature.player.PlayerUiState
 
 /** 封面模式底部控制：随分页进度淡出，翻页后高度收缩让歌词区长高 */
 @Composable
