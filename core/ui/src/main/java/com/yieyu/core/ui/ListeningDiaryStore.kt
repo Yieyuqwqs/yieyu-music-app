@@ -1,4 +1,4 @@
-package com.yieyu.music
+package com.yieyu.core.ui
 
 import android.content.Context
 import com.yieyu.core.domain.model.DiaryEntry

@@ -1,5 +1,7 @@
 package com.yieyu.music
 
+import com.yieyu.core.ui.ListeningDiaryStore
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.LibrarySnapshot

@@ -1,5 +1,7 @@
 package com.yieyu.music
 
+import com.yieyu.core.ui.ListeningDiaryStore
+
 import android.content.Context
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.DataUsageCodec
