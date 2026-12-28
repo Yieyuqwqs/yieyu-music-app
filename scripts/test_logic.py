@@ -51,7 +51,14 @@ LX_IMPORT_KT = ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/
 
 
 def src_of(path):
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    # 第五批拆器官后播放核心 = 门面 + 六协作类，守卫按合并文本断言（口径不变）
+    if path.name == "ExoMusicPlayer.kt":
+        for keeper in sorted(path.parent.glob("*Keeper.kt")) + \
+                sorted(path.parent.glob("ChainRunner.kt")) + \
+                sorted(path.parent.glob("AudioChain.kt")):
+            text += "\n" + keeper.read_text(encoding="utf-8")
+    return text
 
 
 def find_src(pattern, *globs):
@@ -4051,8 +4058,8 @@ class AuditFixGuardTest(unittest.TestCase):
     def test_01_attempt_null_stream_failure_terminates(self):
         exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
                         "ExoMusicPlayer.kt")
-        recover = exo[exo.index("private suspend fun recoverFromFailure"):]
-        recover = recover[:recover.index("private fun tryCleartextFallback")]
+        recover = exo[exo.index("internal suspend fun recoverFromFailure"):]
+        recover = recover[:recover.index("internal fun tryCleartextFallback")]
         # 无 attempt（本地/离线/跨平台候选）不整计划重走：直接收尾
         self.assertIn("degradeQuality(song)", recover)
         self.assertIn("Unit.takeIf { resolveError == null }", recover)
@@ -4092,7 +4099,7 @@ class AuditFixGuardTest(unittest.TestCase):
         exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
                         "ExoMusicPlayer.kt")
         # 实际档只是缓存条目属性，不再写进决定缓存键的 effectiveQuality 表
-        self.assertIn("private val effectiveQuality", exo)
+        self.assertIn("internal val effectiveQuality", exo)
         self.assertNotIn("effectiveQuality[songKey] = actual", exo)
         self.assertIn("featureOptions.effectiveQuality(quality, meteredNetwork)",
                       exo)
@@ -6129,8 +6136,8 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         # 无缝确保只在曲尾窗口（ticker）触发。
         player = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
                         "core/player/ExoMusicPlayer.kt")
-        prefetch = player.split("private fun prefetchAhead()")[1].split(
-            "private fun resumePodcastIfNeeded")[0]
+        prefetch = player.split("internal fun prefetchAhead()")[1].split(
+            "internal fun resumePodcastIfNeeded")[0]
         self.assertNotIn("ensureGaplessNext()", prefetch)
         proto = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
                        "core/customsource/LxProtocol.kt")
