@@ -239,6 +239,8 @@ class ExoMusicPlayer @Inject constructor(
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    internal val chainRunner = ChainRunner(this)
+
     internal val streamKeeper = StreamKeeper(this)
 
     internal val queueKeeper = QueueKeeper(this)
@@ -992,28 +994,8 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 首曲零等待地址：本地文件直通（SAF Uri 即直链，不联网不解析）；
      * 网络曲只查 UrlResolver 直链缓存（peek 不返回智能离线文件顶替，离线只作联网解析失败兜底）。 */
-    internal fun immediateFirstUrl(song: Song): CachedUrlRef? =
-        song.takeIf { it.isLocalFile() }?.let { local ->
-            // 与旧解析路径同口径：本地文件实际音质即所选档位，如实标注
-            local.localUriString()?.also {
-                updateState {
-                    it.copy(
-                        actualQuality = qualityFor(local),
-                        actualSource = local.source,
-                    )
-                }
-            }?.let { CachedUrlRef(it) }
-        } ?: urlResolver.peek(
-            UrlResolver.keyOf(keyOf(song), qualityFor(song)),
-        )?.also { hit ->
-            updateState {
-                it.copy(
-                    actualQuality = hit.actualQuality,
-                    actualSource = hit.actualSource,
-                    sourceSwitchNote = hit.sourceSwitchNote,
-                )
-            }
-        }?.let { CachedUrlRef(it.url) }
+    internal fun immediateFirstUrl(song: Song): CachedUrlRef? = chainRunner.immediateFirstUrl(song)
+
 
     /** 队列落地：首曲地址已定（快路径同步 / 解析协程回来）后统一走这里。 */
     /** 队列落地：首曲地址已定（快路径同步 / 解析协程回来）后统一走这里。 */
@@ -1039,39 +1021,8 @@ class ExoMusicPlayer @Inject constructor(
         quality: AudioQuality,
         force: Boolean = false,
         resumeAfter: ResolveAttempt? = null,
-    ): ResolveOutcome = try {
-        val resolved = urlResolver.resolve(
-            song, quality, force = force, resumeAfter = resumeAfter,
-        )
-        ResolveOutcome(resolved.also { cached ->
-            _state.value.currentSong
-                ?.takeIf { keyOf(it) == keyOf(song) }
-                ?.let {
-                    updateState {
-                        it.copy(
-                            actualQuality = cached.actualQuality,
-                            actualSource = cached.actualSource,
-                            sourceSwitchNote = cached.sourceSwitchNote,
-                        )
-                    }
-                }
-        }, null)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (e: Throwable) {
-        // 失败原因既进日志（脱敏）也原样带回调用方进 UI：通道链已汇总各通道原因/超时，真机上必须看得见、能重试，
-        // 不能只剩「播放失败」四个字（2026-12-12 真机反馈）。
-        logPlaybackWarn(
-            "resolveCatching fail platform=${song.source.name} " +
-                "quality=${quality.name} force=$force " +
-                "error=${e.javaClass.simpleName}: ${e.message}",
-        )
-        ResolveOutcome(null, e.message ?: "解析失败（${e.javaClass.simpleName}）")
-    }
+    ): ResolveOutcome = chainRunner.resolveCatching(song, quality, force, resumeAfter)
 
-    internal data class CachedUrlRef(val url: String)
 
     override fun play(song: Song, queue: List<Song>) : Unit = queueKeeper.play(song, queue)
 
@@ -1104,31 +1055,9 @@ class ExoMusicPlayer @Inject constructor(
 
 
     /** 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量口径见 [PrefetchPolicy]。 */
-    override fun prefetchCandidates(songs: List<Song>) {
-        alive() ?: return
-        val selected = songs.takeIf { it.isNotEmpty() }?.let {
-            PrefetchPolicy.selectCandidates(
-                it,
-                meteredNetwork = meteredNetwork,
-                dataSaverEnabled = featureOptions.dataSaverEnabled,
-            )
-        }?.takeIf { it.isNotEmpty() } ?: return
-        val now = SystemClock.elapsedRealtime()
-        val keys = selected.map { keyOf(it) }
-        keys.takeUnless {
-            (it == lastCandidateKeys &&
-                now - lastCandidatePrefetchMs < CANDIDATE_REPEAT_MS) ||
-                now - lastCandidatePrefetchMs < CANDIDATE_MIN_INTERVAL_MS
-        } ?: return
-        lastCandidateKeys = keys
-        lastCandidatePrefetchMs = now
-        selected.forEach { song ->
-            songRegistry[keyOf(song)] = song
-            urlResolver.peek(
-                UrlResolver.keyOf(keyOf(song), qualityFor(song)),
-            ) ?: urlResolver.prefetch(scope, listOf(song), qualityFor(song))
-        }
-    }
+    /** 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量口径见 [PrefetchPolicy]。 */
+    override fun prefetchCandidates(songs: List<Song>) : Unit = chainRunner.prefetchCandidates(songs)
+
 
     override fun removeFromQueue(index: Int) : Unit = queueKeeper.removeFromQueue(index)
 
@@ -1166,60 +1095,14 @@ class ExoMusicPlayer @Inject constructor(
 
 
     /** 重试解析落地：代次/当前曲/队列下标逐道守卫，过期结果绝不重建 */
-    internal suspend fun retryResolve(song: Song, songKey: String, gen: Long) {
-        val outcome = resolveCatching(song, qualityFor(song), force = true)
-        alive(gen, queuePending) ?: return
-        _state.value.currentSong?.takeIf { keyOf(it) == songKey }
-            ?: return
-        outcome.cached ?: run {
-            // 候选序列全失败：停下，报错只进内部日志不弹用户，不假装播放中
-            logPlaybackWarn("retry exhausted song=${song.id} error=${outcome.error}")
-            desiredPlayWhenReady = false
-            exoPlayer.pause()
-            updateState {
-                it.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    playWhenReady = false,
-                    error = "「${song.title}」${outcome.error ?: "重试失败"}",
-                )
-            }
-            return
-        }
-        val snapshot = _state.value
-        val index = listOf(
-            exoPlayer.currentMediaItemIndex, snapshot.index,
-        ).firstOrNull { it in snapshot.queue.indices } ?: return
-        rebuild(
-            snapshot.queue,
-            index,
-            exoPlayer.currentPosition.coerceAtLeast(0L),
-            playWhenReady = true,
-            // 离线兜底 file: 不进直链缓存，必须把地址直接带进重建，
-            // 否则懒解析 peek 未命中又打转回解析
-            currentResolvedUrl = outcome.cached.url,
-        )
-    }
+    /** 重试解析落地：代次/当前曲/队列下标逐道守卫，过期结果绝不重建 */
+    internal suspend fun retryResolve(song: Song, songKey: String, gen: Long) : Unit = chainRunner.retryResolve(song, songKey, gen)
+
 
     /** 手动换源：当前曲换成其他平台版本，队列其余曲目与下标不变，从原进度继续播。走 setQueue 全量重建（解
      * 析窗口/代次守卫现成），进度靠 pendingSeekMs 在首曲落地时带上。 */
-    override fun replaceCurrent(song: Song) {
-        alive() ?: return
-        val snapshot = _state.value
-        val index = snapshot.index
-        val current = snapshot.currentSong
-            ?.takeIf { index in snapshot.queue.indices }
-            ?: run {
-                play(song)
-                return
-            }
-        current.takeUnless { keyOf(it) == keyOf(song) } ?: return
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val newQueue = snapshot.queue.toMutableList().apply { this[index] = song }
-        // 原进度寄存给 setQueue 消费，首曲落地时带上（时长对不齐时 Exo 钳制）
-        nextQueueSeekMs = position
-        setQueue(newQueue, index)
-    }
+    override fun replaceCurrent(song: Song) : Unit = chainRunner.replaceCurrent(song)
+
 
     override fun pause() {
         alive() ?: return
@@ -1331,80 +1214,13 @@ class ExoMusicPlayer @Inject constructor(
     override fun seekTo(positionMs: Long) : Unit = clockKeeper.seekTo(positionMs)
 
 
-    override fun setQuality(quality: AudioQuality) {
-        alive() ?: return
-        quality.takeUnless { it == this.quality } ?: return
-        this.quality = quality
-        val gen = queueGen
-        val qGen = ++qualityGen
-        val switching = _state.value.queue.isNotEmpty()
-        updateState {
-            it.copy(
-                quality = quality,
-                // 旧档位的实际音质在新档位落地前不能继续冒充
-                actualQuality = it.actualQuality.takeUnless { switching },
-                isQualitySwitching = switching,
-            )
-        }
-        _state.value.queue.takeIf { !queuePending && it.isNotEmpty() }
-            ?.let { scope.launch { applyQualityChange(gen, qGen) } }
-        // queuePending 时 setQueue 的解析循环会按新音质重解析首曲，这里不用重建
-        persist()
-    }
+    override fun setQuality(quality: AudioQuality) : Unit = chainRunner.setQuality(quality)
+
 
     /** 新音质解析落地：失败保留旧流，过期（切歌/换队列/又切音质）直接作废 */
-    internal suspend fun applyQualityChange(gen: Long, qGen: Long) {
-        val song = _state.value.currentSong ?: run {
-            qGen.takeIf { it == qualityGen }?.let {
-                updateState { it.copy(isQualitySwitching = false) }
-            }
-            return
-        }
-        // 省流量封顶时按封顶档解析：用户档位只记意图，不绕过封顶费流量
-        val outcome = resolveCatching(song, qualityFor(song), force = true)
-        outcome.cached ?: run {
-            listOf(gen == queueGen, qGen == qualityGen, !isReleased)
-                .takeIf { checks -> checks.all { it } } ?: return
-            // 新档解析失败保留旧流（下行 updateState）
-            // 新档解析失败：保留旧流继续播，报错只进内部日志，不 rebuild
-            logPlaybackWarn("quality switch failed error=${outcome.error}")
-            // 进懒解析再把整链重跑一遍
-            updateState {
-                it.copy(
-                    isQualitySwitching = false,
-                    error = "音质切换失败：${outcome.error ?: "解析失败"}",
-                )
-            }
-            return
-        }
-        // 等待期间切歌/暂停/seek/换队列/又切音质：完成时重读现状，绝不拿过期快照把用户拽回旧歌旧进度、
-        // 或把暂停复活。被更新的切音质取代时不关指示——新那次落地时会关。
-        alive(gen) ?: return
-        qGen.takeIf { it == qualityGen } ?: return
-        queuePending.takeUnless { it } ?: return
-        val snapshot = _state.value
-        // 队列内切歌不换代次：解析的是旧曲、当前已是新曲时绝不能把旧曲直链塞进新曲的 MediaItem（播 A 的音
-        // 频挂 B 的标题）。新曲起播时已按新音质解析，这里只关切换指示。
-        snapshot.currentSong?.takeIf { keyOf(it) == keyOf(song) }
-            ?: run {
-                updateState { it.copy(isQualitySwitching = false) }
-                return
-            }
-        val index = exoPlayer.currentMediaItemIndex
-            .takeIf { it in snapshot.queue.indices }
-            ?: run {
-                updateState { it.copy(isQualitySwitching = false) }
-                return
-            }
-        rebuild(
-            snapshot.queue,
-            index,
-            exoPlayer.currentPosition.coerceAtLeast(0L),
-            exoPlayer.playWhenReady,
-            currentResolvedUrl = outcome.cached?.url,
-        )
-        updateState { it.copy(isQualitySwitching = false) }
-    }
+    /** 新音质解析落地：失败保留旧流，过期（切歌/换队列/又切音质）直接作废 */
+    internal suspend fun applyQualityChange(gen: Long, qGen: Long) : Unit = chainRunner.applyQualityChange(gen, qGen)
+
 
     override fun setEq(
         enabled: Boolean,
@@ -1943,24 +1759,8 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 只查缓存 —— 这个方法跑在 ExoPlayer 的 Loader 线程上，
      * 绝对不允许出现网络/阻塞调用（旧实现就是在这里 runBlocking）。 */
-    internal fun resolveFromCache(dataSpec: DataSpec): DataSpec {
-        // 已经是真实直链 → 原样放行。少了这一句，会把 https 链接的 lastPathSegment 当歌曲 id 去查缓存，
-        // 永远查不到。
-        dataSpec.takeIf { it.uri.scheme in PASSTHROUGH_SCHEMES }
-            ?.let { return it }
+    internal fun resolveFromCache(dataSpec: DataSpec): DataSpec = chainRunner.resolveFromCache(dataSpec)
 
-        // yieyu://song/{source}/{id}：键带平台，跨平台同 id 不串链
-        val segments = dataSpec.uri.pathSegments
-            .takeIf { it.size >= 2 }
-            ?: throw IOException("非法的媒体地址：${dataSpec.uri}")
-        val source = segments[0]
-        val songId = segments[1]
-        val songKey = "$source|$songId"
-        val entry = urlResolver.peek(UrlResolver.keyOf(songKey, requestedQuality()))
-            ?: throw UrlNotReadyException(songKey)
-        // 请求头仍然按解析后的 URL 注入（HeaderAwareDataSources 会查 UrlResolver.headersFor）
-        return dataSpec.buildUpon().setUri(Uri.parse(entry.url)).build()
-    }
 
     /** warmUp 目标下标：认 Exo 当前/下一首与 state 当前三处候选（判定见 [
      * AutoAdvancePolicy.warmUpTargetIndex]）。 */
@@ -2028,43 +1828,27 @@ class ExoMusicPlayer @Inject constructor(
     /** 真实直链（http/https）判据：无缝确保/省流量换回懒解析共用，别各写一份 */
     internal fun String?.isDirectStreamScheme(): Boolean = this in DIRECT_STREAM_SCHEMES
 
-    internal fun keyOf(song: Song): String = "${song.source.name}|${song.id}"
+    internal fun keyOf(song: Song): String = chainRunner.keyOf(song)
+
 
     /** 本曲解析请求档：降档梯子写过的用降档档，否则用户档位经省流量封顶。 */
-    internal fun qualityFor(song: Song): AudioQuality =
-        effectiveQuality[keyOf(song)] ?: requestedQuality()
+    /** 本曲解析请求档：降档梯子写过的用降档档，否则用户档位经省流量封顶。 */
+    internal fun qualityFor(song: Song): AudioQuality = chainRunner.qualityFor(song)
 
-    internal fun degradeQuality(song: Song): AudioQuality? {
-        val next = AudioQuality.entries
-            .getOrNull(qualityFor(song).ordinal - 1) ?: return null
-        effectiveQuality.takeIf { it.size >= REGISTRY_CAPACITY }?.clear()
-        effectiveQuality[keyOf(song)] = next
-        return next
-    }
 
-    internal fun requestedQuality(): AudioQuality =
-        featureOptions.effectiveQuality(quality, meteredNetwork)
+    internal fun degradeQuality(song: Song): AudioQuality? = chainRunner.degradeQuality(song)
 
-    internal fun prefetchAhead() {
-        val snapshot = _state.value
-        snapshot.queue.takeIf { it.isNotEmpty() } ?: return
-        // 拿到链立刻播不再请求：落地/切歌不预解析下一首打别的平台，
-        // 无缝确保只在曲尾 45s 窗口（ticker）触发，息屏推进仍有直链。
-        refreshPodcastStateForCurrent()
-        resumePodcastIfNeeded(snapshot)
-    }
+
+    internal fun requestedQuality(): AudioQuality = chainRunner.requestedQuality()
+
+
+    internal fun prefetchAhead() : Unit = chainRunner.prefetchAhead()
+
 
     /** 播客续播：单曲循环重播不续——那是明确要从头再听一遍 */
-    internal fun resumePodcastIfNeeded(snapshot: PlaybackState) {
-        val currentSong = podcastLocalSong(snapshot.currentSong)
-            ?.takeIf { snapshot.playMode != PlayMode.SINGLE_LOOP }
-            ?: return
-        val resumeMs = PodcastLogic.resumePositionMs(podcastStore.entry(currentSong.id))
-            ?.takeIf { exoPlayer.currentPosition < it - 1_000L }
-            ?: return
-        seekInternal(resumeMs, resetAnalysis = false)
-        _positionMs.value = resumeMs
-    }
+    /** 播客续播：单曲循环重播不续——那是明确要从头再听一遍 */
+    internal fun resumePodcastIfNeeded(snapshot: PlaybackState) : Unit = chainRunner.resumePodcastIfNeeded(snapshot)
+
 
     // ---------------------------------------------------------------- 播放功能运行时
 
@@ -2189,246 +1973,24 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 持久化
 
-    internal fun persist() {
-        val snapshot = _state.value
-        alive() ?: return
-        snapshot.queue.takeIf { it.isNotEmpty() } ?: return
-        val position = listOf(
-            exoPlayer.currentPosition.coerceAtLeast(0L),
-            snapshot.positionMs,
-        )[(queuePending ||
-            exoPlayer.playbackState == Player.STATE_IDLE).asBit()]
-        val toSave = PlaybackSnapshot(
-            queue = snapshot.queue,
-            index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex),
-            positionMs = position,
-            playMode = snapshot.playMode,
-            quality = snapshot.quality,
-            gain = snapshot.gain.finiteOr(1f),
-            // 意图而非瞬时状态：临时打断暂停中被杀，重启按「在播」处理
-            wasPlaying = snapshot.playWhenReady,
-        )
-        // 队列引用没变 = 盘上已有完整队列，只更新进度字段，
-        // 不为每 5 秒的进度落盘重新编码整条队列
-        enqueuePersist(
-            PersistOp.Save(toSave, progressOnly = lastSavedQueue === snapshot.queue),
-        )
-    }
+    internal fun persist() : Unit = sessionKeeper.persist()
+
 
     /** stop 清盘与保存共用一条串行队列，后到的操作覆盖先到的 */
-    internal fun enqueuePersist(op: PersistOp) {
-        synchronized(this) {
-            pendingPersist = op
-            persistRunning.takeUnless { it } ?: return
-            persistRunning = true
-        }
-        scope.launch { drainPersistQueue() }
-    }
+    /** stop 清盘与保存共用一条串行队列，后到的操作覆盖先到的 */
+    internal fun enqueuePersist(op: PersistOp) : Unit = sessionKeeper.enqueuePersist(op)
+
 
     /** 串行消费落盘队列：取走待办与关运行标记同锁，后到的操作覆盖先到的 */
-    internal suspend fun drainPersistQueue() {
-        generateSequence {
-            synchronized(this) {
-                val value = pendingPersist
-                pendingPersist = null
-                persistRunning = value != null
-                value
-            }
-        }.forEach { next ->
-            try {
-                applyPersistOp(next)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // 落盘失败不影响播放；下一次状态变化会再试。
-                // 完整保存失败时作废快写资格，下次必须整队重写
-                lastSavedQueue = null
-            }
-        }
-    }
+    /** 串行消费落盘队列：取走待办与关运行标记同锁，后到的操作覆盖先到的 */
+    internal suspend fun drainPersistQueue() : Unit = sessionKeeper.drainPersistQueue()
 
-    internal suspend fun applyPersistOp(op: PersistOp) {
-        when (op) {
-            is PersistOp.Save -> {
-                op.takeIf { it.progressOnly }
-                    ?.let { store.saveProgress(it.snapshot) }
-                    ?: run {
-                        store.save(op.snapshot)
-                        lastSavedQueue = op.snapshot.queue
-                    }
-            }
-            PersistOp.Clear -> {
-                store.clear()
-                lastSavedQueue = null
-            }
-        }
-    }
 
-    internal suspend fun restore() {
-        val gen = queueGen
-        val snapshot = try {
-            store.load()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return
-        // 冷启动后用户已先行点歌/暂停：恢复让路，绝不覆盖用户队列或掐掉正在播的歌
-        alive(gen) ?: return
-        snapshot.queue.takeIf { it.isNotEmpty() } ?: return
-        userTouched.takeUnless { it } ?: return
-        _state.value.queue.takeIf { it.isEmpty() } ?: return
+    internal suspend fun applyPersistOp(op: PersistOp) : Unit = sessionKeeper.applyPersistOp(op)
 
-        quality = snapshot.quality
-        // 主增益以音效偏好为准；偏好里没存过（老版本升级）才从快照迁移。必须 clamp：持久化里若残留 0（历史上允许过，
-        // 或被别处写脏），增益器会把每个样本乘成 0 → 完全静音但进度照走。NaN 同理。
-        val safeGain = effectOptions.masterGain?.let { masterGain }
-            ?: (snapshot.gain.finiteOr(1f)).coerceIn(
-                SpectrumAudioProcessor.MIN_GAIN,
-                SpectrumAudioProcessor.MAX_GAIN,
-            ).also { migrated ->
-                persistEffectOptions { it.copy(masterGain = migrated) }
-            }
-        masterGain = safeGain
-        applyGainChain()
-        applyPlayMode(snapshot.playMode)
-        applyPlaybackParameters()
-        snapshot.queue.forEach { songRegistry[keyOf(it)] = it }
-        val index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex)
-        val current = snapshot.queue[index]
-        // 进度已在 PlaybackStore.load 里钳制（含曲尾留白，防 prepare 即切歌）
-        val position = snapshot.positionMs
 
-        _state.value = PlaybackState(
-            queue = snapshot.queue,
-            index = index,
-            currentSong = current,
-            positionMs = position,
-            durationMs = current.durationMs,
-            playMode = snapshot.playMode,
-            quality = snapshot.quality,
-            gain = safeGain,
-            speed = featureOptions.speed,
-            pitchSemitones = featureOptions.pitchSemitones,
-            hqStretch = featureOptions.hqStretch,
-            crossfadeMs = featureOptions.crossfadeMs,
-            gaplessEnabled = featureOptions.gaplessEnabled,
-            loudnessEnabled = featureOptions.loudnessEnabled,
-            loudnessTargetDb = featureOptions.loudnessTargetDb,
-            vocalMode = effectOptions.vocalMode,
-            vocalStrength = effectOptions.vocalStrength,
-            multibandEnabled = effectOptions.multibandEnabled,
-            multibandPreset = effectOptions.multibandPreset,
-            multibandGainDb = effectOptions.multibandGainDb,
-            multibandThresholdDb = effectOptions.multibandThresholdDb,
-            multibandRatio = effectOptions.multibandRatio,
-            multibandExciter = effectOptions.multibandExciter,
-            expanderEnabled = effectOptions.expanderEnabled,
-            expanderMode = effectOptions.expanderMode,
-            expanderThresholdDb = effectOptions.expanderThresholdDb,
-            expanderRatio = effectOptions.expanderRatio,
-            expanderAttackMs = effectOptions.expanderAttackMs,
-            expanderReleaseMs = effectOptions.expanderReleaseMs,
-            airEnabled = effectOptions.airEnabled,
-            airAmount = effectOptions.airAmount,
-            roomEqEnabled = effectOptions.roomEqEnabled,
-            roomEqProfileName = effectOptions.roomEqProfileName,
-            roomEqStrength = effectOptions.roomEqStrength,
-            irSourceKind = effectOptions.irSourceKind,
-            irLabel = irLabelOf(effectOptions),
-            headphoneEqEnabled = effectOptions.headphoneEqEnabled,
-            headphoneProfile = effectOptions.headphoneProfile,
-            headphoneStrength = effectOptions.headphoneStrength,
-            crossfeedStrength = effectOptions.crossfeedStrength,
-            orbit8dEnabled = effectOptions.orbit8dEnabled,
-            orbit8dSpeedHz = effectOptions.orbit8dSpeedHz,
-            orbit8dStrength = effectOptions.orbit8dStrength,
-            spatialEnabled = spatialState.enabled,
-            spatialX = spatialState.x,
-            spatialY = spatialState.y,
-            headTrackingEnabled = headTrackingOn,
-            headTrackingAvailable = headTracker.available,
-            headTrackingSensitivity = headTrackingSensitivity,
-            personalHrtfEnabled = effectOptions.personalHrtfEnabled,
-            personalHrtfAbPersonal = effectOptions.personalHrtfAbPersonal,
-            personalHrtfHeadCircumferenceCm =
-                effectOptions.personalHrtfHeadCircumferenceCm,
-            personalHrtfEarHeightMm = effectOptions.personalHrtfEarHeightMm,
-            personalHrtfEarWidthMm = effectOptions.personalHrtfEarWidthMm,
-            declipEnabled = effectOptions.declipEnabled,
-            declipStrength = effectOptions.declipStrength,
-            denoiseEnabled = effectOptions.denoiseEnabled,
-            denoiseStrength = effectOptions.denoiseStrength,
-            silenceTrimEnabled = featureOptions.silenceTrimEnabled,
-            hrtfEnabled = _state.value.hrtfEnabled,
-            hrtfPendingRestore = _state.value.hrtfPendingRestore,
-            carLyricMode = featureOptions.carLyricMode,
-            dataSaverEnabled = featureOptions.dataSaverEnabled,
-            dataSaverQuality = featureOptions.dataSaverQuality,
-            meteredNetwork = meteredNetwork,
-            channelBalance = effectOptions.channelBalance,
-            monoMode = MonoMode.fromOrdinal(effectOptions.monoMode),
-            podcastMode = featureOptions.podcastMode,
-            podcastSkipSilence = featureOptions.podcastSkipSilence,
-        )
-        _positionMs.value = position
-        refreshPodcastStateForCurrent()
+    internal suspend fun restore() : Unit = sessionKeeper.restore()
 
-        // 冷启动解析走全候选序列（原平台→离线→跨平台尾部），序列结果回来再判定自动播放，
-        // 不许失败直接 return 把「开了启动自动播放」吞掉
-        val outcome = resolveCatching(current, qualityFor(current))
-        val resolved = outcome.cached
-        alive(gen) ?: return
-        userTouched.takeUnless { it } ?: return
-        exoPlayer.setMediaItems(
-            snapshot.queue.mapIndexed { i, song ->
-                toMediaItem(
-                    i, song,
-                    // 离线兜底 file: 不进直链缓存，地址直接带上，
-                    // 否则 prepare 后懒解析 peek 未命中打转
-                    resolvedUrl = resolved?.url.takeIf { i == index },
-                )
-            },
-            index,
-            position,
-        )
-        resolved ?: run {
-            logPlaybackWarn("restore resolve failed error=${outcome.error}")
-            // 地址拿不到就不 prepare：避免未按播放就进 recover 跳歌/出声。
-            // 用户点播放时 resume 会 prepare 重走懒解析。
-            updateState {
-                it.copy(
-                    error = "恢复播放地址失败：${outcome.error ?: "解析失败"}，点播放重试",
-                    isBuffering = false,
-                    isPlaying = false,
-                    playWhenReady = false,
-                )
-            }
-            return
-        }
-        exoPlayer.prepare()
-        // 「启动后自动播放」开了就播（2026-12-14 夜雨拍板，
-        // 不再要求被杀时在播）；没开才暂停态恢复。
-        val autoPlay = PlaybackRestore.shouldAutoPlay(
-            autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
-        )
-        desiredPlayWhenReady = autoPlay
-        exoPlayer.playWhenReady = autoPlay
-        autoPlay.takeIf { it }
-            ?.let { serviceStarter.ensureStarted(foreground = true) }
-        updateState {
-            it.copy(
-                playWhenReady = autoPlay,
-                isBuffering = autoPlay,
-                // 跨平台兜底回来如实标注，不冒充原平台
-                actualQuality = resolved.actualQuality,
-                actualSource = resolved.actualSource,
-                sourceSwitchNote = resolved.sourceSwitchNote,
-            )
-        }
-        prefetchAhead()
-        warmArtwork()
-    }
 
     internal fun resetSpectrum() : Unit = audioChain.resetSpectrum()
 
