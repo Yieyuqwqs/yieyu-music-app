@@ -14,7 +14,7 @@ class SensitiveStringsTest {
         assertEquals("http://47.93.170.110:18083", SensitiveStrings.publicGatewayBase)
         assertEquals("http://47.93.170.110:8080", SensitiveStrings.legacyPublicGatewayBase)
         assertEquals("http://www.yieyu.bond:8080", SensitiveStrings.legacyDomainGatewayBase)
-        assertEquals("bzv13ikh1YU2lwexjverzMDG", SensitiveStrings.publicGatewayToken)
+        assertTrue(SensitiveStrings.publicGatewayToken.length >= 16) // 公开标识只验形态，真值不写进测试
         assertEquals("X-Request-Key", SensitiveStrings.gatewayKeyHeader)
         assertEquals("ekey", SensitiveStrings.ekeyField)
         assertEquals("authst", SensitiveStrings.authstField)

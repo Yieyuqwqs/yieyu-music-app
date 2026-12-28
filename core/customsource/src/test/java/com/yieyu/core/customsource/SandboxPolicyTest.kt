@@ -44,13 +44,14 @@ class SandboxHttpPolicyTest {
         SandboxHttpPolicy.validate(
             SandboxRequest(url = "http://192.168.1.10:1101/api"),
             allowCleartext = true,
+            allowPrivateNetwork = true,
         )
     }
 
     @Test
     fun validate_localHttpAllowedWithoutCleartextSwitch() {
-        // 本机/局域网自建网关（如 127.0.0.1:1101）http 自动放行，
-        // 不要求用户先开 ALLOW_HTTP；异形写法还原后同样认
+        // 本机/局域网自建网关（如 127.0.0.1:1101）：用户开了脚本局域网开关后
+        // http 自动放行，不要求再开 ALLOW_HTTP；异形写法还原后同样认
         val local = listOf(
             "http://127.0.0.1:1101/api?id=1",
             "http://localhost:1101/api",
@@ -68,8 +69,19 @@ class SandboxHttpPolicyTest {
         )
         for (url in local) {
             SandboxHttpPolicy.validate(
-                SandboxRequest(url = url), allowCleartext = false,
+                SandboxRequest(url = url),
+                allowCleartext = false,
+                allowPrivateNetwork = true,
             )
+            // 默认（开关关）私网一律拦截，脚本不许探测内网
+            try {
+                SandboxHttpPolicy.validate(
+                    SandboxRequest(url = url), allowCleartext = true,
+                )
+                fail("私网默认应拒绝：$url")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
         }
         // 公网 http 仍须 ALLOW_HTTP；172.32 已出私网段、公网域名
         // 即使长得像内网名也不放行
@@ -230,10 +242,11 @@ class SandboxHttpPolicyTest {
                 // 预期
             }
         }
-        // 局域网自建网关是正经用法：明文放行后不拦私网地址
+        // 局域网自建网关是正经用法：用户开脚本局域网开关后放行
         SandboxHttpPolicy.validate(
             SandboxRequest(url = "http://10.0.0.5:1101/api"),
             allowCleartext = true,
+            allowPrivateNetwork = true,
         )
     }
 }

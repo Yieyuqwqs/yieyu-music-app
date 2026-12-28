@@ -157,8 +157,20 @@ object SandboxHttpPolicy {
     }
 
     /** 校验并归一请求；不合规抛 [CustomSourceException]，文案直接回给脚本与用户 */
-    fun validate(request: SandboxRequest, allowCleartext: Boolean): SandboxRequest {
+    fun validate(
+        request: SandboxRequest,
+        allowCleartext: Boolean,
+        allowPrivateNetwork: Boolean = false,
+    ): SandboxRequest {
         val (url, scheme, host) = parseCheckedUrl(request.url)
+        // 私网默认拦截：导入的脚本不许探测路由器/NAS/本机服务；
+        // 本地网关（如 Termux 1102）玩法由用户在设置里手动开开关授权。
+        host.takeIf { !allowPrivateNetwork && isLocalOrPrivateHost(it) }?.let {
+            throw CustomSourceException(
+                "已拦截脚本访问本地/局域网地址（$host）：如确需使用本地网关，" +
+                    "到设置里打开「允许脚本访问局域网」",
+            )
+        }
         scheme.takeIf {
             it == "http" && !allowCleartext && !isLocalOrPrivateHost(host)
         }?.let {
@@ -188,7 +200,13 @@ object SandboxHttpPolicy {
     /** 脚本交回的播放直链也要过同一套目标封禁：只查脚本「请求」的地址、不查它「返回」的地址，
      * 等于留了一条让播放器直连元数据端点的后门（validatePlayUrl 只看 scheme/host 形态，不认识封禁表）。 */
     fun validateReturnedUrl(url: String): String =
-        validate(SandboxRequest(url = url), allowCleartext = true).url
+        // 直链由播放器拉流、不是脚本发请求：本地网关直链是正经用法，
+        // 只过元数据封禁，不套私网拦截（脚本请求本体仍默认拦私网）。
+        validate(
+            SandboxRequest(url = url),
+            allowCleartext = true,
+            allowPrivateNetwork = true,
+        ).url
 
     /** 脚本随直链交回的请求头过滤（容错版，不抛错）：危险头与形态不合法的头逐条丢弃、其余原样保留，
      * 绝不因一个坏头整份拒绝直链。 */
@@ -213,8 +231,15 @@ object SandboxHttpPolicy {
 
     /** DNS 解析结果封禁：名字看着无害、解析到元数据 IP 的域名在这里拦。执行器把本检查挂在 Dns 包装里，
      * 检查的正是 OkHttp 接下来要连的那组地址（同一组，不存在查完再解析一次的 TOCTOU 窗口）。 */
-    fun checkResolvedAddresses(hostname: String, addresses: List<InetAddress>) {
-        addresses.firstOrNull { canonicalAddress(it) in BLOCKED_HOSTS }?.let {
+    fun checkResolvedAddresses(
+        hostname: String,
+        addresses: List<InetAddress>,
+        allowPrivateNetwork: Boolean = false,
+    ) {
+        addresses.firstOrNull {
+            canonicalAddress(it) in BLOCKED_HOSTS ||
+                (!allowPrivateNetwork && isLocalOrPrivateHost(canonicalAddress(it)))
+        }?.let {
             throw IOException("脚本请求的目标地址已被沙箱拒绝（$hostname）")
         }
     }
@@ -395,10 +420,13 @@ object SandboxHttpPolicy {
 class OkHttpSandboxExecutor(
     private val client: OkHttpClient,
     private val allowCleartext: () -> Boolean,
+    private val allowPrivateNetwork: () -> Boolean = { false },
 ) : SandboxHttpExecutor {
 
     override suspend fun execute(request: SandboxRequest): SandboxResponse {
-        val checked = SandboxHttpPolicy.validate(request, allowCleartext())
+        val checked = SandboxHttpPolicy.validate(
+            request, allowCleartext(), allowPrivateNetwork(),
+        )
         var hopState = HopState(
             url = checked.url,
             method = checked.method,
@@ -461,6 +489,7 @@ class OkHttpSandboxExecutor(
         val nextChecked = SandboxHttpPolicy.validate(
             SandboxRequest(url = nextUrl.toString()),
             allowCleartext(),
+            allowPrivateNetwork(),
         )
         val crossOrigin = !sameOrigin(current.url.toHttpUrlOrNull(), nextUrl)
         val downgradeToGet = redirect.code == 303 && current.method != "HEAD" ||
@@ -532,7 +561,7 @@ class OkHttpSandboxExecutor(
     /** 每一跳的客户端：共享连接池/拦截器，但凭据与跟随策略收死。DNS 包装查解析结果（rebinding），
      * network 拦截器留作纵深防御（它在建连后跑，挡不住连接本身，但能挡住任何漏过手动校验的路）。 */
     private fun hopClient(remainingMs: Long): OkHttpClient =
-        client.sandboxHardened(remainingMs, allowCleartext)
+        client.sandboxHardened(remainingMs, allowCleartext, allowPrivateNetwork)
 
     /** 沙箱口径的取消联动执行：原始异常映射成脚本可读的[CustomSourceException]（超时/失败分开报），
      * 取消原样传导。 */
@@ -625,6 +654,7 @@ class OkHttpSandboxExecutor(
 internal fun OkHttpClient.sandboxHardened(
     remainingMs: Long,
     allowCleartext: () -> Boolean,
+    allowPrivateNetwork: () -> Boolean = { false },
     detachCleartextGuard: Boolean = false,
 ): OkHttpClient {
     val delegateDns = dns
@@ -644,13 +674,16 @@ internal fun OkHttpClient.sandboxHardened(
         .dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> =
                 delegateDns.lookup(hostname).also { addresses ->
-                    SandboxHttpPolicy.checkResolvedAddresses(hostname, addresses)
+                    SandboxHttpPolicy.checkResolvedAddresses(
+                        hostname, addresses, allowPrivateNetwork(),
+                    )
                 }
         })
         .addNetworkInterceptor { chain ->
             SandboxHttpPolicy.validate(
                 SandboxRequest(url = chain.request().url.toString()),
                 allowCleartext(),
+                allowPrivateNetwork(),
             )
             chain.proceed(chain.request())
         }

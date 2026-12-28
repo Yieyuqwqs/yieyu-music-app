@@ -30,6 +30,12 @@ interface RemoteApiSettings {
     /** 保存明文开关 */
     fun updateAllowCleartext(value: Boolean) = Unit
 
+    /** 是否允许自定义源脚本访问本地/局域网（默认关；本地网关玩法手动开） */
+    fun allowScriptPrivateNetwork(): Boolean = false
+
+    /** 保存脚本私网开关 */
+    fun updateAllowScriptPrivateNetwork(value: Boolean) = Unit
+
     companion object {
         /** LX-Source 网关认的密钥请求头名；设置页占位符与网络层回落共用 */
         val DEFAULT_KEY_HEADER: String get() = com.yieyu.core.domain.util.SensitiveStrings.gatewayKeyHeader

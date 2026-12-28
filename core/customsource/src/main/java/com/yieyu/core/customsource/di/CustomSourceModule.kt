@@ -31,7 +31,11 @@ object CustomSourceModule {
     fun provideSandboxHttp(
         client: OkHttpClient,
         settings: RemoteApiSettings,
-    ): SandboxHttpExecutor = OkHttpSandboxExecutor(client) { settings.allowCleartext() }
+    ): SandboxHttpExecutor = OkHttpSandboxExecutor(
+        client,
+        allowCleartext = { settings.allowCleartext() },
+        allowPrivateNetwork = { settings.allowScriptPrivateNetwork() },
+    )
 
     @Provides
     @Singleton

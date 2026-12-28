@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 
 /** Android Auto / MediaBrowser 的媒体浏览树 + 点播拦截。 */
 class YieyuLibraryCallback(
+    private val ownPackage: String,
     private val player: MusicPlayer,
     private val library: LibraryRepository,
     private val musicRepository: MusicRepository,
@@ -36,6 +37,20 @@ class YieyuLibraryCallback(
         mutableMapOf<String, MutableMap<MediaSession.ControllerInfo, String>>()
 
     // ---------------------------------------------------------------- 连接
+
+    /** 只放自家应用与系统可信控制器（锁屏/耳机/蓝牙/车机走系统通道，isTrusted）；
+     * 其他应用直接拒绝，连都不让连，读不到队列也控不了播放。 */
+    override fun onConnect(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+    ): MediaSession.ConnectionResult =
+        listOf(
+            MediaSession.ConnectionResult.reject(),
+            MediaSession.ConnectionResult.accept(
+                MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS,
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+            ),
+        )[(controller.packageName == ownPackage || controller.isTrusted).compareTo(false)]
 
     override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
         synchronized(subscribers) {

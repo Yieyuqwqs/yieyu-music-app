@@ -110,10 +110,25 @@ class SandboxNetworkSecurityTest {
                 // 预期
             }
         }
-        // 正常解析结果放行（含局域网自建网关）
+        // 公网解析结果放行
         SandboxHttpPolicy.checkResolvedAddresses(
             "api.example.com",
-            listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("192.168.1.10")),
+            listOf(InetAddress.getByName("8.8.8.8")),
+        )
+        // 域名解析到私网（rebinding 探内网）：默认整组拒绝，开开关才放行
+        try {
+            SandboxHttpPolicy.checkResolvedAddresses(
+                "api.example.com",
+                listOf(InetAddress.getByName("192.168.1.10")),
+            )
+            fail("解析到私网默认应拒绝")
+        } catch (e: IOException) {
+            // 预期
+        }
+        SandboxHttpPolicy.checkResolvedAddresses(
+            "api.example.com",
+            listOf(InetAddress.getByName("192.168.1.10")),
+            allowPrivateNetwork = true,
         )
     }
 

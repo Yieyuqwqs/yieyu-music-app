@@ -52,6 +52,8 @@ data class SettingsUiState(
     val keyInQuery: Boolean = false,
     /** 是否允许明文 http（默认关；打开才放行自建无证书网关） */
     val allowCleartext: Boolean = false,
+    /** 是否允许脚本访问局域网（默认关；本地网关玩法手动开） */
+    val allowScriptPrivateNetwork: Boolean = false,
     val customized: Boolean = false,
     val builtInGateway: Boolean = true,
     val platform: String = "",
@@ -152,6 +154,7 @@ class SettingsViewModel @Inject constructor(
         keyHeader = remoteApi.keyHeader(),
         keyInQuery = remoteApi.keyInQuery(),
         allowCleartext = remoteApi.allowCleartext(),
+        allowScriptPrivateNetwork = remoteApi.allowScriptPrivateNetwork(),
         customized = remoteApi.isCustomized(),
         builtInGateway = remoteApi.usesBuiltInGateway(),
         platform = sourceSettings.platform().label,
@@ -460,6 +463,12 @@ class SettingsViewModel @Inject constructor(
     fun onAllowCleartext(value: Boolean) {
         remoteApi.updateAllowCleartext(value)
         _state.update { it.copy(allowCleartext = value) }
+    }
+
+    /** 脚本局域网开关：改完立刻生效（沙箱每次请求都读一次设置） */
+    fun onAllowScriptPrivateNetwork(value: Boolean) {
+        remoteApi.updateAllowScriptPrivateNetwork(value)
+        _state.update { it.copy(allowScriptPrivateNetwork = value) }
     }
 
     /** 解析页输入统一落盘（保存/连接测试共用，免得两处漏字段）。卡密先写：加密存储不可用时整单报错，不出现「其他都存了、

@@ -31,11 +31,15 @@ class SandboxExecutorTest {
         }
     }
 
-    private fun executor(server: FakeServer, allowCleartext: Boolean = false) =
-        OkHttpSandboxExecutor(
-            client = OkHttpClient.Builder().addInterceptor(server).build(),
-            allowCleartext = { allowCleartext },
-        )
+    private fun executor(
+        server: FakeServer,
+        allowCleartext: Boolean = false,
+        allowPrivateNetwork: Boolean = false,
+    ) = OkHttpSandboxExecutor(
+        client = OkHttpClient.Builder().addInterceptor(server).build(),
+        allowCleartext = { allowCleartext },
+        allowPrivateNetwork = { allowPrivateNetwork },
+    )
 
     private fun respond(request: Request, body: ByteArray, code: Int = 200): Response =
         Response.Builder()
@@ -143,9 +147,11 @@ class SandboxExecutorTest {
         } catch (e: CustomSourceException) {
             assertTrue(e.message!!.contains("脚本请求失败"))
         }
-        // 本机网关 http 不开 ALLOW_HTTP 也能发（脚本请求 127.0.0.1:1101）
+        // 本机网关：开了脚本局域网开关后 http 不开 ALLOW_HTTP 也能发
         val localServer = FakeServer { respond(it, "ok".toByteArray()) }
-        val localResponse = executor(localServer, allowCleartext = false)
+        val localResponse = executor(
+            localServer, allowCleartext = false, allowPrivateNetwork = true,
+        )
             .execute(SandboxRequest(url = "http://127.0.0.1:1101/api?id=1"))
         assertEquals(200, localResponse.statusCode)
         assertEquals("127.0.0.1", localServer.lastRequest!!.url.host)

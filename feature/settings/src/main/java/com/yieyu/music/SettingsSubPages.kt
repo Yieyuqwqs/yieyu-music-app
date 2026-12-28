@@ -1033,6 +1033,27 @@ private fun GatewaySettingsSection(state: SettingsUiState, viewModel: SettingsVi
                     )
                 }
             },
+            SettingRow.Custom(id = "resolver.scriptprivate.custom") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "允许脚本访问局域网",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.onBackgroundVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CapsuleSwitch(
+                        checked = state.allowScriptPrivateNetwork,
+                        onCheckedChange = viewModel::onAllowScriptPrivateNetwork,
+                    )
+                }
+            },
+            SettingRow.Note(
+                id = "resolver.scriptprivate.note",
+                text = "默认关：导入的自定义源脚本不能访问路由器、NAS 和本机服务。" +
+                    "用本地网关（如 Termux 解析）时再打开。",
+                altText = "已打开：脚本能访问本地/局域网地址，只导入你信任的脚本。",
+                useAlt = state.allowScriptPrivateNetwork,
+            ),
             SettingRow.Note(
                 id = "resolver.cleartext.note",
                 text = "内置夜雨解析地址自动放行。这个开关只管其他公网 http；" +

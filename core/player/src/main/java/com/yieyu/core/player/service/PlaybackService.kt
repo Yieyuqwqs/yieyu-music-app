@@ -119,6 +119,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
         val callback = YieyuLibraryCallback(
+            ownPackage = packageName,
             player = musicPlayer,
             library = libraryRepository,
             musicRepository = musicRepository,
@@ -189,9 +190,12 @@ class PlaybackService : MediaLibraryService() {
         return super.onStartCommand(intent, flags, startId)
     }
 
+    /** 第一道门：非自家且非系统可信的调用方连会话都不给（onConnect 再兜一层） */
     override fun onGetSession(
         controllerInfo: MediaSession.ControllerInfo,
-    ): MediaLibrarySession? = mediaSession
+    ): MediaLibrarySession? = mediaSession.takeIf {
+        controllerInfo.packageName == packageName || controllerInfo.isTrusted
+    }
 
     /** 有队列且处于可播/暂停态时幂等重发一次媒体通知（同 ID 更新不闪烁）。 */
     fun refreshNotificationIfNeeded() {

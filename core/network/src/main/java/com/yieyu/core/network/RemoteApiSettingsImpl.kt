@@ -164,6 +164,13 @@ class RemoteApiSettingsImpl @Inject constructor(
         prefs.edit().putBoolean(KEY_ALLOW_CLEARTEXT, value).apply()
     }
 
+    override fun allowScriptPrivateNetwork(): Boolean =
+        prefs.getBoolean(KEY_ALLOW_SCRIPT_PRIVATE, false)
+
+    override fun updateAllowScriptPrivateNetwork(value: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_SCRIPT_PRIVATE, value).apply()
+    }
+
     /** 凭据清洗：去掉首尾空白和内部的控制字符（含换行）。密钥里混进换行会让 OkHttp 建请求时抛
      * IllegalArgumentException，表现成一句莫名其妙的「地址不合法」。 */
     private fun cleanCredential(raw: String): String =
@@ -194,6 +201,9 @@ class RemoteApiSettingsImpl @Inject constructor(
 
         /** 公网明文 http 开关：默认关。 */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
+
+        /** 脚本访问局域网开关：默认关。 */
+        const val KEY_ALLOW_SCRIPT_PRIVATE = "allow_script_private_network"
 
         val DEFAULT_BASE_URL: String get() = SensitiveStrings.publicGatewayBase
 
