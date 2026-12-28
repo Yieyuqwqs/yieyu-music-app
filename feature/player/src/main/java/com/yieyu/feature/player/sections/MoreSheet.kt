@@ -1,7 +1,7 @@
 package com.yieyu.feature.player.sections
 
-import android.media.AudioManager
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -45,55 +44,12 @@ import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
-import com.yieyu.feature.player.components.MenuRow
 import com.yieyu.feature.player.components.PlayerSheet
 import com.yieyu.feature.player.components.SheetHeader
-import com.yieyu.feature.player.components.SwitchRow
 
-@Composable
-internal fun MoreRows(rows: List<MoreRowSpec>) {
-    rows.filter { it.visible }.forEach { spec ->
-        key(spec.id) {
-            when (spec) {
-                is MoreRowSpec.Menu -> MenuRow(
-                    icon = when {
-                        spec.useAlt -> spec.altIcon ?: spec.icon
-                        else -> spec.icon
-                    },
-                    label = when {
-                        spec.useAlt -> spec.altLabel ?: spec.label
-                        else -> spec.label
-                    },
-                    onClick = spec.onClick,
-                    sublabel = when {
-                        spec.useAlt -> spec.altSublabel
-                        else -> spec.sublabel
-                    },
-                    enabled = spec.enabled,
-                    chevron = spec.chevron,
-                )
-                is MoreRowSpec.Switch -> SwitchRow(
-                    label = spec.label,
-                    checked = spec.checked,
-                    onCheckedChange = spec.onCheckedChange,
-                    sublabel = spec.sublabel,
-                )
-                is MoreRowSpec.Gap -> Spacer(Modifier.height(spec.height))
-                is MoreRowSpec.Custom -> spec.content()
-            }
-        }
-    }
-}
-
-/** 横滑分页的两面：封面面在左、歌词面在右 */
-private enum class PagerSide { COVER, LYRICS }
-
-// ---------- 封面↔歌词横滑分页判定（纯逻辑，单测钉住） ----------
-
-/** 松手翻页位移阈值（占内容宽比例）；甩动可提前翻页 */
-internal const val PAGER_FLIP_FRACTION = 0.28f
-
-/** 越界橡皮筋：有效区间内 1:1，超出部分只跟 0.35 手 */
+/** 「更多」分层面板：第一层只列 播放/音效/歌曲/显示 四个板块 + 两个直达项，点板块进小板块（返回箭头回第一层），
+ * 每层项数克制，不再一页堆全部。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MoreSheet(
     section: MoreSection,
@@ -498,4 +454,3 @@ internal fun MoreSheet(
     }
 }
 
-/** 系统音量弹窗：AudioManager STREAM_MUSIC，真功能 */

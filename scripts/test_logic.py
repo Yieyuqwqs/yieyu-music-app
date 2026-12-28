@@ -4896,7 +4896,7 @@ class AirExciterGuardTest(unittest.TestCase):
         # 滑杆常显：不许藏进 if (state.airEnabled) 里（夜雨规矩：关时灰掉不消失）
         self.assertNotIn("if (state.airEnabled) {", section)
         screen = self._src(
-            "feature/player/src/main/java/com/yieyu/feature/player/sections/MorePanel.kt")
+            "feature/player/src/main/java/com/yieyu/feature/player/sections/MoreSheet.kt")
         self.assertIn("AirSection(state = state, onIntent = onIntent)", screen)
 
     def test_air_native_chain_order_and_cmake(self):
@@ -5076,11 +5076,11 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_player_overlay_and_menu_id_sequence_snapshot(self):
-        # 第四批拆文件后浮层表在 PlayerOverlays、更多行在 MorePanel，拼接顺序即原叠放顺序
+        # 第四批拆文件后浮层表在 PlayerOverlays、更多行在 MoreSheet，拼接顺序即原叠放顺序
         player = src_of(
             ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/PlayerOverlays.kt")
         player += src_of(
-            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/MorePanel.kt")
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/MoreSheet.kt")
         ids = self._ids_in(player)
         self.assertEqual(ids, list(self.PLAYER_IDS))
         self.assertEqual(len(ids), len(set(ids)))
@@ -5098,9 +5098,11 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         player = src_of(
             ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/PlayerOverlays.kt")
         player += src_of(
-            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/MorePanel.kt")
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/MoreSheet.kt")
         player += src_of(
-            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/PlayerScreen.kt")
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/PlayerOverlayState.kt")
+        player += src_of(
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/sections/PlayerOverlayTable.kt")
         # 浮层可叠放（歌单 sheet 上叠新建对话框），不许改单选枚举
         self.assertIn("不用密封类互斥", player)
         self.assertIn("key(spec.id)", player)

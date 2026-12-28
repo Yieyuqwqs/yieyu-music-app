@@ -2,7 +2,6 @@ package com.yieyu.feature.player
 
 import androidx.activity.compose.BackHandler
 import android.util.Log
-import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
@@ -23,7 +22,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,14 +48,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.ui.FluidBackground
-import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,161 +65,19 @@ import com.yieyu.feature.player.sections.CoverTopBar
 import com.yieyu.feature.player.sections.ImmersiveLyricsLeaf
 import com.yieyu.feature.player.sections.LyricsBottomControls
 import com.yieyu.feature.player.sections.LyricsTopBar
+import com.yieyu.feature.player.sections.MoreSection
+import com.yieyu.feature.player.sections.PAGER_FLIP_FRACTION
+import com.yieyu.feature.player.sections.PagerDirection
 import com.yieyu.feature.player.sections.PagerPageLayer
+import com.yieyu.feature.player.sections.PagerSide
+import com.yieyu.feature.player.sections.PlayerOverlayState
 import com.yieyu.feature.player.sections.PlayerOverlays
 import com.yieyu.feature.player.sections.SpectrumLeaf
+import com.yieyu.feature.player.sections.pagerDirectionLock
+import com.yieyu.feature.player.sections.pagerFlipTargetOffset
+import com.yieyu.feature.player.sections.pagerRubberOffset
+import com.yieyu.feature.player.sections.pagerShouldFlip
 import com.yieyu.feature.player.sections.shareSong
-
-@Composable
-fun PlayerRoute(
-    onBack: () -> Unit,
-    onOpenQueue: () -> Unit,
-    onOpenArtist: (Song) -> Unit = {},
-    onOpenAlbum: (Song) -> Unit = {},
-    /** 「更多 > 显示 > 歌词显示设置」直达设置页 APP 内歌词子页 */
-    onOpenLyricSettings: () -> Unit = {},
-    viewModel: PlayerViewModel = hiltViewModel(),
-) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val themeSettings by viewModel.themeSettings.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val fallback = MaterialTheme.colorScheme.primary
-    val coverColor by rememberCoverColor(state.song?.coverUrl, fallback)
-
-    LaunchedEffect(viewModel) {
-        viewModel.effect.collect { effect ->
-            when (effect) {
-                is PlayerEffect.ShowMessage ->
-                    Toast.makeText(context, effect.text, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    PlayerScreen(
-        state = state,
-        spectrumFlow = viewModel.spectrum,
-        beatPulseFlow = viewModel.beatPulse,
-        beatPulseEnabled = themeSettings.beatPulseEnabled,
-        positionFlow = viewModel.positionMs,
-        waveformFlow = viewModel.waveform,
-        onIntent = viewModel::dispatch,
-        onBack = onBack,
-        onOpenQueue = onOpenQueue,
-        coverColor = coverColor,
-        coverStyle = themeSettings.coverStyle,
-        spectrumStyle = themeSettings.spectrumStyle,
-        onCoverStyleChange = viewModel::setCoverStyle,
-        onSpectrumStyleChange = viewModel::setSpectrumStyle,
-        lyricAnimationEnabled = themeSettings.lyricAnimationEnabled,
-        onLyricAnimationChange = viewModel::setLyricAnimationEnabled,
-        onOpenArtist = onOpenArtist,
-        onOpenAlbum = onOpenAlbum,
-        onOpenLyricSettings = onOpenLyricSettings,
-        onLoadCrossSource = viewModel::loadCrossSource,
-        onImportEqCurves = viewModel::importEqCurves,
-    )
-}
-
-/** 「更多」层级：第一层只列板块，点板块进小板块（有返回上一层） */
-private enum class MoreSection(val title: String) {
-    ROOT("更多"),
-    PLAYBACK("播放"),
-    AUDIO("音效"),
-    SONG("歌曲"),
-    DISPLAY("显示"),
-}
-
-/** 播放页浮层开关集合：面板/对话框可以叠放（如歌单 sheet 上再叠新建歌单对话框），所以不用密封类互斥，
- * 而是独立开关收进一个持有者， PlayerScreen 本体只管页面与手势，浮层渲染见 PlayerOverlays。 */
-private class PlayerOverlayState {
-    var moreSection by mutableStateOf<MoreSection?>(null)
-    var playlistTarget by mutableStateOf<Song?>(null)
-    var showCreatePlaylist by mutableStateOf(false)
-    var showVolume by mutableStateOf(false)
-    var showInfo by mutableStateOf(false)
-    var showComments by mutableStateOf(false)
-    var showCrossSource by mutableStateOf(false)
-    var showFluidVisualizer by mutableStateOf(false)
-    var showLyricPoster by mutableStateOf(false)
-    var showLyricVideo by mutableStateOf(false)
-    var showSongNotes by mutableStateOf(false)
-    var showSongStory by mutableStateOf(false)
-}
-
-/**
- * 浮层描述符（批 C 表驱动）：清单顺序即叠放顺序，各浮层 visible 独立求值、
- * 可叠放，不互斥（歌单 sheet 上叠新建对话框的用例靠这个）。id 由守卫测试
- * 钉住顺序，防浮层入口被误删。visible 用 Boolean 不用谓词，判定留在建表处。
- */
-private data class OverlaySpec(
-    val id: String,
-    val visible: Boolean,
-    val content: @Composable () -> Unit,
-)
-
-internal fun pagerRubberOffset(raw: Float, min: Float, max: Float): Float = when {
-    raw < min -> min + (raw - min) * 0.35f
-    raw > max -> max + (raw - max) * 0.35f
-    else -> raw
-}
-
-/** 松手是否翻页：位移过 [PAGER_FLIP_FRACTION] 宽，或朝翻页方向甩动（速度过线且位移过最小量，
- * 防原地抖动误翻）。位移已过阈值时以位移为准（与主流分页器一致），反向小位移甩动永不翻页。 */
-internal fun pagerShouldFlip(
-    offset: Float,
-    velocityX: Float,
-    widthPx: Float,
-    showLyrics: Boolean,
-    flingVelocityPx: Float,
-    minFlingOffsetPx: Float,
-): Boolean {
-    // 朝翻页方向归一符号：歌词页右滑为正、封面页左滑为正
-    val direction = listOf(-1f, 1f)[showLyrics.compareTo(false)]
-    val directedOffset = offset * direction
-    return widthPx.takeIf { it > 0f }?.let {
-        directedOffset > it * PAGER_FLIP_FRACTION ||
-            (velocityX * direction > flingVelocityPx &&
-                directedOffset > minFlingOffsetPx)
-    } ?: false
-}
-
-/** 单层横移量：名义位置（当前页为 [offset]、邻页再错开一整页宽）朝接缝补偿缩放内缩 (1-[scale
- * ])*宽/2——封面面（index 0）朝右、歌词面（index 1）朝左，符号即 (1-2*index)。 */
-internal fun pagerLayerTranslationX(
-    sideIndex: Int,
-    currentIndex: Int,
-    offset: Float,
-    widthPx: Float,
-    scale: Float,
-): Float = offset + (sideIndex - currentIndex) * widthPx +
-    (1 - 2 * sideIndex) * (1f - scale) * widthPx / 2f
-
-/** 点按/返回请求去 [lyrics] 面时分页位移的目标值（相对当前 settled 面）：
- * 请求面就是当前面时目标为 0——这覆盖了「翻页动画进行中按返回」：settled 面还没变、位移已过半。 */
-internal fun pagerFlipTargetOffset(
-    lyrics: Boolean,
-    showLyrics: Boolean,
-    widthPx: Float,
-): Float = when {
-    lyrics == showLyrics -> 0f
-    lyrics -> -widthPx
-    else -> widthPx
-}
-
-/** 横滑分页手势的方向锁定结果 */
-internal enum class PagerDirection { UNDECIDED, HORIZONTAL, VERTICAL }
-
-/** 方向锁定判定：横纵共用同一锁定距离。旧实现横向 10dp 就锁、纵向要过 touchSlop（约 18dp）才让路，
- * 斜向滚歌词时横向分量先过线把手势抢成分页、歌词滚动被取消。 */
-internal fun pagerDirectionLock(
-    dx: Float,
-    dy: Float,
-    lockThresholdPx: Float,
-): PagerDirection = when {
-    abs(dy) > lockThresholdPx && abs(dy) >= abs(dx) -> PagerDirection.VERTICAL
-    abs(dx) > lockThresholdPx && abs(dx) > abs(dy) * 1.15f -> PagerDirection.HORIZONTAL
-    else -> PagerDirection.UNDECIDED
-}
 
 @Composable
 fun PlayerScreen(
@@ -836,5 +689,3 @@ fun PlayerScreen(
     )
 }
 
-/** 分页单层：settled 页随手移出并轻微缩小淡出，另一页从其所在侧（封面在左、
- * 歌词在右）滑入恢复。位移只在 graphicsLayer 里读[pageOffset]/[pageWidthPx]，拖动逐帧不重组。 */
