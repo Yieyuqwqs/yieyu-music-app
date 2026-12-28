@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.util.Contrast
+import com.yieyu.core.domain.util.asBit
 
 /** 设计令牌：颜色 / 圆角 / 间距的唯一出处。颜色全部由用户那一套 [ThemeSettings] 派生（没有预设主题）：
  * 强调色过对比度修正、玻璃色随深浅文字模式翻面、遮罩有下限。 */
@@ -111,7 +112,7 @@ fun ThemeSettings.toTokens(): YieYuTokens {
     val accentArgb = Contrast.ensureContrast(s.accentArgb, darkText, Contrast.AA_NORMAL_TEXT)
     val accent = Color(accentArgb)
     // 深/浅文字两套色板表驱动：darkText 只在这里判一次，下面全读表
-    val palette = if (darkText) DarkTextPalette else LightTextPalette
+    val palette = listOf(LightTextPalette, DarkTextPalette)[darkText.asBit()]
     val onBackground = Color(palette.onBackgroundArgb)
     // 副文字不用 alpha 稀释（叠在未知背景上对比度不可控），
     // 用实色并同样修正到 4.5:1，层级靠明度差不靠透明

@@ -916,8 +916,9 @@ fun CreativeSourcePicker(
     }
 }
 
-fun formatClock(ms: Long): String {
-    if (ms <= 0L) return "未知"
+fun formatClock(ms: Long): String = ms.takeIf { it > 0L }?.let { formatClockPositive(it) } ?: "未知"
+
+private fun formatClockPositive(ms: Long): String {
     val totalSeconds = ms / 1000L
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60

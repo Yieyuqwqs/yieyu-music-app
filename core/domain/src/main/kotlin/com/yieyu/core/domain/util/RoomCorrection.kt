@@ -291,7 +291,7 @@ object RoomCorrection {
                 bit = bit shr 1
             }
             j = j or bit
-            if (i < j) {
+            i.takeIf { it < j }?.let {
                 var tmp = re[i]; re[i] = re[j]; re[j] = tmp
                 tmp = im[i]; im[i] = im[j]; im[j] = tmp
             }

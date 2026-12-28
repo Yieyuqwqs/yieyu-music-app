@@ -115,8 +115,8 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
         }
 
         // 峰进行中：跟踪峰值
-        if (mag > peakMaxMag) {
-            peakMaxMag = mag
+        mag.takeIf { it > peakMaxMag }?.let {
+            peakMaxMag = it
             peakMaxMs = nowMs
             peakVecX = lx; peakVecY = ly; peakVecZ = lz
         }

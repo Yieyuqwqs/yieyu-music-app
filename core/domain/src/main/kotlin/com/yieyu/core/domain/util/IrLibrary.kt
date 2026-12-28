@@ -151,7 +151,7 @@ object IrLibrary {
             var lowPassAlpha = 0f
             for (frame in diffuseStart until frames) {
                 // 低通截止随时间对数下移（每 256 帧更新一次系数，省算力）
-                if ((frame - diffuseStart) % 256 == 0) {
+                ((frame - diffuseStart) % 256).takeIf { it == 0 }?.let {
                     val progress = frame.toFloat() / frames
                     val cutoff = exp(
                         ln(venue.dampingStartHz) +

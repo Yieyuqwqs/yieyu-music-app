@@ -72,6 +72,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import com.yieyu.core.domain.util.asBit
 
 /** 全局底部迷你播放条：圆形封面 + 歌名-歌手 + 当前歌词行 + 底部细进度线；横滑切歌、上滑展开 */
 @Composable
@@ -247,10 +248,9 @@ private fun MiniPlayer(
                     tracker.addPosition(change.uptimeMillis, change.position)
                     totalX += dragAmount.x
                     totalY += dragAmount.y
-                    if (lockedAxis == 0) {
-                        // 方向锁定：先占优的轴赢，对角拖动不横竖串扰
-                        lockedAxis = if (abs(totalX) >= abs(totalY)) 1 else 2
-                    }
+                    // 方向锁定：先占优的轴赢，对角拖动不横竖串扰
+                    lockedAxis = lockedAxis.takeIf { it != 0 }
+                        ?: listOf(2, 1)[(abs(totalX) >= abs(totalY)).asBit()]
                     val s = currentState
                     when (lockedAxis) {
                         1 -> {

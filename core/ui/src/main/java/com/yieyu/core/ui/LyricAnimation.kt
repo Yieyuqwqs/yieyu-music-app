@@ -46,6 +46,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import com.yieyu.core.domain.util.asBit
 
 /** 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -297,7 +298,7 @@ fun Modifier.lyricEntrance(linesKey: Any, surface: String = "lyrics"): Modifier 
     val settings = LocalYieYuTokens.current.settings
     val alreadyPlayed = LyricEntrancePlayed.lastKey(surface) == linesKey
     val progress = remember(linesKey, surface) {
-        Animatable(if (alreadyPlayed) 1f else 0f)
+        Animatable(listOf(0f, 1f)[alreadyPlayed.asBit()])
     }
     LaunchedEffect(linesKey, surface, settings.lyricAnimationEnabled) {
         when {
@@ -434,9 +435,8 @@ fun Modifier.lyricFocusLayer(
 private val BLUR_TIERS_DP = floatArrayOf(0f, 1.5f, 3f, 5f, 7.5f, 10f, 14f, 18f, 24f)
 
 private fun quantizeBlurTier(radiusDp: Float): Float {
-    // 卫语句：无模糊直接回 0，不进档位查找
-    if (radiusDp <= 0f) return 0f
-    val best = BLUR_TIERS_DP.minBy { abs(it - radiusDp) }
+    val best = BLUR_TIERS_DP.minBy { abs(it - radiusDp.coerceAtLeast(0f)) }
+        .takeIf { radiusDp > 0f } ?: return 0f
     // 最小非零档：目标半径很小（用户把 max 调低）时不要量化成 0 假装没模糊
     return when {
         best == 0f -> BLUR_TIERS_DP[1]
