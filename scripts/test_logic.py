@@ -4322,8 +4322,8 @@ class KunyinBatch1GuardTest(unittest.TestCase):
         # 压低中改值走 apply -> animateDuckTo 即时过渡，不等下次打断
         self.assertIn("animateDuckTo(decision.duckFactor)", controller)
         for rel in (
-            "core/player/src/main/java/com/yieyu/core/player/"
-            "MusicPlayer.kt",
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/playback/"
+            "PlaybackEngine.kt",
             "core/player/src/main/java/com/yieyu/core/player/"
             "SessionMusicPlayer.kt",
             "core/player/src/main/java/com/yieyu/core/player/"
@@ -4566,7 +4566,7 @@ class KunyinBatch2GuardTest(unittest.TestCase):
         files = {
             "core/domain/src/main/kotlin/com/yieyu/core/domain/model/Models.kt": "PlayUrl",
             "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt": "ResolvedPlay",
-            "core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt": "ResolvedSource",
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/playback/PlaybackEngine.kt": "ResolvedSource",
             "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt": "CachedUrl",
             "core/network/src/main/java/com/yieyu/core/network/model/Entities.kt": "PlayUrlResponseEntity",
         }
@@ -4914,7 +4914,7 @@ class AirExciterGuardTest(unittest.TestCase):
 
     def test_air_full_wiring_no_regex(self):
         wiring = [
-            ("core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt",
+            ("core/domain/src/main/kotlin/com/yieyu/core/domain/playback/PlaybackEngine.kt",
              "fun setAir(enabled: Boolean, amount: Float)"),
             ("core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt",
              "override fun setAir(enabled: Boolean, amount: Float)"),
