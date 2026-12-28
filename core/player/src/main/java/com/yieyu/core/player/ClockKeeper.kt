@@ -159,7 +159,7 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
                 it.copy(
                     abLoopA = pos,
                     // 旧 B 不晚于新 A 就作废，避免设出 B<=A 的死循环区间
-                    abLoopB = it.abLoopB?.takeIf { b -> b > pos + AB_MIN_SPAN_MS },
+                    abLoopB = it.abLoopB?.takeIf { b -> b > pos + ExoMusicPlayer.AB_MIN_SPAN_MS },
                 )
             }
     }
@@ -170,7 +170,7 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
             val a = _state.value.abLoopA ?: return
             abLoopKey.takeIf { it == keyOf(song) } ?: return
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            pos.takeIf { it > a + AB_MIN_SPAN_MS } ?: return
+            pos.takeIf { it > a + ExoMusicPlayer.AB_MIN_SPAN_MS } ?: return
             updateState { it.copy(abLoopB = pos) }
     }
 
@@ -199,7 +199,7 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
             val abA = snapshot.abLoopA ?: return false
             val abB = snapshot.abLoopB
                 ?.takeIf { playing && abLoopKey == songKey }
-                ?.takeIf { positionMs in it..it + AB_TRIGGER_WINDOW_MS }
+                ?.takeIf { positionMs in it..it + ExoMusicPlayer.AB_TRIGGER_WINDOW_MS }
                 ?: return false
             seekInternal(abA, resetAnalysis = false)
             _positionMs.value = abA
@@ -214,7 +214,7 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
             generateSequence { Unit.takeIf { context.isActive } }
                 .forEach {
                     tickProgress()
-                    nextTickAt += PROGRESS_INTERVAL_MS
+                    nextTickAt += ExoMusicPlayer.PROGRESS_INTERVAL_MS
                     val waitMs = nextTickAt - SystemClock.elapsedRealtime()
                     waitMs.takeIf { wait -> wait > 0L }
                         ?.let { wait -> delay(wait) }
@@ -323,7 +323,7 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
                     exoPlayer.playbackState == Player.STATE_BUFFERING
             } ?: return
             val now = SystemClock.elapsedRealtime()
-            now.takeIf { it - lastPersistMs >= PERSIST_INTERVAL_MS }
+            now.takeIf { it - lastPersistMs >= ExoMusicPlayer.PERSIST_INTERVAL_MS }
                 ?: return
             lastPersistMs = now
             persist()
