@@ -109,7 +109,7 @@ import kotlinx.coroutines.Job
  */
 internal class SessionKeeper(private val host: ExoMusicPlayer) {
 
-    internal fun applyPlayIntent(playWhenReady: Boolean) = with(host) {
+    internal fun applyPlayIntent(playWhenReady: Boolean) : Unit = with(host) {
             desiredPlayWhenReady = playWhenReady
             playWhenReady.takeIf { it }
                 ?.let { interruptionController.onUserPlay() }
@@ -119,7 +119,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
                 }
     }
 
-    internal fun applyAudioFocusBehavior() = with(host) {
+    internal fun applyAudioFocusBehavior() : Unit = with(host) {
             alive() ?: return
             val options = playbackSettings.options()
             interruptionController.onSettingsChanged(
@@ -132,7 +132,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
         behavior: AudioFocusBehavior,
         pauseOnNoisy: Boolean,
         duckVolumePercent: Int,
-    ) = with(host) {
+    ) : Unit = with(host) {
             alive() ?: return
             persistFeatureOptions {
                 it.copy(
@@ -147,7 +147,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
     }
 
     /** 计费网络变化只影响之后解析的歌：封顶档位真变了才刷新下一首 */
-    internal suspend fun observeMeteredNetwork() = with(host) {
+    internal suspend fun observeMeteredNetwork() : Unit = with(host) {
             meteredNetworkMonitor.metered.collect { incoming ->
                 val metered = incoming.takeUnless { it == meteredNetwork }
                     ?: return@collect
@@ -160,24 +160,24 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
             }
     }
 
-    fun setCarLyricMode(mode: CarLyricMode) = with(host) {
+    fun setCarLyricMode(mode: CarLyricMode) : Unit = with(host) {
             alive() ?: return
             persistFeatureOptions { it.copy(carLyricMode = mode) }
             sessionPlayer.setMode(mode)
             updateState { it.copy(carLyricMode = mode) }
     }
 
-    fun setCarLyricLine(line: String?, songKey: String?) = with(host) {
+    fun setCarLyricLine(line: String?, songKey: String?) : Unit = with(host) {
             alive() ?: return
             sessionPlayer.setLyricLine(line, songKey)
     }
 
-    fun setIslandLyric(json: String?, songKey: String?) = with(host) {
+    fun setIslandLyric(json: String?, songKey: String?) : Unit = with(host) {
             alive() ?: return
             sessionPlayer.setIslandLyric(json, songKey)
     }
 
-    fun setDataSaver(enabled: Boolean, quality: AudioQuality) = with(host) {
+    fun setDataSaver(enabled: Boolean, quality: AudioQuality) : Unit = with(host) {
             alive() ?: return
             val wasEffective = featureOptions.effectiveQuality(this.quality, meteredNetwork)
             persistFeatureOptions { it.copy(dataSaverEnabled = enabled, dataSaverQuality = quality) }
@@ -193,7 +193,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
                 ?.let { onDataSaverCapChanged() }
     }
 
-    internal fun onDataSaverCapChanged() = with(host) {
+    internal fun onDataSaverCapChanged() : Unit = with(host) {
             gaplessEnsuredKey = null
             gaplessEnsuredAtMs = 0L
             val snapshot = _state.value
@@ -213,7 +213,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
             prefetchAhead()
     }
 
-    fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) = with(host) {
+    fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) : Unit = with(host) {
             alive() ?: return
             sleepJob?.cancel()
             sleepJob = null
@@ -235,7 +235,7 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
     }
 
     /** 定时倒数：每秒刷新剩余；到时暂停（不是 stop，清队列太狠，睡前听的歌醒来还在） */
-    internal suspend fun runSleepCountdown(deadlineMs: Long) = with(host) {
+    internal suspend fun runSleepCountdown(deadlineMs: Long) : Unit = with(host) {
             val context = currentCoroutineContext()
             generateSequence {
                 (deadlineMs - SystemClock.elapsedRealtime())
@@ -250,14 +250,14 @@ internal class SessionKeeper(private val host: ExoMusicPlayer) {
             pause()
     }
 
-    fun cancelSleepTimer() = with(host) {
+    fun cancelSleepTimer() : Unit = with(host) {
             sleepJob?.cancel()
             sleepJob = null
             sleepTargetKey = null
             updateState { it.copy(sleepAfterCurrent = false, sleepRemainingMs = null) }
     }
 
-    internal fun startPlaybackService() = with(host) {
+    internal fun startPlaybackService() : Unit = with(host) {
             // 统一走 PlaybackServiceStarter（幂等，服务已活时直接返回）
             serviceStarter.ensureStarted()
     }

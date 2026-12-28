@@ -708,7 +708,7 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 落盘操作合并：高频调用只保留最新一份，串行执行不乱序。清盘（stop）也走同一条队列——以前清盘是独立协程，
      * 与在飞的保存竞态时旧快照可能后落盘，把已停掉的队列在冷启动复活。 */
-    private sealed interface PersistOp {
+    internal sealed interface PersistOp {
         data class Save(val snapshot: PlaybackSnapshot, val progressOnly: Boolean) : PersistOp
         data object Clear : PersistOp
     }
@@ -1004,7 +1004,7 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 任何入口（UI/通知/耳机键/车机）的播放意图都从这里进焦点策略：想播就请求焦点（被拒/延迟时控制器会同步暂停回来），
      * 想停就放弃焦点并取消自动续播约定。 */
-    internal fun applyPlayIntent(playWhenReady: Boolean) = sessionKeeper.applyPlayIntent(playWhenReady)
+    internal fun applyPlayIntent(playWhenReady: Boolean) : Unit = sessionKeeper.applyPlayIntent(playWhenReady)
 
 
     init {
@@ -1034,7 +1034,7 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 计费网络变化只影响之后解析的歌：封顶档位真变了才刷新下一首 */
     /** 计费网络变化只影响之后解析的歌：封顶档位真变了才刷新下一首 */
-    internal suspend fun observeMeteredNetwork() = sessionKeeper.observeMeteredNetwork()
+    internal suspend fun observeMeteredNetwork() : Unit = sessionKeeper.observeMeteredNetwork()
 
 
     /** 频谱 + 节拍脉冲拉取（20fps）：暂停时不空转 FFT，脉冲归零画面静止 */
@@ -1060,7 +1060,7 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 把持久层的打断设置同步给控制器（init 与每次 setQueue 时调用：设置页/备份导入可能直写偏好，
      * 起播前对齐一次最稳）。正在播时切到共同播放会放弃焦点，切回抢焦点会立刻请求。 */
-    internal fun applyAudioFocusBehavior() = sessionKeeper.applyAudioFocusBehavior()
+    internal fun applyAudioFocusBehavior() : Unit = sessionKeeper.applyAudioFocusBehavior()
 
 
     /** 声音打断策略：持久化 + 立即生效，不用等下一次起播 */
@@ -1069,7 +1069,7 @@ class ExoMusicPlayer @Inject constructor(
         behavior: AudioFocusBehavior,
         pauseOnNoisy: Boolean,
         duckVolumePercent: Int,
-    ) = sessionKeeper.setAudioFocusBehavior(behavior, pauseOnNoisy, duckVolumePercent)
+    ) : Unit = sessionKeeper.setAudioFocusBehavior(behavior, pauseOnNoisy, duckVolumePercent)
 
 
     // ---------------------------------------------------------------- 队列
@@ -1275,7 +1275,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** 解析结果：成功带直链，失败带**用户可见的通道明细**（不再吞成 null） */
-    private data class ResolveOutcome(
+    internal data class ResolveOutcome(
         val cached: com.yieyu.core.player.playback.CachedUrl?,
         val error: String?,
     )
@@ -1319,7 +1319,7 @@ class ExoMusicPlayer @Inject constructor(
         ResolveOutcome(null, e.message ?: "解析失败（${e.javaClass.simpleName}）")
     }
 
-    private data class CachedUrlRef(val url: String)
+    internal data class CachedUrlRef(val url: String)
 
     override fun play(song: Song, queue: List<Song>) {
         // 点的正是当前曲（复合键 source+id）：toggle 暂停/继续，不从头重播。
@@ -2052,7 +2052,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** 已解析的自定义 IR：wav + 显示名 + 干湿校准 + 身份键（换身份才重装判据） */
-    private class CustomIrSource(
+    internal class CustomIrSource(
         val wav: ByteArray,
         val label: String,
         val dry: Float,
@@ -3070,34 +3070,34 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 车载歌词 / 省流量
 
-    override fun setCarLyricMode(mode: CarLyricMode) = sessionKeeper.setCarLyricMode(mode)
+    override fun setCarLyricMode(mode: CarLyricMode) : Unit = sessionKeeper.setCarLyricMode(mode)
 
 
-    override fun setCarLyricLine(line: String?, songKey: String?) = sessionKeeper.setCarLyricLine(line, songKey)
+    override fun setCarLyricLine(line: String?, songKey: String?) : Unit = sessionKeeper.setCarLyricLine(line, songKey)
 
 
-    override fun setIslandLyric(json: String?, songKey: String?) = sessionKeeper.setIslandLyric(json, songKey)
+    override fun setIslandLyric(json: String?, songKey: String?) : Unit = sessionKeeper.setIslandLyric(json, songKey)
 
 
-    override fun setDataSaver(enabled: Boolean, quality: AudioQuality) = sessionKeeper.setDataSaver(enabled, quality)
+    override fun setDataSaver(enabled: Boolean, quality: AudioQuality) : Unit = sessionKeeper.setDataSaver(enabled, quality)
 
 
     /** 省流量封顶开始/结束开关、档位或网络变化触发：当前曲不打断已缓冲的流继续播完，
      * 只让之后解析的歌换档——下一首若已被无缝确保成真实直链，换回懒解析地址，否则它会绕过封顶按旧档位播换的不是当前曲。 */
-    internal fun onDataSaverCapChanged() = sessionKeeper.onDataSaverCapChanged()
+    internal fun onDataSaverCapChanged() : Unit = sessionKeeper.onDataSaverCapChanged()
 
 
     // ---------------------------------------------------------------- 定时关闭
 
-    override fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) = sessionKeeper.setSleepTimer(minutes, stopAfterCurrent)
+    override fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) : Unit = sessionKeeper.setSleepTimer(minutes, stopAfterCurrent)
 
 
     /** 定时倒数：每秒刷新剩余；到时暂停（不是 stop，清队列太狠，睡前听的歌醒来还在） */
     /** 定时倒数：每秒刷新剩余；到时暂停（不是 stop，清队列太狠，睡前听的歌醒来还在） */
-    internal suspend fun runSleepCountdown(deadlineMs: Long) = sessionKeeper.runSleepCountdown(deadlineMs)
+    internal suspend fun runSleepCountdown(deadlineMs: Long) : Unit = sessionKeeper.runSleepCountdown(deadlineMs)
 
 
-    override fun cancelSleepTimer() = sessionKeeper.cancelSleepTimer()
+    override fun cancelSleepTimer() : Unit = sessionKeeper.cancelSleepTimer()
 
 
     // ---------------------------------------------------------------- A-B 循环
@@ -4451,7 +4451,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }.getOrNull()
 
-    internal fun startPlaybackService() = sessionKeeper.startPlaybackService()
+    internal fun startPlaybackService() : Unit = sessionKeeper.startPlaybackService()
 
 
     internal suspend fun progressTicker() {
