@@ -315,6 +315,29 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
         importedId: String?,
     ): CustomIrSource? = with(host) {
         when (kind) {
+            AudioEffectOptions.IR_SOURCE_SYNTH -> {
+                val venue = IrLibrary.venue(synthId) ?: return null
+                CustomIrSource(
+                    wav = IrLibrary.synthWavBytes(venue),
+                    label = venue.label,
+                    dry = venue.dry,
+                    wetGain = venue.wetGain,
+                    irKey = "synth:$synthId",
+                )
+            }
+            AudioEffectOptions.IR_SOURCE_IMPORTED -> {
+                val entry = IrLibraryStore.entry(appContext, importedId) ?: return null
+                val wav = IrLibraryStore.read(appContext, importedId) ?: return null
+                CustomIrSource(
+                    wav = wav,
+                    label = entry.name,
+                    dry = 1.0f,
+                    wetGain = 0.9f,
+                    irKey = "imported:$importedId",
+                )
+            }
+            else -> null
+        }
     }
 
     /** IR 来源显示名（合成取场馆名、导入取存的名字、内置为 null） */
@@ -1164,6 +1187,8 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
         onProgress: (Float) -> Unit,
     ): Song = with(host) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
+            ReverseRenderer(appContext).render(song, onProgress).song
+        }
     }
 
     /** 当前曲的书签/章节进状态：书签同步读存储，内嵌章节 IO 读文件头后合并 */
