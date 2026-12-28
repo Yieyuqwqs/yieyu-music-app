@@ -60,6 +60,22 @@ def src_of(path):
                  sorted(path.parent.glob("ChainRunner.kt")) +
                  sorted(path.parent.glob("AudioChain.kt"))]
         text = "\n".join(parts + [text])
+    # 拆 SettingsSubPages 后设置子页 = 路由器 + 一文件一项，守卫按原顺序合并断言
+    if path.name == "SettingsSubPages.kt":
+        names = ("GeneralPage ThemePage InterfacePage PlaybackPage PlayerPage "
+                 "LyricAppPage NotificationPage NotificationHealthSection "
+                 "openAppDetailsSettings NotificationHealth readNotificationHealth "
+                 "openAppNotificationSettings openChannelNotificationSettings "
+                 "requestIgnoreBatteryOptimizations AccountsPage ResolverPage "
+                 "GatewaySettingsSection FailurePolicySection CustomSourceSectionGuard "
+                 "ResolvePrioritySection resolveExpandButtonLabel ResolveChannelMeta "
+                 "resolveChannelMeta LocalMusicPage LocalSongRow localSongSubtitle "
+                 "DownloadPage CachePage BackupSettingsPage BackupPreviewDialog "
+                 "backupPreviewText BackupStrategyRow AdvancedPage "
+                 "UpdateCheckSection AboutPage").split()
+        parts = [(path.parent / (name + ".kt")).read_text(encoding="utf-8")
+                 for name in names]
+        text = "\n".join([text] + parts)
     return text
 
 
