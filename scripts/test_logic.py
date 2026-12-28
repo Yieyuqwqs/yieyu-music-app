@@ -5161,7 +5161,11 @@ class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
         self.assertIn("背景保持清晰不模糊", bg)
         self.assertNotIn("Modifier.blur", bg)
         self.assertIn("AnimatedWallpaperLayer", bg)
-        self.assertIn("onPlayerError", bg)
+        # 第二批归位：视频壁纸播放器住 core:player，错误回调在那屋
+        wallpaper = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "VideoWallpaperPlayer.kt")
+        self.assertIn("onPlayerError", wallpaper)
         appearance = self._src(
             "app/src/main/java/com/yieyu/music/AppearanceSettings.kt")
         for token in ("动态壁纸总开关", "省电降级静态", "掉帧自动降级",
@@ -5468,7 +5472,11 @@ class WallpaperFrameBurdenGuardTest(unittest.TestCase):
     不许组合期读文件。歌词默认值（600/50/模糊10）原样钉住不许顺手改。"""
 
     BG = "core/ui/src/main/java/com/yieyu/core/ui/AppBackground.kt"
-    DEGRADE = "core/ui/src/main/java/com/yieyu/core/ui/WallpaperDegrade.kt"
+    # 第二批归位：降级与监测住 core:player（media3 只关那一间）
+    WALLPAPER = ("core/player/src/main/java/com/yieyu/core/player/"
+                 "VideoWallpaperPlayer.kt")
+    DEGRADE = ("core/player/src/main/java/com/yieyu/core/player/"
+               "WallpaperDegrade.kt")
 
     def _bg(self):
         return (ROOT / self.BG).read_text(encoding="utf-8")
@@ -5478,10 +5486,13 @@ class WallpaperFrameBurdenGuardTest(unittest.TestCase):
         # 旧口径：每帧 degrade=degrade.onFrame，streak 每帧变→每帧重组整棵背景
         self.assertNotIn("degrade = degrade.onFrame", bg)
         self.assertNotIn("mutableStateOf(WallpaperDegradeState())", bg)
-        # 新口径：监测状态是普通 holder，Compose 状态只存 tier 且仅变化时写
-        self.assertIn("WallpaperDegradeHolder", bg)
-        self.assertIn("mutableStateOf(WallpaperTier.FULL)", bg)
-        self.assertIn(".takeIf { it != tier }?.let { tier = it }", bg)
+        # 新口径：监测状态是普通 holder，tier 只在变化时写（控制器普通变量，
+        # 不进 Compose 状态，逐帧零重组比旧口径更严）
+        wallpaper = (ROOT / self.WALLPAPER).read_text(encoding="utf-8")
+        self.assertIn("WallpaperDegradeHolder", wallpaper)
+        self.assertIn("private var tier = WallpaperTier.FULL", wallpaper)
+        self.assertIn(").takeIf { it != tier }?.let { setTier(it) }", wallpaper)
+        self.assertNotIn("WallpaperDegradeHolder", bg)
         degrade = (ROOT / self.DEGRADE).read_text(encoding="utf-8")
         self.assertIn("class WallpaperDegradeHolder", degrade)
 
