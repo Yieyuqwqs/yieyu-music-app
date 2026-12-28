@@ -482,6 +482,7 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 三条独立增益线相乘下发 exoPlayer.volume：淡入淡出包络 [envelopeVolume]、
      * 焦点压低 [duckFactor] 与音乐闹钟渐强 [alarmFadeFactor]。 */
+    @set:JvmName("setEnvelopeVolumeField")
     internal var envelopeVolume = 1f
     internal var duckFactor = 1f
     internal var alarmFadeFactor = 1f
