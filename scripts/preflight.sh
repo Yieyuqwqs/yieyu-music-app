@@ -8,6 +8,28 @@ FAILED=0
 fail() { FAILED=1; printf 'FAIL  %s\n' "$*"; }
 ok()   { printf 'ok    %s\n' "$*"; }
 
+# ---------- 0. 守卫先行（夜雨拍板）：if 先查、架构再查，红了立刻停 ----------
+# 两条全仓守卫只要零点几秒，排最前快失败，不让后面的慢检查白跑。
+# 全仓全查不缓存；通过才继续其余审计。
+if python3 scripts/check_if_regex_ceiling.py; then
+  ok "生产 if/正则未超上限"
+else
+  fail "生产 if/正则超上限（只降不升）"
+  echo "PREFLIGHT FAIL（守卫先行，if 先红）"; exit 1
+fi
+if python3 scripts/check_architecture.py; then
+  ok "架构依赖规则"
+else
+  fail "架构依赖规则违规（见上）"
+  echo "PREFLIGHT FAIL（守卫先行，架构红）"; exit 1
+fi
+
+# 改动模块清单（增量出包对账用，只报告不跳过任何检查）：
+# 没改的模块靠 Gradle build cache 跳过编译，守卫与审计仍全仓全跑。
+if git rev-parse HEAD^ >/dev/null 2>&1; then
+  echo "改动模块：$(git diff --name-only HEAD^ HEAD | cut -d/ -f1-2 | sort -u | tr '\n' ' ')"
+fi
+
 # ---------- 1. version catalog 引用 ----------
 awk '
   /^\[libraries\]/ { sec=1; next }
@@ -27,88 +49,12 @@ else
   ok "catalog 引用完整（$(grep -c '' $TMP/used.txt) 个 accessor）"
 fi
 
-# ---------- 2. 包名 / 目录 ----------
-BAD=0
-for f in $(find . -name '*.kt' -o -name '*.java'); do
-  pkg=$(sed -n 's/^package \(.*\)$/\1/p' "$f" | head -1)
-  d=$(echo "$f" | sed -n 's#.*/src/main/java/\(.*\)/[^/]*#\1#p')
-  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/main/kotlin/\(.*\)/[^/]*#\1#p')
-  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/test/java/\(.*\)/[^/]*#\1#p')
-  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/test/kotlin/\(.*\)/[^/]*#\1#p')
-  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/androidTest/java/\(.*\)/[^/]*#\1#p')
-  d=$(echo "$d" | tr '/' '.')
-  if [ "$pkg" != "$d" ]; then fail "包名不符 $f  pkg=$pkg path=$d"; BAD=1; fi
-done
-[ $BAD -eq 0 ] && ok "包名/路径一致（$(find . -name '*.kt' -o -name '*.java' | wc -l) 个文件）"
-
-# ---------- 3. 大括号平衡 ----------不能用 tr 直接数：
-# 字符串/注释里的 { 不是代码Kuwo 的 "{'AARTIST':"。
-brace_counts() {
-  case "$1" in *.kt) _k=1 ;; *) _k=0 ;; esac
-  awk -v kotlin="$_k" '
-    BEGIN { state = 0; depth = 0; nopen = 0; nclose = 0; delim = "" }
-    # state: 0 代码 1 行注释 2 块注释 3 字符串 4 三引号 raw 5 字符字面量 6 C++ raw
-    {
-      line = $0; n = length(line); i = 1
-      while (i <= n) {
-        c = substr(line, i, 1); d = substr(line, i + 1, 1); e = substr(line, i + 2, 1)
-        if (state == 0) {
-          if (c == "/" && d == "/") { state = 1; i = n + 1 }
-          else if (c == "/" && d == "*") { state = 2; depth = 1; i += 2 }
-          else if (kotlin && c == "\"" && d == "\"" && e == "\"") { state = 4; i += 3 }
-          else if (!kotlin && c == "R" && d == "\"") {
-            # 试解析 C++ raw 字符串定界符 R"delim( ；解析不出就当普通代码
-            j = i + 2; delim = ""
-            while (j <= n && substr(line, j, 1) != "(" && length(delim) <= 16) {
-              delim = delim substr(line, j, 1); j++
-            }
-            if (j <= n && substr(line, j, 1) == "(" && delim ~ /^[A-Za-z0-9_]*$/) {
-              state = 6; i = j + 1
-            } else { delim = ""; i++ }
-          }
-          else if (c == "\"") { state = 3; i++ }
-          else if (c == "\047") {
-            # C++ 数字分隔符 1\047000 不是字符字面量开头
-            if (!kotlin && substr(line, i - 1, 1) ~ /[0-9]/ && d ~ /[0-9]/) i++
-            else { state = 5; i++ }
-          }
-          else {
-            if (c == "{") nopen++
-            else if (c == "}") nclose++
-            i++
-          }
-        } else if (state == 2) {
-          if (kotlin && c == "/" && d == "*") { depth++; i += 2 }
-          else if (c == "*" && d == "/") { depth--; i += 2; if (depth == 0) state = 0 }
-          else i++
-        } else if (state == 3 || state == 5) {
-          q = (state == 3 ? "\"" : "\047")
-          if (c == "\\") i += 2
-          else if (c == q) { state = 0; i++ }
-          else i++
-        } else if (state == 4) {
-          if (c == "\"" && d == "\"" && e == "\"") { state = 0; i += 3 }
-          else i++
-        } else if (state == 6) {
-          term = ")" delim "\""
-          if (substr(line, i, length(term)) == term) { state = 0; i += length(term) }
-          else i++
-        } else i++
-      }
-      # 行尾：未闭合的字符串/字符字面量就此结束，别把整份文件吞掉；
-      # 行注释结束（C/C++ 行尾反斜杠续行除外，注释延续到下一行）
-      if (state == 3 || state == 5) state = 0
-      else if (state == 1 && (kotlin || substr(line, n, 1) != "\\")) state = 0
-    }
-    END { print nopen, nclose }
-  ' "$1"
-}
-BAD=0
-for f in $(find . -name '*.kt' -o -name '*.c' -o -name '*.cpp' -o -name '*.h'); do
-  set -- $(brace_counts "$f"); o=$1; c=$2
-  if [ "$o" != "$c" ]; then fail "括号不平衡 $f ($o/$c)"; BAD=1; fi
-done
-[ $BAD -eq 0 ] && ok "括号平衡"
+# ---------- 2+3. 包名/目录 + 大括号平衡（快速检查器单遍全扫） ----------
+if python3 scripts/preflight_fast.py; then
+  :
+else
+  FAILED=1
+fi
 
 # ---------- 4. JNI 符号双向匹配 ----------
 : > $TMP/expect.txt
@@ -234,20 +180,6 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 sh scripts/check_impl.sh || FAILED=1
-
-# ---------- 架构依赖规则 R1-R8（ARCHITECTURE.md，第一批落地） ----------
-if python3 scripts/check_architecture.py; then
-  ok "架构依赖规则"
-else
-  fail "架构依赖规则违规（见上）"
-fi
-
-# ---------- if/正则上限（只降不升，+1 就红；降了自动收紧） ----------
-if python3 scripts/check_if_regex_ceiling.py; then
-  ok "生产 if/正则未超上限"
-else
-  fail "生产 if/正则超上限（只降不升）"
-fi
 
 # ---------- 静态自检（Rust）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
 # 二进制按源码哈希缓存（scripts/selfcheck.sh）：首次编译慢，之后直接跑缓存。
