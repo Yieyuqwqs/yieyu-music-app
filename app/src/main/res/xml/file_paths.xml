@@ -10,6 +10,10 @@
     <cache-path
         name="crash_share"
         path="crash-share/" />
+    <!-- 软件内下载的更新包：只暴露 cache/updates 交系统安装器 -->
+    <cache-path
+        name="update_apk"
+        path="updates/" />
     <!-- 高清录音分享：只暴露 files/recordings 目录 -->
     <files-path
         name="recordings"

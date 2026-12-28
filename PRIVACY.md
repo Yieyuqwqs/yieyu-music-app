@@ -60,6 +60,7 @@
 | `android.permission.RECEIVE_BOOT_COMPLETED` | 开机后恢复音乐闹钟排程 | 不可用时重启后闹钟不自动恢复，需打开应用重新排程 |
 | `android.permission.USE_FULL_SCREEN_INTENT` | 音乐闹钟到点在锁屏弹出全屏响铃页 | 拒绝后闹钟仍响，但只走通知不全屏弹出 |
 | `android.permission.WRITE_SETTINGS` | 铃声剪辑设为系统默认铃声；只有用户主动点设置铃声时才引导授权 | 拒绝后可导出铃声文件手动设置，不影响剪辑 |
+| `android.permission.REQUEST_INSTALL_PACKAGES` | 软件内下载更新包后弹系统安装器；只有用户主动点下载更新时才用，下载包经包名与签名校验 | 拒绝后更新包留在缓存里不能安装，可去发布页手动下载，播放不受影响 |
 
 **没有申请的权限**（这是设计决定，不是遗漏）：`READ_MEDIA_AUDIO`、`READ_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、位置、通讯录。
 

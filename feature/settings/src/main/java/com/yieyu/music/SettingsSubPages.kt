@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -2407,14 +2408,19 @@ private fun AdvancedPage(
     )
 }
 
-/** 版本更新检查：查 GitHub 滚动 CI 包 ci-latest，按 CI 编号比新旧。有新版只提示 + 跳转下载，
- * 绝不自动下载安装；无新版/比不出/失败如实文案。 */
+/** 版本更新检查：先问自有中继、回退 GitHub 滚动 CI 包，按 CI 编号比新旧。
+ * 有新版软件内下载（进度可见、包名签名校验后弹系统安装），不跳浏览器；
+ * 无新版/比不出/失败如实文案。 */
 @Composable
 fun UpdateCheckSection(currentVersionName: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var downloadNote by remember { mutableStateOf<String?>(null) }
+    var readyFile by remember { mutableStateOf<java.io.File?>(null) }
 
     SettingRows(
         listOf(
@@ -2471,29 +2477,67 @@ fun UpdateCheckSection(currentVersionName: String) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = LocalYieYuTokens.current.accent,
             )
-            Button(onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse(r.downloadUrl ?: r.pageUrl),
-                        ),
-                    )
-                }.onFailure {
-                    Toast.makeText(context, "打不开浏览器", Toast.LENGTH_LONG).show()
-                }
-            }) {
+            Button(
+                enabled = !downloading,
+                onClick = {
+                    when (val file = readyFile) {
+                        null -> scope.launch {
+                            downloading = true
+                            progress = 0f
+                            downloadNote = null
+                            when (val url = r.downloadUrl) {
+                                null -> downloadNote =
+                                    "没找到适合本机架构的直链，去发布页自己核对架构再装"
+                                else -> when (
+                                    val outcome = UpdateDownloader.download(
+                                        context, url, r.assetName,
+                                    ) { downloaded, total ->
+                                        progress = when {
+                                            total > 0 ->
+                                                downloaded.toFloat() / total
+                                            else -> 0f
+                                        }
+                                    }
+                                ) {
+                                    is UpdateDownloadResult.Ready -> {
+                                        readyFile = outcome.file
+                                        downloadNote = "下载完成，校验通过"
+                                        UpdateDownloader.install(
+                                            context, outcome.file,
+                                        )?.let { downloadNote = it }
+                                    }
+                                    is UpdateDownloadResult.Failed ->
+                                        downloadNote = outcome.reason
+                                }
+                            }
+                            downloading = false
+                        }
+                        else -> UpdateDownloader.install(context, file)
+                            ?.let { downloadNote = it }
+                    }
+                },
+            ) {
                 Text(
-                    when (r.assetName) {
-                        null -> "去发布页下载"
-                        else -> "下载适合本机架构的包"
+                    when {
+                        downloading ->
+                            "下载中 ${(progress * 100).toInt()}%"
+                        readyFile != null -> "安装新版"
+                        r.assetName == null -> "软件内下载"
+                        else -> "软件内下载适合本机架构的包"
                     },
                 )
             }
+            when {
+                downloading -> LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                else -> Unit
+            }
             SettingsNote(
-                when (val assetName = r.assetName) {
-                    null -> "发布页没找到适合本机架构的包，去发布页自己核对架构再装；不自动下载安装。"
-                    else -> "已按本机架构选好 $assetName，只跳转下载，不自动安装。"
+                downloadNote ?: when (val assetName = r.assetName) {
+                    null -> "已按本机架构选包，软件内下载后校验包名与签名再弹安装。"
+                    else -> "已按本机架构选好 $assetName，软件内下载后校验包名与签名再弹安装。"
                 },
             )
         }

@@ -46,7 +46,8 @@ sealed interface UpdateCheckResult {
 /** 查新包双路：优先自有云服务中继（北京同机 18082 更新清单，国内直连稳），
  * 中继无数据/失败再回退 GitHub 滚动 prerelease「ci-latest」（国内直连常超时）。
  * versionName 恒为 0.0.0.1 比不出新旧，按 CI 编号与本机包的
- * BuildConfig.CI_RUN_NUMBER 比。只提示 + 给 APK 直链，绝不自动下载/安装。 */
+ * BuildConfig.CI_RUN_NUMBER 比。查到新版由用户点软件内下载（UpdateDownloader），
+ * 校验后弹系统安装，不自动下载。 */
 data class ApkAsset(val name: String, val downloadUrl: String)
 
 /** 新旧判定：远端编号缺失或本机是本地包（编号 0）都算比不出，不冒充已是最新 */
