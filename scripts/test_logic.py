@@ -72,7 +72,7 @@ def src_of(path):
                  "resolveChannelMeta LocalMusicPage LocalSongRow localSongSubtitle "
                  "DownloadPage CachePage BackupSettingsPage BackupPreviewDialog "
                  "backupPreviewText BackupStrategyRow AdvancedPage "
-                 "UpdateCheckSection AboutPage").split()
+                 "UpdateCheckSection AboutPage launchFilePicker").split()
         parts = [(path.parent / (name + ".kt")).read_text(encoding="utf-8")
                  for name in names]
         text = "\n".join([text] + parts)
