@@ -914,12 +914,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** 错误链里的懒解析未就绪歌曲键（cause 可能被 Media3 再包一层，整条链都查） */
-    /** 错误链里的懒解析未就绪歌曲键（cause 可能被 Media3 再包一层，整条链都查） */
     internal fun notReadyKeyOf(error: PlaybackException?): String? = streamKeeper.notReadyKeyOf(error)
-
-            .filterIsInstance<UrlNotReadyException>()
-            .firstOrNull()
-            ?.songId
 
     /** STATE_ENDED 推进安全网（判定见 [AutoAdvancePolicy.endedAction]）
      * 。 */

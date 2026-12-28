@@ -112,6 +112,9 @@ internal class StreamKeeper(private val host: ExoMusicPlayer) {
     /** 错误链里的懒解析未就绪歌曲键（cause 可能被 Media3 再包一层，整条链都查） */
     internal fun notReadyKeyOf(error: PlaybackException?): String? = with(host) {
             generateSequence<Throwable>(error) { it.cause }
+                .filterIsInstance<UrlNotReadyException>()
+                .firstOrNull()
+                ?.songId
     }
 
     internal fun handlePlaybackEnded(): Boolean = with(host) {
