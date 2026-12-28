@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.SettingsSectionTitle
 
 /** 形式化验证报告大纲：硬编码随包，离线可看，不联网。数字与仓库 formal/README.md 及各子 README 对齐；
  * 模型文件与验证工具只在云端运行，不进安装包，这里只放精简结论与诚实边界。 */

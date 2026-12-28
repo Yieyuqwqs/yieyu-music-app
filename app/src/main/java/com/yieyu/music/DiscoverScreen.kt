@@ -28,6 +28,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
+import com.yieyu.core.ui.SimpleTopBar
+import com.yieyu.core.ui.CenterHint
+import com.yieyu.core.ui.CoverTile
+import com.yieyu.core.ui.CatalogSectionTitle
 
 /** 发现页：推荐歌单 + 排行榜。目录是网易云专属（其它平台没有接目录接口），标题与入口文案都明示，
  * 避免用户以为切了平台目录也跟着切。 */

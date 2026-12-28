@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
 
 /** DLNA 投屏（播放设置 → DLNA 投屏小节）：发现局域网渲染器（电视/音箱）→ 把当前队列投过去连续播
  * 放。 */

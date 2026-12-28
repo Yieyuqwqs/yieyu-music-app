@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.identityKey
 
 /** 智能离线缓存引擎：常听歌（有效播放 ≥3 次）自动下载到[OfflineAudioCache]；播放仍联网优先，
  * 本地文件只在联网解析失败时兜底（见 UrlResolver 旧版口径，不优先本地）。 */

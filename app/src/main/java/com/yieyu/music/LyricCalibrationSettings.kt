@@ -35,6 +35,8 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
 
 @HiltViewModel
 class LyricCalibrationViewModel @Inject constructor(

@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.yieyu.core.ui.settingsSectionTitleVisible
+import com.yieyu.core.ui.settingsErrorMessage
 
 /** 设置批回归：搜索关键词找得到、展开按钮说全名、三通道全关有警告、
  * 空标题段不渲染、错误文案只给人话（技术原文进 logcat 不进 Toast）。 */

@@ -31,6 +31,8 @@ dependencies {
     // MviViewModel 基类（原 core:mvi 并入本模块）：子类在 feature，ViewModel 类型须可见
     api(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.coil.compose)
+    // SettingsRows 密码显隐眼睛图标
+    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.palette)
     // AppBackground 漂移的前台判断（LocalLifecycleOwner）

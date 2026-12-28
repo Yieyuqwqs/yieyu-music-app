@@ -50,6 +50,10 @@ import com.yieyu.core.ui.YieYuShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.math.roundToInt
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.SettingsToggleRow
 
 /** A 线设置板块的依赖汇合点：摇一摇 / 隔空手势在独立入口页[GestureSkipPage]（设置列表直接可见、
  * 进页开关就在眼前），耳机断开续播 / 变速训练仍在「专注、空间与统计」页的大板块里。 */

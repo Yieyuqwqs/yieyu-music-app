@@ -105,6 +105,7 @@ import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.sin
+import com.yieyu.core.ui.SettingsToggleRow
 
 /** 首页/发现页问候区。性能约定：文案只在「时段/饭点边界、设置、语言、习惯数据从无到有」时算一次并缓存（remember），
  * 不每帧重组、不轮询——边界唤醒靠单个 delay 睡到下一个切换时刻。 */

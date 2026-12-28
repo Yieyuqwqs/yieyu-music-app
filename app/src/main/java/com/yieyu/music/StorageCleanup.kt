@@ -39,6 +39,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.formatSettingsBytes
+import com.yieyu.core.ui.settingsErrorMessage
 
 /** 一款已下载字体的真实占用 */
 data class FontStorageItem(

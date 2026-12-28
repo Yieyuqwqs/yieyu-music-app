@@ -42,6 +42,7 @@ import com.yieyu.core.domain.model.SmartCacheSettings
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
+import com.yieyu.core.ui.identityKey
 
 /** 下载页「智能缓存」小板块：常听歌自动离线缓存的全部控制面。开关/空间上限/网络策略/缓存音质/立即缓存/缓存列表/清空，
  * 占用与状态都是真实数据（引擎状态流），不做假开关。 */

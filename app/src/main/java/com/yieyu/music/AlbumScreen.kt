@@ -40,6 +40,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
+import com.yieyu.core.ui.identityKey
+import com.yieyu.core.ui.SimpleTopBar
+import com.yieyu.core.ui.SongLine
+import com.yieyu.core.ui.CenterHint
+import com.yieyu.core.ui.SnackbarMessageEffect
+import com.yieyu.core.ui.toggleFavoriteWithUndo
 
 @Composable
 fun AlbumRoute(

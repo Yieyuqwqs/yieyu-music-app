@@ -39,6 +39,14 @@ import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.material.icons.filled.PlayArrow
+import com.yieyu.core.ui.identityKey
+import com.yieyu.core.ui.SimpleTopBar
+import com.yieyu.core.ui.SongLine
+import com.yieyu.core.ui.CenterHint
+import com.yieyu.core.ui.CoverTile
+import com.yieyu.core.ui.SnackbarMessageEffect
+import com.yieyu.core.ui.CatalogSectionTitle
+import com.yieyu.core.ui.toggleFavoriteWithUndo
 
 @Composable
 fun ArtistRoute(

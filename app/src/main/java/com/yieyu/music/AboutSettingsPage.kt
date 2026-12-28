@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
+import com.yieyu.core.ui.SettingsSectionTitle
 
 /** 关于页（MPDL 结构）：大图标+名+版本 / 账号 / 更新与公告 / 社区反馈 /
  * 许可协议 / 软件开发（只留夜雨）/ 鸣谢精简；公告与协议走大圆角底部弹层。 */

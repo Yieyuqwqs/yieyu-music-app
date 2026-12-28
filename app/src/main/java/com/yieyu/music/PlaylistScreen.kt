@@ -65,6 +65,11 @@ import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import kotlinx.coroutines.launch
+import com.yieyu.core.ui.identityKey
+import com.yieyu.core.ui.SongLine
+import com.yieyu.core.ui.SnackbarMessageEffect
+import com.yieyu.core.ui.showUndoSnackbar
+import com.yieyu.core.ui.toggleFavoriteWithUndo
 
 /** 自建歌单详情页。歌单内容不存副本，每次都从仓库快照里按 id 取：所以在这个页面删歌、改名、清空，
  * 返回上一级时看到的一定是同一份数据，不存在"两处不一致"。 */

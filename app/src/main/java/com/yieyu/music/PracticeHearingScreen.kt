@@ -45,6 +45,10 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.SettingsToggleRow
 
 /** 分轨 / 练歌 / 听力三个独立模块共用同一 ViewModel，页面只渲染自己那块。 */
 internal enum class PracticeModule { STEM, PRACTICE, HEARING }

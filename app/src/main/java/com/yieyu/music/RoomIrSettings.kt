@@ -46,6 +46,10 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.SettingsToggleRow
 
 /** 「房间与空间音效」子页：大板块下两个小板块——房间声学修正（扫频测量/档案/开关强度）与音乐厅卷积 IR 库
  * （合成场馆/导入管理/试听切换）。 */

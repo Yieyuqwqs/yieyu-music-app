@@ -1,4 +1,4 @@
-package com.yieyu.music
+package com.yieyu.core.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
@@ -30,8 +30,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,30 +38,17 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
-import com.yieyu.core.domain.model.SongPart
-import com.yieyu.core.domain.util.CrossSourceCandidate
-import com.yieyu.core.domain.util.asBit
-import com.yieyu.core.player.PlaybackState
-import com.yieyu.core.ui.ArtistAlbumText
-import com.yieyu.core.ui.CoverImage
-import com.yieyu.core.ui.SongActionsSheet
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import com.yieyu.core.ui.highlightCombinedClickable
 
-/** 目录类页面（发现 / 歌单 / 专辑 / 歌手）共用的几个小部件。抽出来的理由很实际：四个页面的行样式必须完全一致，
- * 各写一遍迟早会飘（右一个小圆角、左一个字号），而这类不一致用户一眼就能看出来。 */
+// 目录类页面共用部件：各 feature 列表行样式必须一致，住 core:ui（架构第三批共享归位）。
 
 /** 歌曲身份键：同 id 不同平台是两首歌，收藏/高亮/去重都按这个比 */
-internal fun Song.identityKey(): String = "${source.name}:$id"
+fun Song.identityKey(): String = "${source.name}:$id"
 
 /** 列表高亮只需要「当前是哪首 + 在不在播 + 在不在缓冲」三件事。 */
-internal data class NowPlaying(
+data class NowPlaying(
     val key: String? = null,
     /** isPlaying || playWhenReady：缓冲/焦点暂停时也算「正在播这首」 */
     val active: Boolean = false,
@@ -75,82 +60,7 @@ internal data class NowPlaying(
 }
 
 @Composable
-internal fun rememberNowPlaying(playbackState: StateFlow<PlaybackState>): NowPlaying {
-    val flow = remember(playbackState) {
-        playbackState.map { state ->
-            NowPlaying(
-                key = state.currentSong?.identityKey(),
-                active = state.isPlaying || state.playWhenReady,
-                buffering = state.isBuffering,
-            )
-        }.distinctUntilChanged()
-    }
-    val nowPlaying by flow.collectAsStateWithLifecycle(NowPlaying())
-    return nowPlaying
-}
-
-/** [SongActionsSheet] 的接线助手：各列表只管「哪首歌的菜单开着」，回调统一是 (Song) -> Unit，
- * 这里适配成 sheet 的无参回调；传 null 的项不显示。 */
-@Composable
-internal fun SongActionsHost(
-    song: Song?,
-    isFavorite: Boolean,
-    onDismiss: () -> Unit,
-    onPlayNext: ((Song) -> Unit)? = null,
-    onEnqueue: ((Song) -> Unit)? = null,
-    onToggleFavorite: ((Song) -> Unit)? = null,
-    /** 菜单里选完音质才回调（歌曲 + 所选档位）；null 不显示下载 */
-    onDownload: ((Song, com.yieyu.core.domain.model.AudioQuality) -> Unit)? = null,
-    /** 上次选择的下载音质，菜单音质板块默认高亮它 */
-    downloadQuality: com.yieyu.core.domain.model.AudioQuality? = null,
-    onOpenArtist: ((Song) -> Unit)? = null,
-    onOpenAlbum: ((Song) -> Unit)? = null,
-    /** 列表专属移除（如最近播放）；null 不显示 */
-    onRemove: ((Song) -> Unit)? = null,
-    removeLabel: String = "移除",
-) {
-    // 分P/换源接线各列表共用；无条件取 VM 保证组合调用顺序稳定
-    val partsViewModel: SongPartsViewModel =
-        androidx.hilt.navigation.compose.hiltViewModel()
-    val crossSourceViewModel: CrossSourceViewModel =
-        androidx.hilt.navigation.compose.hiltViewModel()
-    song ?: return
-    val isBilibili = song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
-    SongActionsSheet(
-        song = song,
-        isFavorite = isFavorite,
-        onDismiss = onDismiss,
-        onPlayNext = onPlayNext?.let { action -> { action(song) } },
-        onEnqueue = onEnqueue?.let { action -> { action(song) } },
-        onToggleFavorite = onToggleFavorite?.let { action -> { action(song) } },
-        onDownload = onDownload?.let { action -> { quality -> action(song, quality) } },
-        downloadQuality = downloadQuality,
-        onOpenArtist = onOpenArtist?.let { action -> { action(song) } },
-        onOpenAlbum = onOpenAlbum?.let { action -> { action(song) } },
-        onRemove = onRemove?.let { action -> { action(song) } },
-        removeLabel = removeLabel,
-        // 分P/换源回调表：下标 = 该来源可用 asBit（0 不显示 / 1 接上）
-        onLoadParts = listOf<(suspend () -> List<SongPart>)?>(
-            null,
-            { partsViewModel.parts(song) },
-        )[isBilibili.asBit()],
-        onPlayPart = listOf<((SongPart, List<SongPart>) -> Unit)?>(
-            null,
-            partsViewModel::playPart,
-        )[isBilibili.asBit()],
-        onLoadCrossSource = listOf<(suspend () -> List<CrossSourceCandidate>)?>(
-            null,
-            { crossSourceViewModel.candidates(song) },
-        )[CrossSourceViewModel.canCrossSource(song).asBit()],
-        onPlayCrossSource = listOf<((CrossSourceCandidate) -> Unit)?>(
-            null,
-            { candidate -> crossSourceViewModel.playCandidate(song, candidate) },
-        )[CrossSourceViewModel.canCrossSource(song).asBit()],
-    )
-}
-
-@Composable
-internal fun SimpleTopBar(
+fun SimpleTopBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -178,7 +88,7 @@ internal fun SimpleTopBar(
 /** 一行的歌曲条目（目录页统一用这个）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SongLine(
+fun SongLine(
     song: Song,
     onClick: () -> Unit,
     onClickMore: (() -> Unit)? = null,
@@ -311,7 +221,7 @@ internal fun SongLine(
 
 /** 居中提示（加载中 / 空 / 出错三态都用它，避免每页各写一套） */
 @Composable
-internal fun CenterHint(text: String, loading: Boolean = false, onRetry: (() -> Unit)? = null) {
+fun CenterHint(text: String, loading: Boolean = false, onRetry: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -347,7 +257,7 @@ internal fun CenterHint(text: String, loading: Boolean = false, onRetry: (() -> 
 
 /** 封面方块 + 名字 + 副标题（歌单/专辑/榜单通用） */
 @Composable
-internal fun CoverTile(
+fun CoverTile(
     title: String,
     subtitle: String?,
     coverUrl: String?,
@@ -391,7 +301,7 @@ internal fun CoverTile(
 /** VM 的 message/messageSeq -> Snackbar：展示完才 consume，
  * 序号作 key 保证同文案连发两次也能再弹一次。 */
 @Composable
-internal fun SnackbarMessageEffect(
+fun SnackbarMessageEffect(
     message: String?,
     seq: Long,
     hostState: SnackbarHostState,
@@ -406,7 +316,7 @@ internal fun SnackbarMessageEffect(
 }
 
 /** 破坏性操作后的撤销条：点了「撤销」才执行 [onUndo]，超时自动消失 */
-internal fun CoroutineScope.showUndoSnackbar(
+fun CoroutineScope.showUndoSnackbar(
     hostState: SnackbarHostState,
     text: String,
     onUndo: () -> Unit,
@@ -424,7 +334,7 @@ internal fun CoroutineScope.showUndoSnackbar(
 
 /** 列表分区标题（大）：歌手 / 发现页共用。名带 Catalog 前缀避开各页私有的 SectionTitle */
 @Composable
-internal fun CatalogSectionTitle(text: String) {
+fun CatalogSectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleMedium,
@@ -435,7 +345,7 @@ internal fun CatalogSectionTitle(text: String) {
 
 /** 列表分区标题（小）：统计 / 场景页共用 */
 @Composable
-internal fun SectionLabel(text: String) {
+fun SectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
@@ -446,7 +356,7 @@ internal fun SectionLabel(text: String) {
 
 /** 收藏切换 + 取消收藏时的撤销条（目录类页面共用）。[wasFavorite] 必须在切换前由调用方按自己的状态源判定，
  * 切换后就判不准了。 */
-internal fun CoroutineScope.toggleFavoriteWithUndo(
+fun CoroutineScope.toggleFavoriteWithUndo(
     hostState: SnackbarHostState,
     song: Song,
     wasFavorite: Boolean,

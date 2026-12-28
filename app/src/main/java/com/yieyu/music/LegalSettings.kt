@@ -32,6 +32,10 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.formatSettingsBytes
 
 /** 关于页的隐私政策 / 开源许可 / 崩溃日志三小节。文案与实现逐条对齐（仓库 PRIVACY.md 为权威副本，
  * 规则 41 钉权限表）：写「不出设备」的，代码里就真的没有出设备的路径。 */

@@ -22,6 +22,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
+import com.yieyu.core.ui.SettingsInfoRow
+import com.yieyu.core.ui.SettingsToggleRow
+import com.yieyu.core.ui.SettingsUnavailableRow
 
 /**
  * 设置子页行描述符表（批 C 表驱动）：同质行（标题/说明/信息/开关/分段/动作）

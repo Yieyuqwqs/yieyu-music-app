@@ -339,7 +339,7 @@ fun ListenTogetherRoute(onBack: () -> Unit) {
 }
 
 @Composable
-internal fun ListenTogetherBody(
+fun ListenTogetherBody(
     viewModel: ListenTogetherViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()

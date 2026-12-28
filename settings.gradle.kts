@@ -25,3 +25,4 @@ include(":core:player")   // ExoPlayer 封装
 include(":core:customsource") // 落雪式 JS 自定义源：沙箱引擎 + 脚本生命周期（唯一允许 JS 引擎的模块）
 include(":feature:search")
 include(":feature:player")
+include(":feature:together")

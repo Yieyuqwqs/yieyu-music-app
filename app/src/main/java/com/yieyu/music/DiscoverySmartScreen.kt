@@ -64,6 +64,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.identityKey
+import com.yieyu.core.ui.SimpleTopBar
+import com.yieyu.core.ui.SongLine
 
 /** C 线「发现与歌单智能」大板块：六个小板块点进各自子页，不把六个功能塞进一页。能力边界在每个子页如实标注。 */
 private enum class DiscoverySection(val title: String, val subtitle: String) {

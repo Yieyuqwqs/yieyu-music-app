@@ -26,6 +26,7 @@ MODULE_DUTIES = {
     ":core:customsource": "JS 自定义源沙箱（唯一允许 JS 引擎）",
     ":feature:search": "搜索与结果",
     ":feature:player": "播放页与播放相关交互",
+    ":feature:together": "一起听歌",
 }
 
 # (规则, 模块, 目标) -> 理由。目标为 project 路径或库标记 media3/quickjs。

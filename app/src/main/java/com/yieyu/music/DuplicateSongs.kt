@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.SettingsSectionTitle
+import com.yieyu.core.ui.SettingsNote
 
 /** 重复歌曲检测：本地扫描列表 + 已完成下载，逐首解码取样 16 秒算本地音频指纹（[AudioFingerprint]，
  * 不联网），同源分组展示。 */

@@ -30,6 +30,7 @@ import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.HighlightContainer
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.launch
+import com.yieyu.core.ui.SettingsInfoRow
 
 /**
  * AI 分轨（插件式）：模型外置下载、不进安装包；只分离本地/已下载歌曲，

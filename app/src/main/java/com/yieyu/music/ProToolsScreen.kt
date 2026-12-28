@@ -71,6 +71,8 @@ import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.yieyu.core.ui.identityKey
+import com.yieyu.core.ui.SimpleTopBar
 
 /** 专业工具大板块：歌词情绪曲线 / DJ 双碟混音台 / 调音器+节拍器 /频谱相位分析仪。入口在资料库「资料库工具」，
  * 大板块进来再分小板块。8D 旋转在播放页「更多 > 音效」里（音效板块入口）。 */
