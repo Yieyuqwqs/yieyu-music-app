@@ -1507,13 +1507,14 @@ class CiOrderTest(unittest.TestCase):
             "if: always() && (needs.formal.result == 'success' || "
             "needs.formal.result == 'skipped')", release)
         publish = self._job(android, "publish-ci-apk", "native")
-        self.assertIn("needs: [compile, release]", publish)
+        self.assertIn("needs: [compile, release, drift-compare]", publish)
         self.assertIn("contents: write", publish)
         # 发布步同样要 always() 放行：formal 在 main 上 skipped，
         # 不带 always() 会被连带 skipped、包出不来（run 602/604 实证）
         self.assertIn(
             "if: always() && needs.compile.result == 'success' && "
             "needs.release.result == 'success' && "
+            "needs.drift-compare.result == 'success' && "
             "github.event_name == 'push' && "
             "github.ref == 'refs/heads/main'", publish)
 
@@ -1738,7 +1739,7 @@ class BridgeAndR8GuardTest(unittest.TestCase):
 
     def test_signing_keystore_key_same_both_jobs(self):
         workflow = src_of(WORKFLOW_YML)
-        self.assertEqual(workflow.count("key: yieyu-signing-keystore-v1"), 2)
+        self.assertEqual(workflow.count("key: yieyu-signing-keystore-v1"), 3)  # compile/release/drift 三出包 job 同一把
         self.assertIn("REQUIRE_RELEASE_SIGNING", workflow)  # fail-closed 开关在
 
     def test_gain_sanitize_contract(self):
@@ -2015,7 +2016,7 @@ class InventoryFloorTest(unittest.TestCase):
         # test/native 审计 job 不传 scope，审计产物绝不缓存恢复
         self.assertIn("cache-scope: compile", src)
         self.assertIn("cache-scope: release", src)
-        self.assertEqual(src.count("cache-scope:"), 2)
+        self.assertEqual(src.count("cache-scope:"), 3)  # compile/release/drift
         setup = src_of(ROOT / ".github/actions/setup/action.yml")
         self.assertIn("inputs.cache-scope != 'none'", setup)
         self.assertNotIn("selfcheck-cache", src)
@@ -2860,12 +2861,13 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
     def test_rolling_prerelease_direct_apk_assets(self):
         workflow = src_of(WORKFLOW_YML)
         self.assertIn("publish-ci-apk:", workflow)
-        self.assertIn("needs: [compile, release]", workflow)
+        self.assertIn("needs: [compile, release, drift-compare]", workflow)
         # 只在 push main 且 compile+release 都成功时发布，PR 与正式 tag 不触发；
         # always() 防 formal skipped 连带跳过发布（run 602/604 实证）
         self.assertIn(
             "if: always() && needs.compile.result == 'success' && "
             "needs.release.result == 'success' && "
+            "needs.drift-compare.result == 'success' && "
             "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             workflow)
         # 滚动 prerelease：删旧重建、不堆旧包；notes 带 commit 与 run 编号，
