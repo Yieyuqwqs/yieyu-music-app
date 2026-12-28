@@ -239,6 +239,8 @@ class ExoMusicPlayer @Inject constructor(
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    internal val clockKeeper = ClockKeeper(this)
+
     internal val sessionKeeper = SessionKeeper(this)
 
     /** 播放类功能设置（倍速/变调/淡化/无缝/响度）：统一偏好，重启恢复 */
@@ -1806,42 +1808,11 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 曲内 seek 的唯一下发点：波形锚点 + 分析重置与 seek 本身绑死，
      * 漏一处就会出现波形落错桶/响度串段。 */
-    internal fun seekInternal(targetMs: Long, resetAnalysis: Boolean = true) {
-        val duration = waveformTargetDurationMs.takeIf { it > 0L }
-            ?: exoPlayer.duration.takeIf { it > 0L }
-            ?: _state.value.durationMs
-        duration.takeIf { it > 0L }?.let {
-            waveformTargetDurationMs = it
-            spectrumProcessor.setWaveformTarget(it, targetMs)
-        }
-        resetAnalysis.takeIf { it }
-            ?.let { spectrumProcessor.resetAnalysis() }
-        exoPlayer.seekTo(targetMs)
-    }
+    internal fun seekInternal(targetMs: Long, resetAnalysis: Boolean = true) : Unit = clockKeeper.seekInternal(targetMs, resetAnalysis)
 
-    override fun seekTo(positionMs: Long) {
-        alive() ?: return
-        queuePending.takeIf { it }?.let {
-            pendingSeekMs = positionMs.coerceAtLeast(0L)
-            updateState { it.copy(positionMs = pendingSeekMs ?: 0L, isCompleted = false) }
-            return
-        }
-        val duration = exoPlayer.duration.takeIf { it > 0L }
-        val target = duration?.let { positionMs.coerceIn(0L, it) }
-            ?: positionMs.coerceAtLeast(0L)
-        seekInternal(target)
-        // seek 后包络按新位置重算：跳出淡出区立刻满音量，跳进淡出区按剩余给
-        fadeInJob?.cancel()
-        val fadeMs = featureOptions.crossfadeMs
-        setEnvelopeVolume(
-            duration?.takeIf { fadeMs > 0 }?.let {
-                PlaybackFeatureMath.fadeOutVolume(it - target, fadeMs)
-            } ?: 1f,
-        )
-        updateState { it.copy(positionMs = target, isCompleted = false) }
-        // 暂停态拖动也要落盘，杀进程不丢进度
-        persist()
-    }
+
+    override fun seekTo(positionMs: Long) : Unit = clockKeeper.seekTo(positionMs)
+
 
     override fun setQuality(quality: AudioQuality) {
         alive() ?: return
@@ -2984,7 +2955,7 @@ class ExoMusicPlayer @Inject constructor(
         return added
     }
 
-    override fun seekToChapter(startMs: Long) = seekTo(startMs)
+    override fun seekToChapter(startMs: Long) = clockKeeper.seekToChapter(startMs)
 
     override fun removePodcastChapter(startMs: Long) {
         val song = _state.value.currentSong ?: return
@@ -3103,42 +3074,16 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- A-B 循环
 
-    override fun setAbLoopA() {
-        alive() ?: return
-        val song = _state.value.currentSong ?: return
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        abLoopKey = keyOf(song)
-        updateState {
-            it.copy(
-                abLoopA = pos,
-                // 旧 B 不晚于新 A 就作废，避免设出 B<=A 的死循环区间
-                abLoopB = it.abLoopB?.takeIf { b -> b > pos + AB_MIN_SPAN_MS },
-            )
-        }
-    }
+    override fun setAbLoopA() : Unit = clockKeeper.setAbLoopA()
 
-    override fun setAbLoopB() {
-        alive() ?: return
-        val song = _state.value.currentSong ?: return
-        val a = _state.value.abLoopA ?: return
-        abLoopKey.takeIf { it == keyOf(song) } ?: return
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        pos.takeIf { it > a + AB_MIN_SPAN_MS } ?: return
-        updateState { it.copy(abLoopB = pos) }
-    }
 
-    override fun clearAbLoop() = clearAbLoopInternal()
+    override fun setAbLoopB() : Unit = clockKeeper.setAbLoopB()
 
-    internal fun clearAbLoopInternal() {
-        abLoopKey = null
-        _state.value.takeIf {
-            it.abLoopA != null || it.abLoopB != null
-        }?.let {
-            updateState { state ->
-                state.copy(abLoopA = null, abLoopB = null)
-            }
-        }
-    }
+
+    override fun clearAbLoop() = clockKeeper.clearAbLoop()
+
+    internal fun clearAbLoopInternal() : Unit = clockKeeper.clearAbLoopInternal()
+
 
 
     override fun stop() {
@@ -3863,21 +3808,14 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** A-B 循环：自然越过 B 点才跳回（手动 seek 到 B 之后不拽回来）。true = 本 tick 收工 */
+    /** A-B 循环：自然越过 B 点才跳回（手动 seek 到 B 之后不拽回来）。true = 本 tick 收工 */
     internal fun tryAbLoop(
         snapshot: PlaybackState,
         songKey: String?,
         positionMs: Long,
         playing: Boolean,
-    ): Boolean {
-        val abA = snapshot.abLoopA ?: return false
-        val abB = snapshot.abLoopB
-            ?.takeIf { playing && abLoopKey == songKey }
-            ?.takeIf { positionMs in it..it + AB_TRIGGER_WINDOW_MS }
-            ?: return false
-        seekInternal(abA, resetAnalysis = false)
-        _positionMs.value = abA
-        return true
-    }
+    ): Boolean = clockKeeper.tryAbLoop(snapshot, songKey, positionMs, playing)
+
 
     /** 波形目标补设：切歌时时长未知（0），拿到真实时长后以当前位为锚建；之前播过的部分保持未知（不假装测过），
      * 之后渐进填充。 */
@@ -4455,130 +4393,21 @@ class ExoMusicPlayer @Inject constructor(
     internal fun startPlaybackService() : Unit = sessionKeeper.startPlaybackService()
 
 
-    internal suspend fun progressTicker() {
-        // 单调调度：按绝对时刻排下一 tick。旧实现 delay(250) 在工作之后，
-        // 周期 = 250 + 工作时长，采样相位持续漂移，UI 外推锚点跟着抖。
-        var nextTickAt = SystemClock.elapsedRealtime()
-        val context = currentCoroutineContext()
-        generateSequence { Unit.takeIf { context.isActive } }
-            .forEach {
-                tickProgress()
-                nextTickAt += PROGRESS_INTERVAL_MS
-                val waitMs = nextTickAt - SystemClock.elapsedRealtime()
-                waitMs.takeIf { wait -> wait > 0L }
-                    ?.let { wait -> delay(wait) }
-                    ?: run {
-                        // 已落后（主线程卡顿）：重新对齐，不连发补 tick
-                        nextTickAt = SystemClock.elapsedRealtime()
-                    }
-            }
-    }
+    internal suspend fun progressTicker() : Unit = clockKeeper.progressTicker()
 
-    internal fun tickProgress() {
-        alivePending() ?: return
-        exoPlayer.mediaItemCount.takeIf { it > 0 } ?: return
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: _state.value.durationMs
-        // 逐 tick 只写独立进度流：收集 state 的整页不再跟着进度重组。
-        // 暂停态也同步（通知栏 seek 后 UI 不能停在旧位置）。
-        position.takeUnless { it == _positionMs.value }
-            ?.let { _positionMs.value = it }
-        // duration 是事件级数据（拿到真实时长才变），变了才进 state；
-        // 顺带把事件级 positionMs 快照刷新到当前值，避免快照长期过期。
-        duration.takeUnless { it == _state.value.durationMs }
-            ?.let {
-                updateState { state ->
-                    state.copy(positionMs = position, durationMs = it)
-                }
-            }
-        featureTicker(position, duration)
-        stuckAtEndTicker()
-        persistProgressIfDue()
-    }
+
+    internal fun tickProgress() : Unit = clockKeeper.tickProgress()
+
 
     /** 曲尾卡死安全网判定见 [AutoAdvancePolicy.stuckAtEndAction]：
      * 不发 ENDED/transition 的停法拖到正好曲尾停 READY。 */
-    internal fun stuckAtEndTicker() {
-        val snapshot = _state.value
-        val currentKey = snapshot.currentSong?.let { keyOf(it) }
-        val identity = "${exoPlayer.currentMediaItemIndex}|$currentKey"
-        val nowMs = SystemClock.elapsedRealtime()
-        // 贴尾的换了歌/下标就重新计时：上一首的卡死时长不能算到下一首头上
-        val sinceMs = stuckAtEndSinceMs.takeIf { stuckAtEndIdentity == identity }
-            ?: nowMs.also {
-                stuckAtEndIdentity = identity
-                stuckAtEndSinceMs = it
-            }
-        val sleepStopDue = snapshot.sleepAfterCurrent &&
-            sleepTargetKey != null && sleepTargetKey == currentKey
-        val action = AutoAdvancePolicy.stuckAtEndAction(
-            playMode = snapshot.playMode,
-            queueSize = snapshot.queue.size,
-            currentIndex = exoPlayer.currentMediaItemIndex
-                .takeIf { it in snapshot.queue.indices } ?: snapshot.index,
-            exoNextIndex = exoPlayer.nextMediaItemIndex,
-            // 只认 Exo 的 playWhenReady：打断暂停保留意图时它为 false，
-            // 那种停不是卡死，推进会跟打断策略打架
-            wantPlay = exoPlayer.playWhenReady,
-            sleepStopDue = sleepStopDue,
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-            durationMs = exoPlayer.duration.takeIf { it > 0L } ?: snapshot.durationMs,
-            playbackState = exoPlayer.playbackState,
-            isPlaying = exoPlayer.isPlaying,
-            suppressed = exoPlayer.playbackSuppressionReason !=
-                Player.PLAYBACK_SUPPRESSION_REASON_NONE,
-            stuckForMs = nowMs - sinceMs,
-        )
-        when (action) {
-            // 不是卡死或宽限未到：候选条件一断，计时必须清零重来，否则曲中多次短暂停顿会攒够宽限误推进。用位置/播放态复核候选是否还成立，
-            // 成立才保留计时等宽限。
-            null -> {
-                val stillCandidate = AutoAdvancePolicy.isStuckCandidate(
-                    wantPlay = exoPlayer.playWhenReady,
-                    isPlaying = exoPlayer.isPlaying,
-                    suppressed = exoPlayer.playbackSuppressionReason !=
-                        Player.PLAYBACK_SUPPRESSION_REASON_NONE,
-                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-                    durationMs = exoPlayer.duration.takeIf { it > 0L }
-                        ?: snapshot.durationMs,
-                    playbackState = exoPlayer.playbackState,
-                )
-                stillCandidate.takeUnless { it }
-                    ?.let { stuckAtEndIdentity = null }
-            }
-            AutoAdvancePolicy.EndedAction.Stop -> {
-                stuckAtEndIdentity = null
-                // 「播完本曲停」贴尾卡死：featureTicker 的曲尾暂停
-                // 只在 playing 时触发，这里补上停的动作
-                sleepStopDue.takeIf { it }?.let {
-                    cancelSleepTimer()
-                    pause()
-                }
-            }
-            else -> {
-                stuckAtEndIdentity = null
-                logPlayback(
-                    "stuckAtEnd advance state=${exoPlayer.playbackState} " +
-                        "positionMs=${exoPlayer.currentPosition} " +
-                        "durationMs=${exoPlayer.duration}",
-                )
-                handlePlaybackEnded()
-            }
-        }
-    }
+    internal fun stuckAtEndTicker() : Unit = clockKeeper.stuckAtEndTicker()
+
 
     /** 播放/缓冲中按间隔落盘进度，进程被杀最多丢一个间隔 */
-    internal fun persistProgressIfDue() {
-        Unit.takeIf {
-            exoPlayer.isPlaying ||
-                exoPlayer.playbackState == Player.STATE_BUFFERING
-        } ?: return
-        val now = SystemClock.elapsedRealtime()
-        now.takeIf { it - lastPersistMs >= PERSIST_INTERVAL_MS }
-            ?: return
-        lastPersistMs = now
-        persist()
-    }
+    /** 播放/缓冲中按间隔落盘进度，进程被杀最多丢一个间隔 */
+    internal fun persistProgressIfDue() : Unit = clockKeeper.persistProgressIfDue()
+
 
     internal fun updateState(block: (PlaybackState) -> PlaybackState) {
         alive() ?: return
