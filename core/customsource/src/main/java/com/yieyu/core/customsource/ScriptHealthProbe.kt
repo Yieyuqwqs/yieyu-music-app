@@ -241,6 +241,7 @@ class ScriptHealthProber(
                 remainingMs = minOf(remainingMs, CALL_TIMEOUT_MS),
                 // 返回直链口径与 validateReturnedUrl 一致放行明文；摘基础守卫对齐真实拉流
                 allowCleartext = { true },
+                allowPrivateNetwork = { true },
                 detachCleartextGuard = true,
             )
             val outcome = try {

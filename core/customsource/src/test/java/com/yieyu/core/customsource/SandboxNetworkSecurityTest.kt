@@ -320,7 +320,7 @@ class SandboxNetworkSecurityTest {
                 respond(chain.request())
             }
             .build()
-        val http = OkHttpSandboxExecutor(client) { false }
+        val http = OkHttpSandboxExecutor(client, allowCleartext = { false })
         val job = async(Dispatchers.Default) {
             http.execute(SandboxRequest(url = "https://api.example.com/slow"))
         }
