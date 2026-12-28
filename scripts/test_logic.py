@@ -5435,7 +5435,7 @@ class BatchBAppSearchUiNativeGuardTest(unittest.TestCase):
             self.assertNotIn("已经在下载队列", joined[name], name)
             self.assertIn("DownloadQueueMessage.", joined[name], name)
         # 主题色板表驱动：darkText 只判一次
-        self.assertEqual(joined["ThemeTokens.kt"].count("if (darkText)"), 1)
+        self.assertEqual(joined["ThemeTokens.kt"].count("listOf(LightTextPalette, DarkTextPalette)[darkText.asBit()]"), 1)
         # 搜索分页合并唯一实现：page<=1 只判一次
         self.assertEqual(joined["SearchReducer.kt"].count("page <= 1"), 1)
         self.assertIn("fun <T> mergePage(", joined["SearchReducer.kt"])
