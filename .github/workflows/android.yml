@@ -449,26 +449,6 @@ jobs:
             audit-first/audit-report.txt
 
 
-      # 两包漂移验证（夜雨拍板）：同代码换种子再出一包，反编译对比全漂移才发。
-      - name: ⑤ 异种子第二包（drift 验证专用，不发布）
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
-          GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
-          OBFUSCATION_SEED: drift-check-${{ github.sha }}
-          VERSION_CODE: ${{ github.run_number }}
-        run: ./gradlew :app:assembleRelease -PdriftArm64Only=true --stacktrace
-
-      - name: ⑤b 两包反编译漂移对比（硬门禁）
-        run: |
-          set -e
-          python3 scripts/audit_apk.py compare \
-            audit-first/app-arm64-v8a-release.apk audit-first/mapping.txt \
-            app/build/outputs/apk/release/app-arm64-v8a-release.apk \
-            app/build/outputs/mapping/release/mapping.txt
-
   # 直出 APK 附件（夜雨拍板：资产列表直接是 .apk、没有 .zip）：
   # release 四包直挂滚动 prerelease「ci-latest」，同名 --clobber 覆盖，永远只有最新一批、不堆旧包。
   # jadx 反编译抽样独立 job：OOM/超时不拖死出包（dex 审计硬门禁已在 release 内）。
@@ -499,9 +479,135 @@ jobs:
           echo "原始包名目录残留: $(find audit-jadx -type d -path '*com/yieyu*' | wc -l)"
           ls audit-jadx/sources 2>/dev/null | head -20
 
+  # 两包漂移验证（夜雨拍板硬门禁，并行轮拆独立 job）：与 release 同时跑异种子第二包，
+  # 只出 arm64（对比只看 arm64）；mapping 只传密文，明文不进 artifact。
+  drift:
+    needs: [formal]
+    if: always() && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: 缓存 Steam Audio SDK
+        id: steamaudio-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .steamaudio
+            core/native/src/main/cpp/include
+            core/native/src/main/jniLibs
+          key: steamaudio-4-8-1-4a0aa5ec-v2
+      - name: 取 Steam Audio SDK（缓存命中跳过）
+        if: steps.steamaudio-cache.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-steamaudio.sh
+      - name: 缓存混响 IR
+        id: ir-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/ir
+          key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
+      - name: 取混响 IR（缓存命中跳过）
+        if: steps.ir-cache.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-ir.sh
+      - name: 恢复签名 keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yieyu-signing-keystore-v1
+      - name: 构建环境
+        id: setup
+        uses: ./.github/actions/setup
+        with:
+          cache-scope: release
+      - name: 注入正式签名（未配置则 debug 兜底）
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          REQUIRE_RELEASE_SIGNING: ${{ vars.REQUIRE_RELEASE_SIGNING }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          elif [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 KEYSTORE_BASE64"
+            exit 1
+          fi
+      - name: 注入默认 API 地址
+        env:
+          BASE_URL: ${{ secrets.MUSIC_API_BASE_URL }}
+        run: |
+          if [ -n "$BASE_URL" ]; then
+            echo "musicApiBaseUrl=$BASE_URL" >> gradle.properties
+          fi
+      - name: ⑤ 异种子第二包（drift 验证专用，不发布，只出 arm64）
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
+          OBFUSCATION_SEED: drift-check-${{ github.sha }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew :app:assembleRelease -PdriftArm64Only=true --stacktrace
+      - name: 加密漂移包 mapping（明文不进 artifact）
+        run: |
+          mkdir -p drift-out
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk drift-out/drift-arm64.apk
+          OBFUSCATION_SEED="drift-check-${{ github.sha }}" OBFUSCATION_COMMIT="${{ github.sha }}" \
+            python3 scripts/mapping_archive.py encrypt \
+            app/build/outputs/mapping/release/mapping.txt drift-out/drift-mapping.txt.enc
+      - name: 上传漂移包（对比专用）
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-drift-package
+          retention-days: 3
+          if-no-files-found: error
+          path: drift-out/
+
+  # 漂移对比硬门禁：两包 mapping 密文在 runner 内解密对比，明文不出 runner。
+  drift-compare:
+    needs: [release, drift]
+    if: always() && needs.release.result == 'success' && needs.drift.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取 release arm64 包
+        uses: actions/download-artifact@v8
+        with:
+          pattern: app-arm64-v8a-release.apk
+          merge-multiple: true
+          path: first
+      - name: 取 release mapping 密文
+        uses: actions/download-artifact@v4
+        with:
+          name: yieyu-release-mapping-enc-${{ github.run_number }}
+          path: first-enc
+      - name: 取漂移包
+        uses: actions/download-artifact@v4
+        with:
+          name: yieyu-drift-package
+          path: drift-out
+      - name: ⑤b 两包反编译漂移对比（硬门禁）
+        env:
+          OBFUSCATION_SEED: ${{ secrets.OBFUSCATION_SEED }}
+        run: |
+          set -e
+          OBFUSCATION_COMMIT="${{ github.sha }}" python3 scripts/mapping_archive.py decrypt \
+            first-enc/mapping.txt.enc first/mapping.txt
+          OBFUSCATION_SEED="drift-check-${{ github.sha }}" OBFUSCATION_COMMIT="${{ github.sha }}" \
+            python3 scripts/mapping_archive.py decrypt \
+            drift-out/drift-mapping.txt.enc drift-out/mapping.txt
+          python3 scripts/audit_apk.py compare \
+            first/app-arm64-v8a-release.apk first/mapping.txt \
+            drift-out/drift-arm64.apk drift-out/mapping.txt
+
   publish-ci-apk:
-    needs: [compile, release]
-    if: always() && needs.compile.result == 'success' && needs.release.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [compile, release, drift-compare]
+    if: always() && needs.compile.result == 'success' && needs.release.result == 'success' && needs.drift-compare.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
