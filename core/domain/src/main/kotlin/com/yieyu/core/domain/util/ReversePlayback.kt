@@ -6,9 +6,9 @@ object ReversePlaybackLogic {
 
     /** 原曲位置 → 反转文件位置（切入倒放时保内容点） */
     fun toReversedPositionMs(originalPositionMs: Long, durationMs: Long): Long {
-        if (durationMs <= 0L) return 0L
-        return (durationMs - originalPositionMs.coerceIn(0L, durationMs))
-            .coerceIn(0L, durationMs)
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        return (safeDuration - originalPositionMs.coerceIn(0L, safeDuration))
+            .coerceIn(0L, safeDuration)
     }
 
     /** 反转文件位置 → 原曲位置（退出倒放 / 界面标注用），与上式互逆 */

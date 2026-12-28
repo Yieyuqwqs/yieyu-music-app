@@ -23,11 +23,7 @@ data class LyricCalibration(
 
     /** 第 [index] 行的总偏移（整体 + 逐行；指纹对不上时逐行不算） */
     fun offsetFor(index: Int, totalLines: Int): Long =
-        globalOffsetMs + if (lineCount == totalLines) {
-            lineOffsetsMs[index] ?: 0L
-        } else {
-            0L
-        }
+        globalOffsetMs + ((lineOffsetsMs[index] ?: 0L).takeIf { lineCount == totalLines } ?: 0L)
 
     /** 把校准套到一份原始歌词上，返回新歌词（原歌词不动，校准工具还要拿原始时间显示）。行与逐字用同一偏移，逐字相对行的时间不变；
      * 时间钳到 >= 0 并保持行序单调不减，`lineAt` 的二分/顺序假设不破。 */
@@ -47,15 +43,11 @@ data class LyricCalibration(
                 val applied = shifted - line.timeMs
                 line.copy(
                     timeMs = shifted,
-                    words = if (applied == 0L) {
-                        line.words
-                    } else {
+                    words = applied.takeIf { it != 0L }?.let { shift ->
                         line.words.map { word ->
-                            word.copy(
-                                startMs = (word.startMs + applied).coerceAtLeast(0L),
-                            )
+                            word.copy(startMs = (word.startMs + shift).coerceAtLeast(0L))
                         }
-                    },
+                    } ?: line.words,
                 )
             }
         }

@@ -542,14 +542,11 @@ data class ThemeSettings(
     fun requiredScrimAlpha(): Float {
         val worst = listOf(backgroundLuminanceHigh, backgroundLuminanceLow)[effectiveDarkText.asBit()]
             ?: return 0f
-        return if (effectiveDarkText) {
-            // 白色遮罩把暗区抬到 TARGET_LIGHT_LUMINANCE 以上
-            ((TARGET_LIGHT_LUMINANCE - worst) / (1f - worst)).coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA)
-        } else {
-            // 黑色遮罩把亮区压到 TARGET_DARK_LUMINANCE 以下
-            ((worst - TARGET_DARK_LUMINANCE) / worst.coerceAtLeast(0.001f))
-                .coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA)
-        }
+        // 深字白色遮罩抬暗区，浅字黑色遮罩压亮区；lambda 表选只算选中分支
+        return listOf(
+            { ((worst - TARGET_DARK_LUMINANCE) / worst.coerceAtLeast(0.001f)).coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA) },
+            { ((TARGET_LIGHT_LUMINANCE - worst) / (1f - worst)).coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA) },
+        )[effectiveDarkText.asBit()]()
     }
 
     /** 把所有数值钳进合法范围；读旧数据 / 外部输入后必过一遍 */

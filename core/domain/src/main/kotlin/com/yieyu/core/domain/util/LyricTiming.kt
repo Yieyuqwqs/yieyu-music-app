@@ -21,8 +21,9 @@ object LyricTiming {
     /** 第 [charIndex] 个字符（共 [charCount] 个）的点亮进度 0..1。字块进度均匀摊到每个字符上，
      * 字符之间是连续的，不是整字一跳。 */
     fun charProgress(wordProgress: Float, charIndex: Int, charCount: Int): Float {
-        if (charCount <= 0) return wordProgress.coerceIn(0f, 1f)
-        return (wordProgress.coerceIn(0f, 1f) * charCount - charIndex).coerceIn(0f, 1f)
+        return charCount.takeIf { it > 0 }
+            ?.let { (wordProgress.coerceIn(0f, 1f) * it - charIndex).coerceIn(0f, 1f) }
+            ?: wordProgress.coerceIn(0f, 1f)
     }
 
     /** 间奏判定：距下一行还有这么久、且当前行已唱完，就该显示呼吸点 */
@@ -52,9 +53,7 @@ object LyricTiming {
         falloff: Float,
         distanceLines: Int = DEFAULT_DEPTH_BLUR_DISTANCE_LINES,
     ): Float {
-        if (distance <= 0) return 0f
         val max = maxDp.finiteOr(0f).coerceAtLeast(0f)
-        if (max == 0f) return 0f
         val f = falloff.finiteOr(DEFAULT_DEPTH_BLUR_FALLOFF)
             .coerceIn(MIN_DEPTH_BLUR_FALLOFF, 1f)
         val cap = distanceLines.coerceAtLeast(1)

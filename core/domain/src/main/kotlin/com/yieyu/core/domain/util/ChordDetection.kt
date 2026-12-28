@@ -111,7 +111,7 @@ class ChordTracker(
             pending = null
             pendingCount = 0
             unknownCount++
-            if (unknownCount >= unknownConfirmations) current = null
+            current = current.takeIf { unknownCount < unknownConfirmations }
             return current
         }
         unknownCount = 0
@@ -126,15 +126,11 @@ class ChordTracker(
             pendingCount = 0
             return current
         }
-        if (pending?.rootPc == estimate.rootPc &&
+        val samePending = pending?.rootPc == estimate.rootPc &&
             pending?.quality == estimate.quality
-        ) {
-            pendingCount++
-        } else {
-            pending = estimate
-            pendingCount = 1
-        }
-        if (pendingCount >= confirmations || shown == null) {
+        pendingCount = listOf(1, pendingCount + 1)[samePending.asBit()]
+        pending = listOf(estimate, pending)[samePending.asBit()]
+        (pendingCount >= confirmations || shown == null).takeIf { it }?.let {
             current = estimate
             pending = null
             pendingCount = 0

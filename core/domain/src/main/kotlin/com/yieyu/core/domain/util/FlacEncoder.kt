@@ -67,7 +67,7 @@ class FlacEncoder(
             blockFrames += take
             offset += take
             remaining -= take
-            if (blockFrames == BLOCK_SIZE) flushBlock()
+            blockFrames.takeIf { it == BLOCK_SIZE }?.let { flushBlock() }
         }
     }
 
@@ -143,7 +143,7 @@ class FlacEncoder(
                 // 声道分配（独立声道 = 声道数-1）/ 位深码 4 = 16bit / 保留 0
                 out += (((channels - 1) shl 4) or (4 shl 1)).toByte()
                 out += codedNumber(frameNumber).toList()
-                if (blockCode == 7) {
+                blockCode.takeIf { it == 7 }?.let {
                     out += ((frames - 1) ushr 8).toByte()
                     out += (frames - 1).toByte()
                 }
@@ -289,7 +289,7 @@ class FlacEncoder(
             for (i in count - 1 downTo 0) {
                 accumulator = (accumulator shl 1) or ((value ushr i) and 1)
                 bits++
-                if (bits == 8) {
+                bits.takeIf { it == 8 }?.let {
                     ensure(size + 1)
                     bytes[size++] = accumulator.toByte()
                     accumulator = 0
@@ -306,15 +306,13 @@ class FlacEncoder(
             write(1, 1)
         }
 
-        fun alignToByte() {
-            if (bits > 0) write(0, 8 - bits)
-        }
+        fun alignToByte() = write(0, (8 - bits) % 8)
 
         fun toByteArray(): ByteArray = bytes.copyOf(size)
 
         private fun ensure(capacity: Int) {
-            if (capacity > bytes.size) {
-                bytes = bytes.copyOf(maxOf(capacity, bytes.size * 2))
+            capacity.takeIf { it > bytes.size }?.let {
+                bytes = bytes.copyOf(maxOf(it, bytes.size * 2))
             }
         }
     }

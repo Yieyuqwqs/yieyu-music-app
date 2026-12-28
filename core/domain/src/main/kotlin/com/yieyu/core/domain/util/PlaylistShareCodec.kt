@@ -230,7 +230,7 @@ object PlaylistShareCodec {
             if (value < 0) return null
             accumulator = (accumulator shl 6) or value
             bits += 6
-            if (bits >= 8) {
+            bits.takeIf { it >= 8 }?.let {
                 bits -= 8
                 out.write(accumulator shr bits and 0xFF)
             }

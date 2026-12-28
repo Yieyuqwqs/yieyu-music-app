@@ -117,7 +117,7 @@ class NoiseSynth(
         rainLow += RAIN_LOWPASS * (white - rainLow)
         // 缓慢起伏（约 0.07Hz）：雨势一阵一阵，不是一堵死墙
         swellPhase += 2.0 * PI * 0.07 / sampleRate
-        if (swellPhase > 2.0 * PI) swellPhase -= 2.0 * PI
+        swellPhase -= 2.0 * PI * (swellPhase > 2.0 * PI).asBit()
         val swell = 0.85 + 0.15 * sin(swellPhase)
         val bed = rainLow * 2.4 * swell
 
@@ -131,7 +131,7 @@ class NoiseSynth(
                 (sampleRate * (0.1 + random.nextDouble() * 0.6)).toInt()
         }
         var drop = 0.0
-        if (dropAmp > 0.001) {
+        dropAmp.takeIf { it > 0.001 }?.let {
             dropPhase += 2.0 * PI * dropFreqHz / sampleRate
             drop = sin(dropPhase) * dropAmp
             // 约 60ms 衰减到零（指数衰减，逐样本乘系数）

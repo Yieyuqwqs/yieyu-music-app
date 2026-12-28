@@ -43,9 +43,9 @@ object StemPipeline {
      * 块首上界取 totalFrames-64：再往后的块已被前一块完整覆盖。
      */
     fun chunkPlan(totalFrames: Int): List<Chunk> {
-        if (totalFrames <= 0) return emptyList()
+        val bound = maxOf(1, totalFrames - OVERLAP_FRAMES).takeIf { totalFrames > 0 } ?: 0
         return generateSequence(0) { it + CHUNK_STEP_FRAMES }
-            .takeWhile { it < maxOf(1, totalFrames - OVERLAP_FRAMES) }
+            .takeWhile { it < bound }
             .map { start -> Chunk(start, minOf(CHUNK_FRAMES, totalFrames - start)) }
             .toList()
     }

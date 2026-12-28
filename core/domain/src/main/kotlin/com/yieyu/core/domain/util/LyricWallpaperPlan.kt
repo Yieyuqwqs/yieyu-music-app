@@ -28,14 +28,9 @@ object LyricWallpaperPlan {
         var height = desiredHeightPx.takeIf { it > 0 } ?: DEFAULT_HEIGHT_PX
         // 壁纸期望尺寸通常是「两屏宽」：竖屏手机上取一半宽更贴合单屏，
         // 但系统给了就尊重系统（它知道桌面怎么滚动），只做上限钳制。
-        if (width > MAX_WIDTH_PX || height > MAX_HEIGHT_PX) {
-            val scale = minOf(
-                MAX_WIDTH_PX.toDouble() / width,
-                MAX_HEIGHT_PX.toDouble() / height,
-            )
-            width = (width * scale).toInt().coerceAtLeast(1)
-            height = (height * scale).toInt().coerceAtLeast(1)
-        }
+        val scale = minOf(1.0, MAX_WIDTH_PX.toDouble() / width, MAX_HEIGHT_PX.toDouble() / height)
+        width = (width * scale).toInt().coerceAtLeast(1)
+        height = (height * scale).toInt().coerceAtLeast(1)
         return CanvasSize(
             widthPx = width.coerceAtLeast(720),
             heightPx = height.coerceAtLeast(1280),

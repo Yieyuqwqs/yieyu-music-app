@@ -385,12 +385,10 @@ object PlaylistCoverCrop {
 
     /** BitmapFactory 采样率（2 的幂）：长边降到 target 的 2 倍以内 */
     fun sampleSize(srcWidth: Int, srcHeight: Int, targetEdge: Int): Int {
-        if (srcWidth <= 0 || srcHeight <= 0 || targetEdge <= 0) return 1
-        var sample = 1
-        while (maxOf(srcWidth, srcHeight) / (sample * 2) >= targetEdge) {
-            sample *= 2
-        }
-        return sample
+        val limit = listOf(1, maxOf(srcWidth, srcHeight) / targetEdge.coerceAtLeast(1))[
+            (srcWidth > 0 && srcHeight > 0 && targetEdge > 0).asBit()
+        ]
+        return limit.coerceAtLeast(1).takeHighestOneBit()
     }
 
     /** 正方形裁剪框：[zoom] 1 = 取满短边，越大取越小一块；[panX]/[panY] 是裁剪中心相对图片

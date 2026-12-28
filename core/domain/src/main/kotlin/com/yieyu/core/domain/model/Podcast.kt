@@ -250,7 +250,7 @@ object Id3ChapterParser {
             val frameSize = sizeOf(bytes, offset + 4, major)
             val frameStart = offset + 10
             if (frameSize < 0 || frameStart + frameSize > tagEnd) break
-            if (frameId == "CHAP") {
+            frameId.takeIf { it == "CHAP" }?.let {
                 parseChap(bytes, frameStart, frameSize, major)?.let { chapters += it }
             }
             offset = frameStart + frameSize
@@ -279,7 +279,7 @@ object Id3ChapterParser {
             val subSize = sizeOf(bytes, cursor + 4, major)
             val subStart = cursor + 10
             if (subSize < 0 || subStart + subSize > end) break
-            if (subId == "TIT2" && subSize > 1) {
+            subId.takeIf { it == "TIT2" && subSize > 1 }?.let {
                 title = decodeText(bytes, subStart, subSize)
             }
             cursor = subStart + subSize

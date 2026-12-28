@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,17 +26,17 @@ data class SongStory(
     val hasListeningData: Boolean get() = playCount > 0 || listenedMs > 0L
 
     /** 数据行文案（卡片逐行画）；无数据时只有一句如实说明 */
-    fun dataLines(): List<String> {
-        if (!hasListeningData) {
-            return listOf("还没留下收听记录", "听完这首，故事就开始了")
-        }
-        return listOfNotNull(
-            "听过 $playCount 次 · 累计 ${formatListened(listenedMs)}",
-            rankByListened?.let { "在你的歌单里排第 $it 位" },
-            "最近一次 ${formatDate(lastPlayedAtMs)}".takeIf { lastPlayedAtMs > 0L },
-            "在这首歌上留了 $noteCount 条笔记".takeIf { noteCount > 0 },
-        )
-    }
+    fun dataLines(): List<String> = listOf(
+        { listOf("还没留下收听记录", "听完这首，故事就开始了") },
+        {
+            listOfNotNull(
+                "听过 $playCount 次 · 累计 ${formatListened(listenedMs)}",
+                rankByListened?.let { "在你的歌单里排第 $it 位" },
+                "最近一次 ${formatDate(lastPlayedAtMs)}".takeIf { lastPlayedAtMs > 0L },
+                "在这首歌上留了 $noteCount 条笔记".takeIf { noteCount > 0 },
+            )
+        },
+    )[hasListeningData.asBit()]()
 
     companion object {
         fun formatListened(listenedMs: Long): String {

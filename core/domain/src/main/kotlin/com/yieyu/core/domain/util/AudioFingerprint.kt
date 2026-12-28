@@ -63,9 +63,8 @@ object AudioFingerprint {
             val bandEnergy = DoubleArray(BANDS)
             for (k in 0..FFT_SIZE / 2) {
                 val band = binBand[k]
-                if (band >= 0) {
-                    bandEnergy[band] +=
-                        re[k].toDouble() * re[k] + im[k].toDouble() * im[k]
+                band.takeIf { it >= 0 }?.let {
+                    bandEnergy[it] += re[k].toDouble() * re[k] + im[k].toDouble() * im[k]
                 }
             }
             val bandLog = DoubleArray(BANDS) { ln(bandEnergy[it] + 1e-9) }
@@ -202,9 +201,8 @@ object AudioFingerprint {
                     val tolerance = max(3_000L, max(a.durationMs, b.durationMs) / 50)
                     if (diff > tolerance) continue
                 }
-                if (similarity(a.fingerprint, b.fingerprint) >= threshold) {
-                    parent[find(i)] = find(j)
-                }
+                similarity(a.fingerprint, b.fingerprint).takeIf { it >= threshold }
+                    ?.let { parent[find(i)] = find(j) }
             }
         }
         return usable.indices
@@ -244,7 +242,7 @@ object AudioFingerprint {
                 bit = bit shr 1
             }
             j = j or bit
-            if (i < j) {
+            i.takeIf { it < j }?.let {
                 val tr = re[i]; re[i] = re[j]; re[j] = tr
                 val ti = im[i]; im[i] = im[j]; im[j] = ti
             }

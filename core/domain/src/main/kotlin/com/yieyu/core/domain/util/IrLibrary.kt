@@ -128,7 +128,7 @@ object IrLibrary {
             val decay = exp(-6.9078f * (delayMs / 1000f) / venue.rt60Seconds)
             val gain = 0.55f * decay * (1f - i.toFloat() /
                 (venue.earlyCount + 2f))
-            val sign = if (earlyRandom.nextFloat() < 0.5f) -1f else 1f
+            val sign = listOf(1f, -1f)[(earlyRandom.nextFloat() < 0.5f).asBit()]
             // 声像交替偏向两侧（墙面反射来自不同方向）
             val pan = (earlyRandom.nextFloat() * 1.6f - 0.8f)
             val leftGain = sqrt((1f - pan) / 2f)

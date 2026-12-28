@@ -57,15 +57,14 @@ class StatsSessionTracker {
         }
 
         // 同一首：先按墙钟累计（只在真的出声时）
-        val last = lastTickMs
-        if (isPlaying && last != null && nowMs > last) {
+        lastTickMs?.takeIf { isPlaying && nowMs > it }?.let { last ->
             val wallDelta = (nowMs - last).coerceAtMost(MAX_TICK_WALL_MS)
             val mediaDelta = (wallDelta * speed.coerceIn(0.25f, 4f)).toLong()
             sessionListenedMs += mediaDelta
             pendingMs += mediaDelta
         }
         lastTickMs = nowMs
-        if (durationMs > 0L) this.durationMs = durationMs
+        this.durationMs = durationMs.takeIf { it > 0L } ?: this.durationMs
 
         // 进度大幅回跳（单曲循环重播 / 拖回开头）：结算后开新的一次收听
         if (positionMs < lastPositionMs - REPLAY_JUMP_MS) {
@@ -83,12 +82,9 @@ class StatsSessionTracker {
 
         val crossed = !effectiveCounted &&
             ListeningStatsLogic.isEffectivePlay(sessionListenedMs, this.durationMs)
-        if (crossed) {
-            effectiveCounted = true
-            flushPending(flushes, effectivePlay = true)
-        } else if (pendingMs >= CHECKPOINT_MS) {
-            flushPending(flushes)
-        }
+        effectiveCounted = effectiveCounted || crossed
+        (crossed || pendingMs >= CHECKPOINT_MS).takeIf { it }
+            ?.let { flushPending(flushes, effectivePlay = crossed) }
         return flushes
     }
 

@@ -44,10 +44,11 @@ object MusicAlarmMath {
     /** 渐强音量因子 0..1：smoothstep 曲线（起步慢、中间快、收尾慢），比线性更接近人耳对响度的感受，
      * 刚响时不会「啪」地窜出来。duration<=0 = 不渐强，直接 1。 */
     fun fadeFactor(elapsedMs: Long, durationMs: Long): Float {
-        if (durationMs <= 0L) return 1f
-        // t 钳进 0..1 后 smoothstep 两端自然是 0 与 1
-        val t = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        return t * t * (3f - 2f * t)
+        return durationMs.takeIf { it > 0L }?.let { duration ->
+            // t 钳进 0..1 后 smoothstep 两端自然是 0 与 1
+            val t = (elapsedMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            t * t * (3f - 2f * t)
+        } ?: 1f
     }
 
     /** 重复掩码的人话摘要：每天 / 工作日 / 周末 / 周一三五… */

@@ -36,14 +36,11 @@ object Contrast {
      * 颜色要提亮。已达标原样返回；推到黑/白仍不达标就返回黑/白（理论极限）。 */
     fun ensureContrast(argb: Int, darkText: Boolean, minRatio: Double = AA_LARGE_TEXT): Int {
         val background = listOf(BLACK, WHITE)[darkText.asBit()]
-        var current = argb or ALPHA_OPAQUE
-        if (ratio(current, background) >= minRatio) return current
-        // 每步向黑/白混 6%，最多 40 步足够跨越整个明度区间
-        repeat(40) {
-            current = mix(current, backgroundTarget(darkText), 0.06f)
-            if (ratio(current, background) >= minRatio) return current
-        }
-        return backgroundTarget(darkText)
+        // 每步向黑/白混 6%，最多 40 步；序列首个达标色即结果
+        return generateSequence(argb or ALPHA_OPAQUE) { mix(it, backgroundTarget(darkText), 0.06f) }
+            .take(41)
+            .firstOrNull { ratio(it, background) >= minRatio }
+            ?: backgroundTarget(darkText)
     }
 
     /** 在 [argb] 上该用黑字还是白字（看哪个对比度高） */

@@ -101,9 +101,7 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
             candidatePeakMs = null
             valleyMag = Float.MAX_VALUE
         }
-        if (candidatePeakMs != null && peakStartMs == null && mag < valleyMag) {
-            valleyMag = mag
-        }
+        valleyMag = listOfNotNull(valleyMag, mag.takeIf { candidatePeakMs != null && peakStartMs == null }).min()
 
         val peakStart = peakStartMs
         if (peakStart == null) {
@@ -202,16 +200,10 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
     private fun wasQuietBefore(peakStartMs: Long): Boolean {
         val quietLevel = sensitivity.threshold * QUIET_RATIO
         val windowStart = peakStartMs - QUIET_WINDOW_MS
-        var coveredFrom = Long.MAX_VALUE
-        for ((t, mag) in history) {
-            if (t < windowStart) continue
-            if (t >= peakStartMs - QUIET_GUARD_MS) break
-            if (mag >= quietLevel) return false
-            if (t < coveredFrom) coveredFrom = t
-        }
+        val window = history.filter { (t, _) -> t in windowStart until peakStartMs - QUIET_GUARD_MS }
         // 历史至少覆盖安静窗的一大半，否则「没数据」会被误判成「安静」
-        return coveredFrom != Long.MAX_VALUE &&
-            coveredFrom <= windowStart + QUIET_WINDOW_MS / 3
+        return window.none { (_, mag) -> mag >= quietLevel } &&
+            window.minOfOrNull { (t, _) -> t }?.let { it <= windowStart + QUIET_WINDOW_MS / 3 } == true
     }
 
     private fun directionCosine(

@@ -163,8 +163,7 @@ val bf = b / 255f
 val maxC = max(rf, max(gf, bf))
 val minC = min(rf, min(gf, bf))
 val lightness = (maxC + minC) / 2f
-if (maxC == minC) return Triple(0f, 0f, lightness)
-val delta = maxC - minC
+return (maxC - minC).takeIf { it != 0f }?.let { delta ->
 val saturation = delta / ((2f - maxC - minC).takeIf { lightness > 0.5f }
 ?: (maxC + minC))
 val hue = when (maxC) {
@@ -172,7 +171,8 @@ rf -> 60f * (((gf - bf) / delta) % 6f)
 gf -> 60f * ((bf - rf) / delta + 2f)
 else -> 60f * ((rf - gf) / delta + 4f)
 }
-return Triple((hue + 360f) % 360f, saturation, lightness)
+Triple((hue + 360f) % 360f, saturation, lightness)
+} ?: Triple(0f, 0f, lightness)
 }
 
 private fun hslToRgb(h: Float, s: Float, l: Float): Triple<Int, Int, Int> {

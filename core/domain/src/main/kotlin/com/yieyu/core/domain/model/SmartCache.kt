@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+
 import com.yieyu.core.domain.repository.isLocalFile
 
 /** 智能离线缓存：常听的歌自动下到 App 缓存目录，联网解析失败时用本地文件兜底（断网也能播），
@@ -110,12 +112,12 @@ object SmartCachePolicy {
         entries: List<SmartCacheEntry>,
         limitBytes: Long,
     ): List<SmartCacheEntry> {
-        if (limitBytes <= 0L) return emptyList()
+        val effectiveLimit = listOf(Long.MAX_VALUE, limitBytes)[(limitBytes > 0L).asBit()]
         val total = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         // 状态折叠：(剩余占用, 淘汰计划)，装得下之后自然不再追加
         return entries.sortedBy { it.lastUsedAtMs }
             .fold(total to emptyList<SmartCacheEntry>()) { (remaining, plan), entry ->
-                val evict = remaining > limitBytes
+                val evict = remaining > effectiveLimit
                 val freed = entry.sizeBytes.coerceAtLeast(0L).takeIf { evict } ?: 0L
                 (remaining - freed) to (plan + listOfNotNull(entry.takeIf { evict }))
             }.second

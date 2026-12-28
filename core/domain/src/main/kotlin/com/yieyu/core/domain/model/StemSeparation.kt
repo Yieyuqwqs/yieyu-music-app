@@ -136,11 +136,8 @@ object StemSeparation {
         val inFrames = interleaved.size / channels.coerceAtLeast(1)
         val usable = fromRate > 0 && toRate > 0 && channels > 0 &&
             fromRate != toRate && inFrames > 0
-        val outFrames = if (usable) {
-            (inFrames.toLong() * toRate / fromRate).toInt()
-        } else {
-            0
-        }
+        val outFrames = (inFrames.toLong() * toRate / fromRate.coerceAtLeast(1))
+            .toInt().takeIf { usable } ?: 0
         val out = FloatArray(outFrames * channels)
         val step = fromRate.toDouble() / toRate
         for (frame in 0 until outFrames) {

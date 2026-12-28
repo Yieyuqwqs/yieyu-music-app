@@ -140,12 +140,10 @@ object TunerLogic {
 
     /** 点按测速：最近几次点按间隔的中位数 → BPM；点数不足返回 null */
     fun tapTempoBpm(tapTimesMs: List<Long>): Float? {
-        if (tapTimesMs.size < 3) return null
-        val intervals = tapTimesMs.zipWithNext { a, b -> b - a }
+        val sorted = tapTimesMs.zipWithNext { a, b -> b - a }
             .filter { it in 200L..2000L }
-        if (intervals.size < 2) return null
-        val sorted = intervals.sorted()
-        val median = sorted[sorted.size / 2].toFloat()
-        return (60_000f / median).coerceIn(30f, 300f)
+            .sorted()
+        return sorted.getOrNull(sorted.size / 2).takeIf { sorted.size >= 2 }
+            ?.let { median -> (60_000f / median.toFloat()).coerceIn(30f, 300f) }
     }
 }
