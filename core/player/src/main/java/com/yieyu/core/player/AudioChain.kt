@@ -313,11 +313,11 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
         kind: Int,
         synthId: String?,
         importedId: String?,
-    ): CustomIrSource? = with(host) {
+    ): ExoMusicPlayer.CustomIrSource? = with(host) {
         when (kind) {
             AudioEffectOptions.IR_SOURCE_SYNTH -> {
                 val venue = IrLibrary.venue(synthId) ?: return null
-                CustomIrSource(
+                ExoMusicPlayer.CustomIrSource(
                     wav = IrLibrary.synthWavBytes(venue),
                     label = venue.label,
                     dry = venue.dry,
@@ -328,7 +328,7 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
             AudioEffectOptions.IR_SOURCE_IMPORTED -> {
                 val entry = IrLibraryStore.entry(appContext, importedId) ?: return null
                 val wav = IrLibraryStore.read(appContext, importedId) ?: return null
-                CustomIrSource(
+                ExoMusicPlayer.CustomIrSource(
                     wav = wav,
                     label = entry.name,
                     dry = 1.0f,
@@ -1142,13 +1142,13 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
     }
 
     // 播客动作只认「播客模式开 + 当前本地曲」，其余一律不动作
-    internal fun podcastLocalSong(song: Song? = _state.value.currentSong): Song? = with(host) {
+    internal fun podcastLocalSong(song: Song?): Song? = with(host) {
             song?.takeIf { featureOptions.podcastMode && it.isLocalFile() }
     }
 
     fun addPodcastBookmark(note: String): Boolean = with(host) {
             alive() ?: return false
-            val song = podcastLocalSong() ?: return false
+            val song = podcastLocalSong(_state.value.currentSong) ?: return false
             val added = podcastStore.addBookmark(
                 song, exoPlayer.currentPosition.coerceAtLeast(0L), note,
             )
@@ -1164,7 +1164,7 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
 
     fun addPodcastChapter(title: String): Boolean = with(host) {
             alive() ?: return false
-            val song = podcastLocalSong() ?: return false
+            val song = podcastLocalSong(_state.value.currentSong) ?: return false
             val added = podcastStore.addChapter(
                 song,
                 exoPlayer.currentPosition.coerceAtLeast(0L),
@@ -1193,7 +1193,7 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
 
     /** 当前曲的书签/章节进状态：书签同步读存储，内嵌章节 IO 读文件头后合并 */
     internal fun refreshPodcastStateForCurrent() : Unit = with(host) {
-            val song = podcastLocalSong() ?: run {
+            val song = podcastLocalSong(_state.value.currentSong) ?: run {
                 clearPodcastStateIfShown()
                 return
             }
@@ -1261,7 +1261,7 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
             // 定时「播完本曲停」：曲尾 400ms 内暂停，不等它推进到下一首
             Unit.takeIf {
                 playing && snapshot.sleepAfterCurrent &&
-                    remaining in 0..SLEEP_END_WINDOW_MS &&
+                    remaining in 0..ExoMusicPlayer.SLEEP_END_WINDOW_MS &&
                     sleepTargetKey == songKey
             }?.let {
                 cancelSleepTimer()
@@ -1281,7 +1281,7 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
             // 无缝：曲尾 45s 内再确保一次下一首直链（防预取时直链已过期）
             Unit.takeIf {
                 featureOptions.gaplessEnabled && playing &&
-                    remaining in 0..GAPLESS_NEAR_END_MS
+                    remaining in 0..ExoMusicPlayer.GAPLESS_NEAR_END_MS
             }?.let { ensureGaplessNext() }
             analysisTicker(playing)
     }
