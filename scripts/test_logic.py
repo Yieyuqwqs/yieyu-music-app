@@ -1438,7 +1438,7 @@ class NeonKernelsTest(unittest.TestCase):
 
 
 class CiOrderTest(unittest.TestCase):
-    """CI 顺序：先审计 → 再测试 → 后出包，两个出包作业都守。"""
+    """CI 顺序（2026-12-29 并行轮）：审计→测试在 compile 跑一遍，release 与 compile 并行，publish 等两边都绿才发，门禁不缺席。"""
 
     def _job(self, src, name, next_name=None):
         start = src.index(f"\n  {name}:")
@@ -1457,14 +1457,12 @@ class CiOrderTest(unittest.TestCase):
 
     def test_release_audit_test_package_order(self):
         job = self._job(src_of(WORKFLOW_YML), "release", "native")
-        self.assertIn("needs: [compile, formal]", job)
-        audit = job.index("sh scripts/preflight.sh")
-        test = job.index("python3 scripts/test_logic.py")
-        simulate = job.index("python3 scripts/simulate.py")
+        # 并行：release 不等 compile；审计/测试/模拟只在 compile 跑一遍，release 内不重复
+        self.assertIn("needs: [formal]", job)
+        self.assertNotIn("sh scripts/preflight.sh", job)
+        self.assertNotIn("python3 scripts/test_logic.py", job)
+        self.assertNotIn("python3 scripts/simulate.py", job)
         package = job.index("assembleRelease")
-        self.assertLess(audit, test)
-        self.assertLess(test, simulate)
-        self.assertLess(simulate, package)
         # release 必须取 IR（曾漏：正式包 13 个房间全缺、预设听不出差别）
         self.assertLess(job.index("sh scripts/fetch-ir.sh"), package)
 
@@ -1502,20 +1500,20 @@ class CiOrderTest(unittest.TestCase):
             "if: github.event_name == 'push' && "
             "startsWith(github.ref, 'refs/tags/v')", gate)
         release = self._job(android, "release", "native")
-        self.assertIn("needs: [compile, formal]", release)
-        # needs 被 skipped 时默认连带 skipped；always() + result 表达式放行：
-        # compile 成功且 formal 成功或 skipped 才出包。
+        self.assertIn("needs: [formal]", release)
+        # 并行轮：release 与 compile 并行，formal 成功或 skipped 才出包；
+        # compile 审计门禁由 publish 等两边都绿把守。
         self.assertIn(
-            "if: always() && needs.compile.result == 'success' && "
-            "(needs.formal.result == 'success' || "
+            "if: always() && (needs.formal.result == 'success' || "
             "needs.formal.result == 'skipped')", release)
         publish = self._job(android, "publish-ci-apk", "native")
-        self.assertIn("needs: release", publish)
+        self.assertIn("needs: [compile, release]", publish)
         self.assertIn("contents: write", publish)
         # 发布步同样要 always() 放行：formal 在 main 上 skipped，
         # 不带 always() 会被连带 skipped、包出不来（run 602/604 实证）
         self.assertIn(
-            "if: always() && needs.release.result == 'success' && "
+            "if: always() && needs.compile.result == 'success' && "
+            "needs.release.result == 'success' && "
             "github.event_name == 'push' && "
             "github.ref == 'refs/heads/main'", publish)
 
@@ -2022,8 +2020,9 @@ class InventoryFloorTest(unittest.TestCase):
         self.assertIn("inputs.cache-scope != 'none'", setup)
         self.assertNotIn("selfcheck-cache", src)
         self.assertNotIn("audit-cache", src)
-        self.assertEqual(src.count("python3 scripts/test_logic.py"), 2)
-        self.assertEqual(src.count("sh scripts/preflight.sh"), 2)
+        # 并行轮：审计/测试只在 compile 跑一遍，publish 等两边都绿把门
+        self.assertEqual(src.count("python3 scripts/test_logic.py"), 1)
+        self.assertEqual(src.count("sh scripts/preflight.sh"), 1)
 
 class SelfGuardTest(unittest.TestCase):
     """闸门自守卫：强度只许涨、随机必须定种子、脚本零第三方依赖。"""
@@ -2861,11 +2860,12 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
     def test_rolling_prerelease_direct_apk_assets(self):
         workflow = src_of(WORKFLOW_YML)
         self.assertIn("publish-ci-apk:", workflow)
-        self.assertIn("needs: release", workflow)
-        # 只在 push main 且 release 成功时发布，PR 与正式 tag 不触发；
+        self.assertIn("needs: [compile, release]", workflow)
+        # 只在 push main 且 compile+release 都成功时发布，PR 与正式 tag 不触发；
         # always() 防 formal skipped 连带跳过发布（run 602/604 实证）
         self.assertIn(
-            "if: always() && needs.release.result == 'success' && "
+            "if: always() && needs.compile.result == 'success' && "
+            "needs.release.result == 'success' && "
             "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             workflow)
         # 滚动 prerelease：删旧重建、不堆旧包；notes 带 commit 与 run 编号，
