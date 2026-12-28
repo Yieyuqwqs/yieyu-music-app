@@ -212,11 +212,10 @@ fun AppBackground(
         videoPath?.takeIf { dynamicOn }?.let { videoPath ->
             // 全 App 共用一层：根布局只建一次，不随页面/转场重建、不参与布局
             videoWallpaperLayer(
-                videoPath = videoPath,
-                playing = dynamicPlaying,
-                jankDegradeEnabled =
-                    settings.dynamicWallpaperJankDegradeEnabled,
-                modifier = Modifier.fillMaxSize(),
+                videoPath,
+                dynamicPlaying,
+                settings.dynamicWallpaperJankDegradeEnabled,
+                Modifier.fillMaxSize(),
             )
             // scrim 叠在视频之上与静态图同一口径，文字对比度不因视频变亮而丢
             Box(
