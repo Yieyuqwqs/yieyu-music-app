@@ -114,7 +114,7 @@ class BackgroundImageStore @Inject constructor(
                         ),
                     )
                 }
-                rotated = applyExifRotationFile(rawFile, decoded)
+                rotated = applyExifRotationFile(raw, decoded)
                 val accent = extractAccent(rotated)
                 val luminance = analyzeLuminance(rotated)
                 val file = File(
