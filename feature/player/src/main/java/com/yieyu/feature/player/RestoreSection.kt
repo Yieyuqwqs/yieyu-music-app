@@ -110,7 +110,7 @@ internal fun RestoreSection(
             color = labelColor,
             modifier = Modifier.padding(top = 6.dp),
         )
-        if (state.declipEnabled || state.denoiseEnabled) {
+        (state.declipEnabled || state.denoiseEnabled).takeIf { it }?.let { _ ->
             Text(
                 text = "修复开启后音频延迟约 46ms（歌词/进度时钟不补偿，" +
                     "小于一行歌词的粒度）；两项都关后逐字节直通，" +

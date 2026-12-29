@@ -62,11 +62,9 @@ object PitchDetection {
             acc + d * d
         }
         val rms = sqrt(sumSq / samples.size).toFloat()
-        if (rms < MIN_RMS) return PitchFrame(null, 0f, rms)
-
         val minLag = (sampleRate / MAX_HZ).toInt().coerceAtLeast(2)
         val maxLag = (sampleRate / MIN_HZ).toInt().coerceAtMost(samples.size / 2)
-        if (maxLag <= minLag) return PitchFrame(null, 0f, rms)
+        if (rms < MIN_RMS || maxLag <= minLag) return PitchFrame(null, 0f, rms)
 
         // 归一化自相关：r(lag) / sqrt(E_head · E_tail)，与音量无关
         fun nsdf(lag: Int): Float {
@@ -157,9 +155,8 @@ class SingingScorer {
         val cents = frame.centsOff
         if (midi == null || cents == null) {
             // 断音超过 0.35s 后再发声视为新乐句，跳变不算抖动
-            if (atSeconds - lastVoicedAtSeconds > PHRASE_GAP_SECONDS) {
-                lastMidi = null
-            }
+            (atSeconds - lastVoicedAtSeconds > PHRASE_GAP_SECONDS)
+                .takeIf { it }?.let { lastMidi = null }
             return
         }
         voicedFrames++

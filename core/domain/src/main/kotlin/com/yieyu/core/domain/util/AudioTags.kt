@@ -387,10 +387,11 @@ object AudioTagCodec {
     private fun parseFlacBlocks(header: ByteArray): Pair<List<FlacBlock>, Int>? {
         var pos = 4
         val blocks = mutableListOf<FlacBlock>()
-        while (true) {
+        var isLast = false
+        while (!isLast) {
             if (pos + 4 > header.size) return null
             val blockHeader = header[pos].toInt() and 0xFF
-            val isLast = blockHeader and 0x80 != 0
+            isLast = blockHeader and 0x80 != 0
             val type = blockHeader and 0x7F
             val length = (header[pos + 1].toInt() and 0xFF shl 16) or
                 (header[pos + 2].toInt() and 0xFF shl 8) or
@@ -399,8 +400,7 @@ object AudioTagCodec {
             if (type == 127 || pos + 4 + length > header.size) return null
             blocks += FlacBlock(type, header.copyOfRange(pos + 4, pos + 4 + length))
             pos += 4 + length
-            if (isLast) break
-            if (blocks.size > 64) return null
+            if (!isLast && blocks.size > 64) return null
         }
         // 首块必须是 STREAMINFO，否则不是可信 FLAC 头
         return (blocks to pos).takeIf { blocks.firstOrNull()?.type == 0 }

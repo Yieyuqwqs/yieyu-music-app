@@ -235,10 +235,12 @@ class RoomIrViewModel @Inject constructor(
             val chunk = ShortArray(2048)
             var filled = 0
             var lastProgressAt = 0
-            while (filled < recordFrames && !measureCancelled) {
-                val toRead = minOf(chunk.size, recordFrames - filled)
-                val read = recorder.read(chunk, 0, toRead)
-                if (read <= 0) break
+            var read = 0
+            while (filled < recordFrames && !measureCancelled &&
+                recorder.read(
+                    chunk, 0, minOf(chunk.size, recordFrames - filled),
+                ).also { read = it } > 0
+            ) {
                 for (i in 0 until read) {
                     recorded[filled + i] = chunk[i] / 32768f
                 }

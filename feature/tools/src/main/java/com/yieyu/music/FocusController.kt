@@ -243,16 +243,14 @@ class FocusController @Inject constructor(
     private fun startTicking() {
         tickJob?.cancel()
         tickJob = scope.launch {
-            while (true) {
+            var remaining: Long
+            do {
                 val focused = focusedMsNow()
-                val remaining = (plannedMs - focused).coerceAtLeast(0L)
+                remaining = (plannedMs - focused).coerceAtLeast(0L)
                 _state.value = _state.value.copy(remainingMs = remaining)
-                if (remaining <= 0L) {
-                    finish(completed = true, restoredAfterDeath = false)
-                    break
-                }
-                delay(TICK_MS)
-            }
+                (remaining > 0L).takeIf { it }?.let { delay(TICK_MS) }
+            } while (remaining > 0L)
+            finish(completed = true, restoredAfterDeath = false)
         }
     }
 
@@ -537,43 +535,43 @@ private class NoisePlayer(private val mode: FocusSoundMode) {
         val targetGain = 0.2
 
         try {
-            while (running) {
-                if (paused) {
-                    // 噪声线程暂停等待（非主线程）：park 不占 CPU，stop 时 interrupt 唤醒
+            var written = 0
+            while (running && written >= 0) {
+                // 噪声线程暂停等待（非主线程）：park 不占 CPU，stop 时 interrupt 唤醒
+                paused.takeIf { it }?.let { _ ->
                     java.util.concurrent.locks.LockSupport.parkNanos(120_000_000L)
-                    continue
-                }
-                for (i in chunk.indices) {
-                    val white = random.nextDouble() * 2.0 - 1.0
-                    val sample = when (mode) {
-                        FocusSoundMode.PINK_NOISE -> {
-                            b0 = 0.99886 * b0 + white * 0.0555179
-                            b1 = 0.99332 * b1 + white * 0.0750759
-                            b2 = 0.96900 * b2 + white * 0.1538520
-                            b3 = 0.86650 * b3 + white * 0.3104856
-                            b4 = 0.55000 * b4 + white * 0.5329522
-                            b5 = -0.7616 * b5 - white * 0.0168980
-                            val pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362
-                            b6 = white * 0.115926
-                            pink * 0.11
+                } ?: run {
+                    for (i in chunk.indices) {
+                        val white = random.nextDouble() * 2.0 - 1.0
+                        val sample = when (mode) {
+                            FocusSoundMode.PINK_NOISE -> {
+                                b0 = 0.99886 * b0 + white * 0.0555179
+                                b1 = 0.99332 * b1 + white * 0.0750759
+                                b2 = 0.96900 * b2 + white * 0.1538520
+                                b3 = 0.86650 * b3 + white * 0.3104856
+                                b4 = 0.55000 * b4 + white * 0.5329522
+                                b5 = -0.7616 * b5 - white * 0.0168980
+                                val pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362
+                                b6 = white * 0.115926
+                                pink * 0.11
+                            }
+                            FocusSoundMode.BROWN_NOISE -> {
+                                brown = (brown + 0.02 * white) / 1.02
+                                brown * 3.5
+                            }
+                            else -> white * 0.6
                         }
-                        FocusSoundMode.BROWN_NOISE -> {
-                            brown = (brown + 0.02 * white) / 1.02
-                            brown * 3.5
-                        }
-                        else -> white * 0.6
+                        // gain 只经此式爬升且封顶 targetGain，无条件 minOf 同义
+                        gain = minOf(targetGain, gain + targetGain / (sampleRate * 1.5))
+                        chunk[i] = (sample * gain * Short.MAX_VALUE)
+                            .roundToInt()
+                            .coerceIn(-32_768, 32_767)
+                            .toShort()
                     }
-                    // gain 只经此式爬升且封顶 targetGain，无条件 minOf 同义
-                    gain = minOf(targetGain, gain + targetGain / (sampleRate * 1.5))
-                    chunk[i] = (sample * gain * Short.MAX_VALUE)
-                        .roundToInt()
-                        .coerceIn(-32_768, 32_767)
-                        .toShort()
+                    written = runCatching {
+                        audioTrack.write(chunk, 0, chunk.size)
+                    }.getOrDefault(-1)
                 }
-                val written = runCatching {
-                    audioTrack.write(chunk, 0, chunk.size)
-                }.getOrDefault(-1)
-                if (written < 0) break
             }
         } catch (_: InterruptedException) {
             // stop() 中断：正常退出

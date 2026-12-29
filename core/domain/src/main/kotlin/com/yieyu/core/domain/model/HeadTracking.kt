@@ -113,21 +113,19 @@ object HeadTrackingLogic {
         val (relX, relY) = relativePlacement(anchorX, anchorY, headYawRad, sensitivity)
             .takeIf { headTrackingEnabled } ?: (anchorX to anchorY)
         var params = SpatialPlacementLogic.params(relX, relY)
-        if (headTrackingEnabled) {
-            // 旋转不改变距离：整体电平锚定在锚点电平，只让声像比随方位走，
-            // 否则声源转到脑后会被距离增益再压一遍、转回来又涨，听感泵动。
-            val anchorParams = SpatialPlacementLogic.params(anchorX, anchorY)
-            // 手动锚点锚定其自身电平；默认正前方锚点锚定中性电平（双耳各 1），
-            // 否则锚点半径带来的距离增益会让校准点平白响一截、不再直通。
-            val anchorLevel = (anchorParams.leftGain + anchorParams.rightGain)
-                .takeIf { isManualAnchor } ?: 2f
-            val relLevel = params.leftGain + params.rightGain
-            val scale = (anchorLevel / relLevel).coerceIn(0.8f, 1.25f)
-            params = params.copy(
-                leftGain = params.leftGain * scale,
-                rightGain = params.rightGain * scale,
-            ).takeIf { relLevel > 0.001f } ?: params
-        }
+        // 旋转不改变距离：整体电平锚定在锚点电平，只让声像比随方位走，
+        // 否则声源转到脑后会被距离增益再压一遍、转回来又涨，听感泵动。
+        val anchorParams = SpatialPlacementLogic.params(anchorX, anchorY)
+        // 手动锚点锚定其自身电平；默认正前方锚点锚定中性电平（双耳各 1），
+        // 否则锚点半径带来的距离增益会让校准点平白响一截、不再直通。
+        val anchorLevel = (anchorParams.leftGain + anchorParams.rightGain)
+            .takeIf { isManualAnchor } ?: 2f
+        val relLevel = params.leftGain + params.rightGain
+        val scale = (anchorLevel / relLevel).coerceIn(0.8f, 1.25f)
+        params = params.copy(
+            leftGain = params.leftGain * scale,
+            rightGain = params.rightGain * scale,
+        ).takeIf { headTrackingEnabled && relLevel > 0.001f } ?: params
         params = params.copy(
             leftDelayMs = 0f,
             rightDelayMs = 0f,

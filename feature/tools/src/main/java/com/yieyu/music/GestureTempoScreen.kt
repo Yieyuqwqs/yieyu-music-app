@@ -88,9 +88,7 @@ fun GestureSkipPage(
 fun ShakeSkipSection(viewModel: GestureTempoViewModel) {
     val settings by viewModel.prefs.state.collectAsStateWithLifecycle()
     val shakeState by viewModel.shake.state.collectAsStateWithLifecycle()
-    if (!shakeState.sensorAvailable) {
-        return
-    }
+    shakeState.sensorAvailable.takeIf { it } ?: return
     SettingsToggleRow(
         title = "摇一摇切歌",
         hint = "握住手机左右摇动切到下一首（队列要有下一首）；默认关，关时不占用传感器",
@@ -204,7 +202,7 @@ fun AirGestureSection(viewModel: GestureTempoViewModel) {
         onDispose { viewModel.air.stop() }
     }
 
-    if (airState.cameraAvailable == false) {
+    (airState.cameraAvailable != false).takeIf { it } ?: run {
         SettingsNote("这台设备没有可用的前置摄像头，隔空手势不可用。")
         return
     }

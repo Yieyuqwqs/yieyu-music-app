@@ -117,14 +117,13 @@ import com.yieyu.core.domain.util.readBytesCapped
 
 
 internal fun openAppNotificationSettings(context: Context) {
-    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-    } else {
-        Intent(
+    val intent = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+        .takeIf { it }?.let { _ ->
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } ?: Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null),
         )
-    }
     runCatching { context.startActivity(intent) }
 }

@@ -42,7 +42,7 @@ abstract class MviViewModel<S : UiState, I : MviIntent, E : MviEffect>(
             reducer.reduce(current, intent).also { after = it }
         }
         onDispatch(intent, before, after)
-        if (shouldProcess(intent, before, after)) {
+        shouldProcess(intent, before, after).takeIf { it }?.let { _ ->
             viewModelScope.launch { process(intent) }
         }
     }

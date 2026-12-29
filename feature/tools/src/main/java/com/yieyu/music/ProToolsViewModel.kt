@@ -281,13 +281,10 @@ class ProToolsViewModel @Inject constructor(
             val frame = FloatArray(frameSize)
             val hopBuffer = ShortArray(hop)
             var filled = 0
-            while (!tunerStopRequested) {
-                val read = recorder.read(hopBuffer, 0, hop)
-                if (read <= 0) {
-                    read.takeIf { it < 0 }
-                        ?.let { tunerFailed("录音读取出错（$read）") }
-                    break
-                }
+            var read = 1
+            while (!tunerStopRequested &&
+                recorder.read(hopBuffer, 0, hop).also { read = it } > 0
+            ) {
                 System.arraycopy(frame, hop, frame, 0, frameSize - hop)
                 for (i in 0 until read) {
                     frame[frameSize - hop + i] = hopBuffer[i] / 32768f
@@ -312,6 +309,8 @@ class ProToolsViewModel @Inject constructor(
                     pitch ?: break
                 }
             }
+            read.takeIf { it < 0 }
+                ?.let { tunerFailed("录音读取出错（$read）") }
         } catch (e: Exception) {
             tunerStopRequested.takeUnless { it }
                 ?.let { tunerFailed("调音器出错：${e.message ?: "未知错误"}") }
@@ -457,9 +456,10 @@ class ProToolsViewModel @Inject constructor(
             track.play()
             val buffer = ShortArray(METRONOME_CHUNK)
             var chunks = 0
-            while (!metronomeStopRequested) {
-                val rendered = core.render(buffer, METRONOME_CHUNK)
-                if (rendered <= 0) break
+            var rendered = 0
+            while (!metronomeStopRequested &&
+                core.render(buffer, METRONOME_CHUNK).also { rendered = it } > 0
+            ) {
                 track.write(buffer, 0, rendered)
                 chunks++
                 (chunks % 2 == 0).takeIf { it }?.let { _ ->

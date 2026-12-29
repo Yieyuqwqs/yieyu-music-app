@@ -309,9 +309,11 @@ fun TagEditPage(
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         val buffer = ByteArray(AudioTagCodec.MAX_COVER_BYTES + 1)
                         var read = 0
-                        while (read < buffer.size) {
-                            val count = input.read(buffer, read, buffer.size - read)
-                            if (count < 0) break
+                        var count = 0
+                        while (read < buffer.size &&
+                            input.read(buffer, read, buffer.size - read)
+                                .also { count = it } >= 0
+                        ) {
                             read += count
                         }
                         buffer.copyOf(read)
@@ -648,7 +650,7 @@ fun TranscodePage(
             Button(
                 onClick = {
                     val src = source ?: return@Button
-                    if (src.info == null) {
+                    src.info ?: run {
                         onMessage("这个文件读不出音频信息，转码大概率失败；换个文件试试")
                         return@Button
                     }

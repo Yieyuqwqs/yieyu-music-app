@@ -209,7 +209,7 @@ fun LyricVideoDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                if (encoding) {
+                encoding.takeIf { it }?.let { _ ->
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth(),
@@ -226,7 +226,7 @@ fun LyricVideoDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                if (resultFile != null && !encoding) {
+                (resultFile != null && !encoding).takeIf { it }?.let { _ ->
                     Text(
                         text = "视频已生成，可以保存或分享",
                         style = MaterialTheme.typography.bodySmall,
@@ -243,7 +243,7 @@ fun LyricVideoDialog(
                         TextButton(onClick = { encodeJob?.cancel() }) { Text("取消编码") }
                     } ?: TextButton(onClick = onDismiss) { Text("关闭") }
                     Spacer(Modifier.weight(1f))
-                    if (resultFile != null && !encoding) {
+                    (resultFile != null && !encoding).takeIf { it }?.let { _ ->
                         TextButton(onClick = {
                             val file = resultFile ?: return@TextButton
                             scope.launch {
@@ -263,7 +263,7 @@ fun LyricVideoDialog(
                                 ).show()
                             }
                         }) { Text("分享") }
-                    } else {
+                    } ?: run {
                         Button(
                             enabled = segment != null && song != null && !encoding,
                             onClick = {

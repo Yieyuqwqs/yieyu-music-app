@@ -85,11 +85,12 @@ class BackgroundImageStore @Inject constructor(
                         BackgroundImportFailure.NO_ACCESS,
                     )
                 bitmap = decodeDownsampledFile(rawFile)
-                if (bitmap == null) {
+                val raw = rawFile
+                val decoded = bitmap ?: run {
                     // 解码器都解不了但魔数是普通图片：原图直存，
                     // 渲染侧 Coil 再试解码——普通图导入必成功
                     val head = ByteArray(16)
-                    val read = rawFile.inputStream().use { it.read(head) }
+                    val read = raw.inputStream().use { it.read(head) }
                     val format = read.takeIf { it > 0 }?.let {
                         BackgroundImageMagic.detect(head.copyOf(it))
                     } ?: return@withContext BackgroundImportResult.Failure(
@@ -100,9 +101,9 @@ class BackgroundImageStore @Inject constructor(
                         "background_${System.currentTimeMillis()}_" +
                             "${(0..Int.MAX_VALUE).random()}.${format.extension}",
                     )
-                    rawFile.renameTo(dest).takeUnless { it }?.let {
-                        rawFile.copyTo(dest, overwrite = true)
-                        rawFile.delete()
+                    raw.renameTo(dest).takeUnless { it }?.let {
+                        raw.copyTo(dest, overwrite = true)
+                        raw.delete()
                     }
                     rawFile = null
                     return@withContext BackgroundImportResult.Success(
@@ -113,7 +114,7 @@ class BackgroundImageStore @Inject constructor(
                         ),
                     )
                 }
-                rotated = applyExifRotationFile(rawFile, bitmap)
+                rotated = applyExifRotationFile(rawFile, decoded)
                 val accent = extractAccent(rotated)
                 val luminance = analyzeLuminance(rotated)
                 val file = File(

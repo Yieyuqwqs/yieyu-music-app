@@ -348,7 +348,8 @@ class DlnaCastController @Inject constructor(
         pollJob?.cancel()
         pollJob = scope.launch {
             var failures = 0
-            while (gen == generation && _state.value.isCasting) {
+            var advanced = false
+            while (gen == generation && _state.value.isCasting && !advanced) {
                 val snapshot = _state.value
                 val interval = failures
                     .takeIf { it >= DlnaQueueLogic.POLL_FAILURE_NOTICE_THRESHOLD }
@@ -359,8 +360,8 @@ class DlnaCastController @Inject constructor(
                         snapshot.remoteDurationMs,
                     )
                 delay(interval)
-                if (gen != generation) break
-                val renderer = _state.value.renderer ?: break
+                val renderer = _state.value.renderer
+                    .takeIf { gen == generation } ?: break
                 val transport = runCatching { client.transportInfo(renderer) }
                     .getOrNull()
                 if (gen != generation) break
@@ -406,10 +407,8 @@ class DlnaCastController @Inject constructor(
                             trackStartedElapsedMs,
                     ),
                 )
-                if (decision == DlnaQueueLogic.AdvanceDecision.ADVANCE) {
-                    advance(gen)
-                    break
-                }
+                advanced = decision == DlnaQueueLogic.AdvanceDecision.ADVANCE
+                advanced.takeIf { it }?.let { advance(gen) }
             }
         }
     }

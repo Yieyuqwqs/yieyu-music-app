@@ -115,14 +115,14 @@ fun SongNotesSheet(
                     ) { Text("记下") }
                 }
 
-                if (notes.isEmpty()) {
+                notes.isEmpty().takeIf { it }?.let { _ ->
                     Text(
                         text = "这首歌还没有笔记。听到想留住的那一刻，在上面写一句就好。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
-                } else {
+                } ?: run {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),

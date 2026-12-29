@@ -414,9 +414,10 @@ private fun readImportFile(
             val limit = IrLibrary.MAX_IMPORT_BYTES + 1
             val buffer = ByteArray(limit)
             var filled = 0
-            while (filled < limit) {
-                val read = input.read(buffer, filled, limit - filled)
-                if (read <= 0) break
+            var read = 0
+            while (filled < limit &&
+                input.read(buffer, filled, limit - filled).also { read = it } > 0
+            ) {
                 filled += read
             }
             buffer.copyOf(filled)

@@ -314,19 +314,14 @@ object IrLibrary {
                     blockAlign = bytes.u16(body + 12)
                     bits = bytes.u16(body + 14)
                     if (format == 0xFFFE) {
-                        // WAVEFORMATEXTENSIBLE：子格式 GUID 在偏移 24
-                        if (chunkSize < 40) {
-                            return ImportResult.Failure(
-                                ImportError.UNSUPPORTED_FORMAT,
-                            )
-                        }
+                        // WAVEFORMATEXTENSIBLE：子格式 GUID 在偏移 24；
                         // 与 wav_reader.h 逐字节同口径：body+28 起 12 字节
-                        // 须为标准 GUID 尾巴
+                        // 须为标准 GUID 尾巴（chunk 不足 40 时短路不读 GUID）
                         val guidTail = byteArrayOf(
                             0x00, 0x00, 0x10, 0x00, 0x80.toByte(), 0x00,
                             0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71,
                         )
-                        val guidOk = guidTail.indices.all { i ->
+                        val guidOk = chunkSize >= 40 && guidTail.indices.all { i ->
                             bytes[(body + 28 + i).toInt()] == guidTail[i]
                         }
                         if (!guidOk) {

@@ -538,13 +538,11 @@ fun activeLineIndex(lines: List<LyricLineUi>, positionMs: Long): Int {
     var result = -1
     while (lo <= hi) {
         val mid = (lo + hi) ushr 1
-        // 卫语句式分支：中点时间决定收哪半边
-        if (lines[mid].timeMs <= positionMs) {
-            result = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
+        // 命中位公式化收半边：hit=1 取 mid 并右移 lo，hit=0 左移 hi（无分配，逐帧调用）
+        val hit = (lines[mid].timeMs <= positionMs).compareTo(false)
+        result += (mid - result) * hit
+        lo += (mid + 1 - lo) * hit
+        hi += (mid - 1 - hi) * (1 - hit)
     }
     return result
 }

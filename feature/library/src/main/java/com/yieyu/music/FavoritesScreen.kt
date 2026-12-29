@@ -139,7 +139,7 @@ fun FavoritesPage(
             }
         }
 
-        if (sorted.isEmpty()) {
+        sorted.isEmpty().takeIf { it }?.let { _ ->
             Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text(
                     text = "还没有收藏，播放页点红心即可",
@@ -147,7 +147,7 @@ fun FavoritesPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        } else {
+        } ?: run {
             LazyColumn(
                 state = rememberRetainedLazyListState(
                     "library:favorites:all",

@@ -429,7 +429,7 @@ private fun PitchCurve(points: List<SingingScorer.CurvePoint>) {
             .height(140.dp)
             .padding(vertical = 8.dp),
     ) {
-        if (points.size < 2) return@Canvas
+        points.takeIf { it.size >= 2 } ?: return@Canvas
         val minMidi = points.minOf { it.midi } - 1f
         val maxMidi = points.maxOf { it.midi } + 1f
         val midiSpan = (maxMidi - minMidi).coerceAtLeast(4f)
@@ -467,9 +467,7 @@ private fun KaraokeBigLyric(viewModel: PracticeHearingViewModel) {
     val snapshot by viewModel.lyricSnapshot.collectAsStateWithLifecycle()
     val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
     val lines = snapshot.lyric.lines
-    if (lines.isEmpty()) {
-        return
-    }
+    lines.takeIf { it.isNotEmpty() } ?: return
     val currentIndex = lines.indexOfLast { it.timeMs <= positionMs }
     val previous = lines.getOrNull(currentIndex - 1)
     val current = lines.getOrNull(currentIndex)

@@ -211,7 +211,7 @@ private fun MiniPlayer(
                             2 -> {
                                 val shouldOpen = offsetY.floatValue < -openThreshold ||
                                     (velocity.y < -flingVelocity && offsetY.floatValue < -20.dp.toPx())
-                                if (shouldOpen) {
+                                shouldOpen.takeIf { it }?.let { _ ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     currentOnOpen()
                                 }
@@ -505,12 +505,11 @@ internal fun selectMiniLyricLine(lines: List<LyricLine>, positionMs: Long): Lyri
     var index = -1
     while (lo <= hi) {
         val mid = (lo + hi) ushr 1
-        if (lines[mid].timeMs <= positionMs) {
-            index = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
+        // 命中位公式化收半边：hit=1 取 mid 并右移 lo，hit=0 左移 hi（无分配，逐帧调用）
+        val hit = (lines[mid].timeMs <= positionMs).compareTo(false)
+        index += (mid - index) * hit
+        lo += (mid + 1 - lo) * hit
+        hi += (mid - 1 - hi) * (1 - hit)
     }
     val current = lines.getOrNull(index)?.takeIf { it.text.isNotBlank() } ?: return null
     val next = lines.getOrNull(index + 1)

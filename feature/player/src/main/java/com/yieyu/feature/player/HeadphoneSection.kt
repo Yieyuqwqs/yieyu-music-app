@@ -58,14 +58,14 @@ internal fun HeadphoneSection(
         // 目录与 native 曲线表对不上（so 不可用/缺符号）时如实说，
         // 不列型号让人选了个假的
         val catalogReady = remember { NativeHeadphoneEq.catalogMatchesNative }
-        if (!catalogReady) {
+        catalogReady.takeUnless { it }?.let { _ ->
             Text(
                 text = "校正曲线表没加载（so 不可用）：耳机校正暂时不能用，不会拿假曲线糊过去。",
                 style = hintStyle,
                 color = labelColor,
                 modifier = Modifier.padding(top = 6.dp),
             )
-        } else {
+        } ?: run {
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

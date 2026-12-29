@@ -241,9 +241,11 @@ class HiResRecorderViewModel @Inject constructor(
             val header = ByteArray(64)
             file.inputStream().use { input ->
                 var read = 0
-                while (read < header.size) {
-                    val count = input.read(header, read, header.size - read)
-                    if (count < 0) break
+                var count = 0
+                while (read < header.size &&
+                    input.read(header, read, header.size - read)
+                        .also { count = it } >= 0
+                ) {
                     read += count
                 }
             }
@@ -296,43 +298,43 @@ class HiResRecorderViewModel @Inject constructor(
                 val wavBytes = ByteArray(samples.size * 2)
                 // 代次被新会话取代（旧线程迟迟不退）时立刻收尾，不与新会话双录
                 while (!stopRequested && generation == sessionGeneration) {
-                    if (pauseRequested) {
-                        // 暂停等待（录音线程，非主线程）
+                    // 暂停等待（录音线程，非主线程）：暂停的那一轮只 park 不读，
+                    // 与原 continue 口径一致（暂停中停止不会多读一次）
+                    pauseRequested.takeIf { it }?.let { _ ->
                         java.util.concurrent.locks.LockSupport
                             .parkNanos(50_000_000L)
-                        continue
-                    }
-                    val read = recorder.read(samples, 0, samples.size)
-                    if (read < 0) {
+                    } ?: run {
+                        val read = recorder.read(samples, 0, samples.size)
                         // 暂停/停止时 stop() 会让阻塞中的 read 返回错误码，不是真失败
-                        if (pauseRequested || stopRequested ||
-                            generation != sessionGeneration
-                        ) continue
-                        throw IllegalStateException("麦克风读取失败（错误码 $read）")
-                    }
-                    if (read == 0) continue
-                    val frames = read / channels
-                    flac?.let { it.writeSamples(samples, frames) } ?: run {
-                        var offset = 0
-                        for (i in 0 until frames * channels) {
-                            val sample = samples[i]
-                            wavBytes[offset++] = sample.toByte()
-                            wavBytes[offset++] =
-                                (sample.toInt() ushr 8).toByte()
+                        (read < 0 && !pauseRequested && !stopRequested &&
+                            generation == sessionGeneration).takeIf { it }?.let { _ ->
+                            throw IllegalStateException("麦克风读取失败（错误码 $read）")
                         }
-                        sink.write(wavBytes, 0, frames * channels * 2)
-                    }
-                    framesWritten += frames
-                    val level = RecorderAudio.levelOf(samples, frames * channels)
-                    updateSessionState(generation) { current ->
-                        current.copy(
-                            elapsedMs = framesWritten * 1000L /
-                                RecorderAudio.SAMPLE_RATE,
-                            level = level,
-                            peakHeldDb = RecorderAudio.decayPeak(
-                                current.peakHeldDb, level.peakDb,
-                            ),
-                        )
+                        read.takeIf { it > 0 }?.let { read ->
+                            val frames = read / channels
+                            flac?.let { it.writeSamples(samples, frames) } ?: run {
+                                var offset = 0
+                                for (i in 0 until frames * channels) {
+                                    val sample = samples[i]
+                                    wavBytes[offset++] = sample.toByte()
+                                    wavBytes[offset++] =
+                                        (sample.toInt() ushr 8).toByte()
+                                }
+                                sink.write(wavBytes, 0, frames * channels * 2)
+                            }
+                            framesWritten += frames
+                            val level = RecorderAudio.levelOf(samples, frames * channels)
+                            updateSessionState(generation) { current ->
+                                current.copy(
+                                    elapsedMs = framesWritten * 1000L /
+                                        RecorderAudio.SAMPLE_RATE,
+                                    level = level,
+                                    peakHeldDb = RecorderAudio.decayPeak(
+                                        current.peakHeldDb, level.peakDb,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
                 flac?.finish()

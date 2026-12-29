@@ -305,7 +305,7 @@ private fun TimelinePage(viewModel: LibraryExtrasViewModel) {
     val events = remember(library.recents, stats) {
         TimelineReplay.events(library.recents, stats)
     }
-    if (events.isEmpty()) {
+    events.isEmpty().takeIf { it }?.let { _ ->
         VisualEmptyHint("还没有播放记录。听几首歌再回来，这里会长出一条时间线。")
         return
     }
@@ -716,8 +716,7 @@ private fun MoodDayCell(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val dayStart = cell.dayStartMs
-    if (dayStart == null) {
+    val dayStart = cell.dayStartMs ?: run {
         Spacer(modifier.aspectRatio(0.9f))
         return
     }

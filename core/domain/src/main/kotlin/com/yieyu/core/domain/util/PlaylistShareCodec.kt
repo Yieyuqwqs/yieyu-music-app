@@ -148,10 +148,11 @@ object PlaylistShareCodec {
             deflater.finish()
             val out = ByteArrayOutputStream(bytes.size / 2 + 64)
             val buffer = ByteArray(8192)
-            while (!deflater.finished()) {
-                val count = deflater.deflate(buffer)
-                if (count <= 0) break
+            var count = deflater.deflate(buffer)
+            while (count > 0) {
                 out.write(buffer, 0, count)
+                count = deflater.finished().takeIf { !it }
+                    ?.let { deflater.deflate(buffer) } ?: 0
             }
             out.toByteArray()
         } finally {
@@ -165,16 +166,18 @@ object PlaylistShareCodec {
             inflater.setInput(bytes)
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
-            while (!inflater.finished()) {
-                val count = inflater.inflate(buffer)
-                if (count <= 0) {
-                    // 需要更多输入却没有了 = 数据截断；字典引用同理拒绝
-                    if (inflater.needsInput() || inflater.needsDictionary()) return null
-                    break
-                }
+            var count = inflater.inflate(buffer)
+            while (count > 0) {
                 out.write(buffer, 0, count)
                 // 解压炸弹防御：分享码不该解出几十 MB
                 if (out.size() > MAX_INFLATED_BYTES) return null
+                count = inflater.finished().takeIf { !it }
+                    ?.let { inflater.inflate(buffer) } ?: 0
+            }
+            // 需要更多输入却没有了 = 数据截断；字典引用同理拒绝
+            // （正常 finished 退出时两项皆 false，不误拒）
+            if (count <= 0 && (inflater.needsInput() || inflater.needsDictionary())) {
+                return null
             }
             out.toByteArray().takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
@@ -220,14 +223,13 @@ object PlaylistShareCodec {
     }
 
     private fun base64UrlDecode(text: String): ByteArray? {
-        // 无填充 base64 长度 mod 4 == 1 是不可能的形态，直接拒绝
-        if (text.length % 4 == 1) return null
+        // 无填充 base64 长度 mod 4 == 1 是不可能的形态；含表外字符同理直接拒绝
+        if (text.length % 4 == 1 || text.any { it !in ALPHABET }) return null
         val out = ByteArrayOutputStream(text.length * 3 / 4 + 3)
         var accumulator = 0
         var bits = 0
         for (char in text) {
             val value = ALPHABET.indexOf(char)
-            if (value < 0) return null
             accumulator = (accumulator shl 6) or value
             bits += 6
             bits.takeIf { it >= 8 }?.let {

@@ -338,9 +338,7 @@ private fun FocusSection(viewModel: FocusAndStatsViewModel) {
 @Composable
 private fun TapSkipSection(viewModel: FocusAndStatsViewModel) {
     val tapState by viewModel.tapSkip.state.collectAsStateWithLifecycle()
-    if (!tapState.sensorAvailable) {
-        return
-    }
+    tapState.sensorAvailable.takeIf { it } ?: return
     SettingsToggleRow(
         title = "双敲切歌",
         hint = "双敲手机背面切到下一首（队列要有下一首）；默认关，关时不占用传感器",
@@ -412,14 +410,14 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
                 padHeightPx = it.height.coerceAtLeast(1)
             }
             .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
+                enabled.takeUnless { it }?.let { _ -> return@pointerInput }
                 detectTapGestures { offset ->
                     val (nx, ny) = positionFromOffset(offset)
                     viewModel.player.setSpatialPlacement(enabled, nx, ny)
                 }
             }
             .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
+                enabled.takeUnless { it }?.let { _ -> return@pointerInput }
                 detectDragGestures(
                     onDrag = { change, _ ->
                         change.consume()
@@ -550,7 +548,7 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
 private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
     val playerState by viewModel.player.state.collectAsStateWithLifecycle()
     SettingsSectionTitle("头部追踪空间音频")
-    if (!playerState.headTrackingAvailable) {
+    playerState.headTrackingAvailable.takeUnless { it }?.let { _ ->
         SettingsUnavailableRow(
             "头部追踪",
             "这台设备没有 rotation vector 传感器（陀螺融合姿态），" +

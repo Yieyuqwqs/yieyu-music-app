@@ -157,7 +157,7 @@ class DownloadManager @Inject constructor(
                 )
             }
         }
-        if (added == 0) return 0
+        added.takeUnless { it == 0 } ?: return 0
         store.saveTasks(_tasks.value)
         ensureWorker()
         return added
@@ -366,9 +366,9 @@ class DownloadManager @Inject constructor(
                 directError?.let { "直连：$it；网关：$gatewayError" } ?: gatewayError,
             )
         }
-        if (!isCurrent(taskId, generation)) return
-        if (resolved.encrypted) {
-            // 加密直链下下来也是播不了的文件，如实失败而不是存一个坏文件标 DONE
+        isCurrent(taskId, generation).takeUnless { it }?.let { _ -> return }
+        // 加密直链下下来也是播不了的文件，如实失败而不是存一个坏文件标 DONE
+        resolved.encrypted.takeIf { it }?.let { _ ->
             return fail(taskId, generation, "这首歌的直链是加密的（带 ekey），下载下来也无法播放")
         }
 
@@ -424,7 +424,8 @@ class DownloadManager @Inject constructor(
 
         // 文件已经完整在目录里（上次下完但状态没存上）：直接标完成，别再发 Range 撞 416
         val knownTotal = _tasks.value.firstOrNull { it.id == taskId }?.totalBytes ?: 0L
-        if (!restartFromZero && existing > 0L && knownTotal > 0L && existing >= knownTotal) {
+        (!restartFromZero && existing > 0L && knownTotal > 0L &&
+            existing >= knownTotal).takeIf { it }?.let { _ ->
             markDone(taskId, generation, existing, knownTotal, fileName, resolved)
             return Outcome.DONE
         }
@@ -455,18 +456,20 @@ class DownloadManager @Inject constructor(
         }
 
         response.use { res ->
-            if (res.code == 416 && existing > 0L) {
-                // Range 超出文件长度 = 本地这份已经是全量
+            // Range 超出文件长度 = 本地这份已经是全量
+            (res.code == 416 && existing > 0L).takeIf { it }?.let { _ ->
                 markDone(taskId, generation, existing, maxOf(knownTotal, existing), fileName, resolved)
                 return Outcome.DONE
             }
-            if (!res.isSuccessful) {
-                if (hasFallback && res.code in FALLBACK_HTTP_CODES) return Outcome.RETRY_FALLBACK
+            res.isSuccessful.takeUnless { it }?.let { _ ->
+                (hasFallback && res.code in FALLBACK_HTTP_CODES)
+                    .takeIf { it }?.let { _ -> return Outcome.RETRY_FALLBACK }
                 fail(taskId, generation, "下载失败：HTTP ${res.code}")
                 return Outcome.FAILED
             }
             // 暂停/删除可能发生在解析和建连期间：打开文件（会截断）之前再确认一次
-            if (!isCurrent(taskId, generation)) return Outcome.ABORTED
+            isCurrent(taskId, generation).takeUnless { it }
+                ?.let { _ -> return Outcome.ABORTED }
 
             val contentType = res.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
             contentType?.takeIf { it in NON_AUDIO_TYPES }?.let {
@@ -499,7 +502,7 @@ class DownloadManager @Inject constructor(
                         )
                         Outcome.FAILED
                     }
-            if (sink.startOffset != startOffset) {
+            (sink.startOffset != startOffset).takeIf { it }?.let { _ ->
                 sink.output.close()
                 fail(taskId, generation, "本地文件大小已变化（期望 $startOffset，实际 ${sink.startOffset}），请重试")
                 return Outcome.FAILED
@@ -530,12 +533,13 @@ class DownloadManager @Inject constructor(
                 body.byteStream().use { input ->
                     sink.output.use { output ->
                         val buffer = ByteArray(BUFFER_SIZE)
-                        while (true) {
-                            // 每块都确认一次代次：暂停/删除要能立刻生效，
-                            // 且旧循环不能在新一轮开始后继续写。
-                            if (!isCurrent(taskId, generation)) return Outcome.ABORTED
-                            val read = input.read(buffer)
-                            if (read <= 0) break
+                        var read = 0
+                        // 每块都确认一次代次：暂停/删除要能立刻生效，
+                        // 且旧循环不能在新一轮开始后继续写（代次与读完两道 break 吸收进 while；
+                        // 代次失效退出后由下方 isCurrent 护栏回 ABORTED，已写部分保留口径不变）
+                        while (isCurrent(taskId, generation) &&
+                            input.read(buffer).also { read = it } > 0
+                        ) {
                             output.write(buffer, 0, read)
                             written += read
                             lastUi = checkpoint(written, lastUi, UI_STEP) {

@@ -207,7 +207,7 @@ internal fun PodcastSection(
             modifier = Modifier.padding(top = 4.dp),
         )
 
-        if (!isLocal) {
+        isLocal.takeUnless { it }?.let { _ ->
             Text(
                 text = "当前是在线流：跳过静音与倍速可用，进度记忆/书签/章节" +
                     "要本地文件或先下载这集才有。",
@@ -225,14 +225,14 @@ internal fun PodcastSection(
             style = labelStyle, color = labelColor,
             modifier = Modifier.padding(top = 16.dp),
         )
-        if (state.podcastChapters.isEmpty()) {
+        state.podcastChapters.isEmpty().takeIf { it }?.let { _ ->
             Text(
                 text = "这个文件没有内嵌章节（MP3 的 ID3 章节会自动读出）。" +
                     "可以在当前进度手动加章节，下次打开还在。",
                 style = hintStyle, color = labelColor,
                 modifier = Modifier.padding(top = 4.dp),
             )
-        } else {
+        } ?: run {
             val currentIndex = PodcastLogic.chapterIndexAt(
                 state.podcastChapters, positionMs,
             )
@@ -264,7 +264,7 @@ internal fun PodcastSection(
                         )[(index == currentIndex).compareTo(false)],
                         modifier = Modifier.weight(1f),
                     )
-                    if (!chapter.embedded) {
+                    chapter.embedded.takeUnless { it }?.let { _ ->
                         TextButton(
                             onClick = {
                                 onIntent(

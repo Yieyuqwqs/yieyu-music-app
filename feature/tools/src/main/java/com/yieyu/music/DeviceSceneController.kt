@@ -284,13 +284,10 @@ class DeviceSceneController @Inject constructor(
             ?.takeIf { it.isNotEmpty() }
         // 蓝牙地址 API 28+ 才有；系统可能给空/匿名地址，
         // 那时退回设备名做标识（同名共用档案，界面标注），不编造
-        val address = if (kind == OutputKind.BLUETOOTH &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        ) {
+        val address = (kind == OutputKind.BLUETOOTH &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P).takeIf { it }?.let { _ ->
             runCatching { picked.address?.trim() }.getOrNull()
                 ?.takeIf { it.isNotEmpty() && it != "02:00:00:00:00:00" }
-        } else {
-            null
         }
         return CurrentOutput(
             name = productName ?: defaultNameOf(picked.type),

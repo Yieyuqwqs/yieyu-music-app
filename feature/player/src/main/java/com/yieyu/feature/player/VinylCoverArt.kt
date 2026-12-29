@@ -137,7 +137,7 @@ fun VinylCoverArt(
                 .background(Color(0xFF0A0A0C)),
             contentAlignment = Alignment.Center,
         ) {
-            if (vinylDecor) Canvas(Modifier.fillMaxSize()) {
+            vinylDecor.takeIf { it }?.let { _ -> Canvas(Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension / 2f
                 // 盘面底：中心微亮的径向渐变，不是一块死黑
@@ -188,8 +188,8 @@ fun VinylCoverArt(
                     size = arcSize,
                     style = Stroke(width = radius * 0.16f, cap = StrokeCap.Round),
                 )
-            }
-            if (vinylDecor) {
+            } }
+            vinylDecor.takeIf { it }?.let { _ ->
                 // 中心唱片标：封面裁圆（98/228 盘径）
                 CoverImage(
                     model = song?.coverUrl,
@@ -207,7 +207,7 @@ fun VinylCoverArt(
                         .background(Color(0xFFE8E8EC))
                         .border(1.dp, Color.Black.copy(alpha = 0.35f), CircleShape),
                 )
-            } else {
+            } ?: run {
                 // 大图形态：封面整圆铺满，旋转即截图里的效果
                 CoverImage(
                     model = song?.coverUrl,
@@ -220,7 +220,7 @@ fun VinylCoverArt(
 
         // 唱针：整层绕右上支点旋转；几何按 252 盒子坐标系标定，
         // Canvas 内按实际盒宽等比缩放，任意尺寸都成立
-        if (vinylDecor) Canvas(
+        vinylDecor.takeIf { it }?.let { _ -> Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -257,7 +257,7 @@ fun VinylCoverArt(
             drawCircle(metal.copy(alpha = 0.8f), radius = 13f * dp, center = pivot,
                 style = Stroke(width = 1.5f * dp))
             drawCircle(metal, radius = 4f * dp, center = pivot)
-        }
+        } }
     }
 }
 

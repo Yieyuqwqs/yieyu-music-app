@@ -372,7 +372,7 @@ private fun EmotionCurveCanvas(
                 }
             },
     ) {
-        if (intensity.size < 2) return@Canvas
+        intensity.takeIf { it.size >= 2 } ?: return@Canvas
         val width = size.width
         val height = size.height
         // 网格：强度 0.5 参考线
@@ -1241,7 +1241,7 @@ private fun AnalyzerMetric(label: String, value: String) {
 private fun SpectrumBars(bins: FloatArray) {
     val primary = MaterialTheme.colorScheme.primary
     Canvas(Modifier.fillMaxWidth().height(140.dp)) {
-        if (bins.isEmpty()) return@Canvas
+        bins.takeIf { it.isNotEmpty() } ?: return@Canvas
         val barCount = minOf(bins.size, 64)
         val barWidth = size.width / barCount
         for (i in 0 until barCount) {

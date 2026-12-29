@@ -391,7 +391,7 @@ internal fun AudioSection(
                 ),
             ),
         )
-        if (state.irSourceKind != 0) {
+        (state.irSourceKind != 0).takeIf { it }?.let { _ ->
             Text(
                 text = "当前 IR：" + (state.irLabel ?: "自定义") +
                     listOf("（用户导入）", "（合成场馆，模型生成非实测采样）")
@@ -802,7 +802,8 @@ internal fun PlaybackToolsSection(
             onClick = { onIntent(PlayerIntent.SleepTimerSet(null, true)) },
             label = { Text("播完本曲") },
         )
-        if (state.sleepRemainingMs != null || state.sleepAfterCurrent) {
+        (state.sleepRemainingMs != null || state.sleepAfterCurrent)
+            .takeIf { it }?.let { _ ->
             CapsuleChip(
                 selected = false,
                 onClick = { onIntent(PlayerIntent.SleepTimerCancelled) },

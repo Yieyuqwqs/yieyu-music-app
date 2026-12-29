@@ -203,7 +203,7 @@ fun PlaylistRoute(
             }
         }
 
-        if (playlist.songs.isEmpty()) {
+        playlist.songs.isEmpty().takeIf { it }?.let { _ ->
             Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text(
                     text = "空歌单：在「最近播放」里点右侧图标加歌",
@@ -211,7 +211,7 @@ fun PlaylistRoute(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        } else {
+        } ?: run {
             selecting.takeUnless { it }?.let {
                 Row(
                     modifier = Modifier

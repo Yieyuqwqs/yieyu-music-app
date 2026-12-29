@@ -217,7 +217,7 @@ internal fun PlayerOverlays(
                             title = "加入歌单",
                             onClose = { overlays.playlistTarget = null },
                         )
-                        if (state.playlists.isEmpty()) {
+                        state.playlists.isEmpty().takeIf { it }?.let { _ ->
                             Text(
                                 text = "还没有自建歌单，先新建一个",
                                 style = MaterialTheme.typography.bodyMedium,

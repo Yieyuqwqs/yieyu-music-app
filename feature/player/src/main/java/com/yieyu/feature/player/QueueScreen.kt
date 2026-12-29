@@ -272,7 +272,7 @@ fun QueueScreen(
         }
     }
 
-    if (showClearConfirm) {
+    showClearConfirm.takeIf { it }?.let { _ ->
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空队列？") },
@@ -325,7 +325,7 @@ private fun QueueRow(
     ) {
         // 左滑删除的红色底（露出多少由滑动进度决定）
         val reveal = with(density) { (-swipeOffsetX.value / 96.dp.toPx()).coerceIn(0f, 1f) }
-        if (reveal > 0f) {
+        (reveal > 0f).takeIf { it }?.let { _ ->
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -403,7 +403,7 @@ private fun QueueRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(24.dp), Alignment.Center) {
-                if (isCurrent) {
+                isCurrent.takeIf { it }?.let { _ ->
                     when {
                         // 缓冲中显示 spinner，不拿 PlayArrow 冒充
                         isBuffering -> BufferingSpinner(
@@ -424,7 +424,7 @@ private fun QueueRow(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                } else {
+                } ?: run {
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.labelMedium,

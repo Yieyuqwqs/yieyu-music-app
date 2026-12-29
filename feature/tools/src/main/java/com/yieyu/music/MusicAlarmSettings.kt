@@ -118,12 +118,10 @@ fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) 
             ) == PackageManager.PERMISSION_GRANTED
     }
     val fullScreenGranted = remember(refreshTick) {
-        if (Build.VERSION.SDK_INT >= 34) {
+        (Build.VERSION.SDK_INT >= 34).takeIf { it }?.let { _ ->
             val manager = context.getSystemService(NotificationManager::class.java)
             manager?.canUseFullScreenIntent() ?: false
-        } else {
-            true
-        }
+        } ?: true
     }
 
     fun apply(transform: (MusicAlarmSettings) -> MusicAlarmSettings) {

@@ -312,7 +312,10 @@ class DuplicateSongsViewModel @Inject constructor(
             var inputDone = false
             var outputDone = false
             var iterations = 0
-            while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS) {
+            while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS &&
+                !(sampleRate > 0 &&
+                    collected.size >= AudioFingerprint.WINDOW_SECONDS * sampleRate)
+            ) {
                 inputDone.takeUnless { it }?.let { _ ->
                     val inputIndex = decoder.dequeueInputBuffer(10_000)
                     (inputIndex >= 0).takeIf { it }?.let { _ ->
@@ -354,11 +357,6 @@ class DuplicateSongsViewModel @Inject constructor(
                         outputDone = info.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     }
-                }
-                if (sampleRate > 0 &&
-                    collected.size >= AudioFingerprint.WINDOW_SECONDS * sampleRate
-                ) {
-                    break
                 }
             }
             (sampleRate <= 0 || collected.isEmpty()).takeIf { it }?.let { _ -> return null }

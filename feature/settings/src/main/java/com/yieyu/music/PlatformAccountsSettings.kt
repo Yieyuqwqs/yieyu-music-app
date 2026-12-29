@@ -1030,7 +1030,7 @@ private fun saveQrImage(
 ): String {
     val name = "yieyu-login-${platform.apiValue}-${System.currentTimeMillis()}.png"
     return try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q).takeIf { it }?.let { _ ->
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
@@ -1046,7 +1046,7 @@ private fun saveQrImage(
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             } ?: return "保存失败：相册写入被拒绝"
             "二维码已保存到相册 Pictures/YieYuMusic"
-        } else {
+        } ?: run {
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
                 ?: return "保存失败：外部目录不可用"
             FileOutputStream(File(dir, name)).use { out ->

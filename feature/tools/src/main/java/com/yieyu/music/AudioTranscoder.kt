@@ -573,7 +573,8 @@ object AudioTranscoder {
             feedEncoder(endOfStream = true)
             // 等编码器吐完 EOS
             guard = 0
-            while (true) {
+            var eos = false
+            while (!eos) {
                 (++guard > MAX_ITERATIONS).takeIf { it }?.let { _ ->
                     throw IllegalStateException("AAC 编码收尾超时，已中止")
                 }
@@ -600,7 +601,7 @@ object AudioTranscoder {
                         val isEos = info.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         encoder.releaseOutputBuffer(index, false)
-                        if (isEos) break
+                        eos = isEos
                     }
                 }
             }
@@ -616,48 +617,49 @@ object AudioTranscoder {
         private fun feedEncoder(endOfStream: Boolean) {
             var eosWaits = 0
             while (true) {
-                val head = pending.firstOrNull()
-                if (head == null) {
-                    endOfStream.takeUnless { it }?.let { _ -> return }
-                    val index = encoder.dequeueInputBuffer(TIMEOUT_US)
-                    if (index < 0) {
-                        (++eosWaits > 500).takeIf { it }?.let { _ ->
-                            throw IllegalStateException("AAC 编码器无响应，已中止")
-                        }
-                        drain()
-                        continue
+                pending.firstOrNull()?.let { head ->
+                    val index = encoder.dequeueInputBuffer(0L)
+                    (index < 0).takeIf { it }?.let { _ -> return }
+                    val buffer = encoder.getInputBuffer(index) ?: run {
+                        encoder.queueInputBuffer(index, 0, 0, 0L, 0)
+                        return
                     }
+                    buffer.clear()
+                    val frameBytes = channels * 2
+                    val capacityFrames = buffer.capacity() / frameBytes
+                    val availableFrames = (head.size - pendingOffset) / frameBytes
+                    val frames = minOf(capacityFrames, availableFrames)
+                    (frames <= 0).takeIf { it }?.let { _ ->
+                        // 输入缓冲小到装不下一帧：不该发生，如实失败而不是死循环
+                        throw IllegalStateException("AAC 编码器输入缓冲异常")
+                    }
+                    val byteCount = frames * frameBytes
+                    buffer.put(head, pendingOffset, byteCount)
                     val ptsUs = framesFed * 1_000_000L / sampleRate
-                    encoder.queueInputBuffer(
-                        index, 0, 0, ptsUs,
-                        MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                    )
-                    return
-                }
-                val index = encoder.dequeueInputBuffer(0L)
-                (index < 0).takeIf { it }?.let { _ -> return }
-                val buffer = encoder.getInputBuffer(index) ?: run {
-                    encoder.queueInputBuffer(index, 0, 0, 0L, 0)
-                    return
-                }
-                buffer.clear()
-                val frameBytes = channels * 2
-                val capacityFrames = buffer.capacity() / frameBytes
-                val availableFrames = (head.size - pendingOffset) / frameBytes
-                val frames = minOf(capacityFrames, availableFrames)
-                (frames <= 0).takeIf { it }?.let { _ ->
-                    // 输入缓冲小到装不下一帧：不该发生，如实失败而不是死循环
-                    throw IllegalStateException("AAC 编码器输入缓冲异常")
-                }
-                val byteCount = frames * frameBytes
-                buffer.put(head, pendingOffset, byteCount)
-                val ptsUs = framesFed * 1_000_000L / sampleRate
-                encoder.queueInputBuffer(index, 0, byteCount, ptsUs, 0)
-                framesFed += frames
-                pendingOffset += byteCount
-                (pendingOffset >= head.size).takeIf { it }?.let { _ ->
-                    pending.removeFirst()
-                    pendingOffset = 0
+                    encoder.queueInputBuffer(index, 0, byteCount, ptsUs, 0)
+                    framesFed += frames
+                    pendingOffset += byteCount
+                    (pendingOffset >= head.size).takeIf { it }?.let { _ ->
+                        pending.removeFirst()
+                        pendingOffset = 0
+                    }
+                } ?: run {
+                    // 队列空：非收尾直接回，收尾发 EOS（拿不到输入缓冲就 drain 后重试）
+                    endOfStream.takeUnless { it }?.let { _ -> return }
+                    encoder.dequeueInputBuffer(TIMEOUT_US).takeIf { it >= 0 }
+                        ?.let { index ->
+                            val ptsUs = framesFed * 1_000_000L / sampleRate
+                            encoder.queueInputBuffer(
+                                index, 0, 0, ptsUs,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            return
+                        } ?: run {
+                            (++eosWaits > 500).takeIf { it }?.let { _ ->
+                                throw IllegalStateException("AAC 编码器无响应，已中止")
+                            }
+                            drain()
+                        }
                 }
             }
         }

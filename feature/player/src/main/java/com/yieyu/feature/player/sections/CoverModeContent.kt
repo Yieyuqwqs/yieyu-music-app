@@ -140,7 +140,7 @@ internal fun CoverModeContent(
                 .height(layout.spectrumHeightDp.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (showSpectrum) {
+            showSpectrum.takeIf { it }?.let { _ ->
                 SpectrumLeaf(
                     spectrumFlow, spectrumStyle,
                     barHeight = layout.spectrumHeightDp.dp,

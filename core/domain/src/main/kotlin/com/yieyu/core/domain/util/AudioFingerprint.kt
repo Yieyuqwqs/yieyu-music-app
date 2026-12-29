@@ -193,14 +193,13 @@ object AudioFingerprint {
         }
         for (i in usable.indices) {
             for (j in i + 1 until usable.size) {
-                if (find(i) == find(j)) continue
                 val a = usable[i]
                 val b = usable[j]
-                if (a.durationMs > 0 && b.durationMs > 0) {
-                    val diff = kotlin.math.abs(a.durationMs - b.durationMs)
-                    val tolerance = max(3_000L, max(a.durationMs, b.durationMs) / 50)
-                    if (diff > tolerance) continue
-                }
+                // 已同组 / 时长差超容差（两边都有时长才判）都跳过
+                val durationVeto = a.durationMs > 0 && b.durationMs > 0 &&
+                    kotlin.math.abs(a.durationMs - b.durationMs) >
+                    max(3_000L, max(a.durationMs, b.durationMs) / 50)
+                if (find(i) == find(j) || durationVeto) continue
                 similarity(a.fingerprint, b.fingerprint).takeIf { it >= threshold }
                     ?.let { parent[find(i)] = find(j) }
             }

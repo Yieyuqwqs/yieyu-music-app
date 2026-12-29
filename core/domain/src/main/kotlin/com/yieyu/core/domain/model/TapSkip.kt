@@ -105,12 +105,13 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
 
         val peakStart = peakStartMs
         if (peakStart == null) {
-            if (mag >= threshold && nowMs >= suppressedUntilMs && nowMs >= cooldownUntilMs) {
-                peakStartMs = nowMs
-                peakMaxMs = nowMs
-                peakMaxMag = mag
-                peakVecX = lx; peakVecY = ly; peakVecZ = lz
-            }
+            (mag >= threshold && nowMs >= suppressedUntilMs && nowMs >= cooldownUntilMs)
+                .takeIf { it }?.let {
+                    peakStartMs = nowMs
+                    peakMaxMs = nowMs
+                    peakMaxMag = mag
+                    peakVecX = lx; peakVecY = ly; peakVecZ = lz
+                }
             return false
         }
 
@@ -121,15 +122,16 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
             peakVecX = lx; peakVecY = ly; peakVecZ = lz
         }
         val peakAge = nowMs - peakStart
-        if (peakAge > MAX_PEAK_MS && mag >= quietLevel) {
+        if (mag >= quietLevel) {
             // 宽峰 = 走路摆动/持续推挤，不是敲击：作废并抑制到安静
-            peakStartMs = null
-            candidatePeakMs = null
-            valleyMag = Float.MAX_VALUE
-            suppressedUntilMs = nowMs + SUPPRESS_MS
+            (peakAge > MAX_PEAK_MS).takeIf { it }?.let {
+                peakStartMs = null
+                candidatePeakMs = null
+                valleyMag = Float.MAX_VALUE
+                suppressedUntilMs = nowMs + SUPPRESS_MS
+            }
             return false
         }
-        if (mag >= quietLevel) return false
 
         // 峰结束（回落到近乎静止）
         peakStartMs = null
@@ -146,15 +148,19 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
     private fun onPeakEnded(nowMs: Long): Boolean {
         val threshold = sensitivity.threshold
         val candidateAt = candidatePeakMs
-        if (candidateAt == null) {
-            // 第一敲：敲前必须安静（走路时恒不成立）
-            if (!wasQuietBefore(peakStartOfCurrentPeak())) return false
+        // 把当前峰存为第一敲候选（两处共用）
+        fun saveCandidate() {
             candidatePeakMs = peakMaxMs
             candidateMag = peakMaxMag
             candidateVecX = peakVecX
             candidateVecY = peakVecY
             candidateVecZ = peakVecZ
             valleyMag = Float.MAX_VALUE
+        }
+        if (candidateAt == null) {
+            // 第一敲：敲前必须安静（走路时恒不成立）
+            wasQuietBefore(peakStartOfCurrentPeak()).takeIf { it }
+                ?.let { saveCandidate() }
             return false
         }
 
@@ -172,17 +178,10 @@ class TapSkipDetector(sensitivity: TapSensitivity = TapSensitivity.MEDIUM) {
         if (!isDoubleTap) {
             // 这一敲本身形态合格（短峰），留作下一轮的第一敲；
             // 但它敲前并不安静时不留（持续运动里别攒候选）
-            if (wasQuietBefore(peakStartOfCurrentPeak())) {
-                candidatePeakMs = peakMaxMs
-                candidateMag = peakMaxMag
-                candidateVecX = peakVecX
-                candidateVecY = peakVecY
-                candidateVecZ = peakVecZ
-                valleyMag = Float.MAX_VALUE
-            } else {
-                candidatePeakMs = null
-                valleyMag = Float.MAX_VALUE
-            }
+            candidatePeakMs = null
+            valleyMag = Float.MAX_VALUE
+            wasQuietBefore(peakStartOfCurrentPeak()).takeIf { it }
+                ?.let { saveCandidate() }
             return false
         }
 

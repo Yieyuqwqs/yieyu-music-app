@@ -32,24 +32,20 @@ data class LyricCalibration(
         var previousMs = 0L
         val lines = lyric.lines.mapIndexed { index, line ->
             val delta = offsetFor(index, lyric.lines.size)
-            if (delta == 0L && line.timeMs >= previousMs) {
-                previousMs = line.timeMs
-                line
-            } else {
-                val shifted = (line.timeMs + delta).coerceAtLeast(previousMs)
-                previousMs = shifted
-                // 实际生效的位移（被 0/单调钳过后可能小于 delta），
-                // 逐字跟实际位移走，不跟名义 delta 走，避免字跑到行外
-                val applied = shifted - line.timeMs
-                line.copy(
-                    timeMs = shifted,
-                    words = applied.takeIf { it != 0L }?.let { shift ->
-                        line.words.map { word ->
-                            word.copy(startMs = (word.startMs + shift).coerceAtLeast(0L))
-                        }
-                    } ?: line.words,
-                )
-            }
+            // delta=0 且不逆序时 shifted 自然落回原时刻、applied=0，公式一式走完
+            val shifted = (line.timeMs + delta).coerceAtLeast(previousMs)
+            previousMs = shifted
+            // 实际生效的位移（被 0/单调钳过后可能小于 delta），
+            // 逐字跟实际位移走，不跟名义 delta 走，避免字跑到行外
+            val applied = shifted - line.timeMs
+            line.copy(
+                timeMs = shifted,
+                words = applied.takeIf { it != 0L }?.let { shift ->
+                    line.words.map { word ->
+                        word.copy(startMs = (word.startMs + shift).coerceAtLeast(0L))
+                    }
+                } ?: line.words,
+            )
         }
         return lyric.copy(lines = lines)
     }

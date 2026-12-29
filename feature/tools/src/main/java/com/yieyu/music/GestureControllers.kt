@@ -718,38 +718,36 @@ class TempoRampController @Inject constructor(
         )
         job = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             .launch {
-                while (true) {
+                var finishMessage: String? = null
+                while (finishMessage == null) {
                     delay(TICK_MS)
                     val elapsed = SystemClock.elapsedRealtime() - startedAtMs
-                    if (userTookOver()) {
-                        finish(
-                            "检测到手动改倍速，变速训练已取消（保留你的倍速）",
-                        )
-                        break
-                    }
-                    val speed = normalized.speedAt(elapsed)
-                    (abs(speed - lastAppliedSpeed) >= MIN_SPEED_STEP ||
-                        normalized.isDone(elapsed)).takeIf { it }?.let { _ ->
-                        player.setSpeedTransient(speed)
-                        lastAppliedSpeed = speed
-                    }
-                    _state.update {
-                        it.copy(
-                            currentSpeed = speed,
-                            progress = normalized.progressAt(elapsed),
-                            remainingMs = (normalized.durationMs - elapsed)
-                                .coerceAtLeast(0L),
-                        )
-                    }
-                    if (normalized.isDone(elapsed)) {
-                        // 到点提交目标速度（落盘保持），训练结束
-                        player.setSpeed(normalized.toSpeed)
-                        finish(
-                            "变速训练完成，保持 ${formatSpeed(normalized.toSpeed)}",
-                        )
-                        break
+                    finishMessage = "检测到手动改倍速，变速训练已取消（保留你的倍速）"
+                        .takeIf { userTookOver() }
+                    finishMessage ?: run {
+                        val speed = normalized.speedAt(elapsed)
+                        (abs(speed - lastAppliedSpeed) >= MIN_SPEED_STEP ||
+                            normalized.isDone(elapsed)).takeIf { it }?.let { _ ->
+                            player.setSpeedTransient(speed)
+                            lastAppliedSpeed = speed
+                        }
+                        _state.update {
+                            it.copy(
+                                currentSpeed = speed,
+                                progress = normalized.progressAt(elapsed),
+                                remainingMs = (normalized.durationMs - elapsed)
+                                    .coerceAtLeast(0L),
+                            )
+                        }
+                        normalized.isDone(elapsed).takeIf { it }?.let { _ ->
+                            // 到点提交目标速度（落盘保持），训练结束
+                            player.setSpeed(normalized.toSpeed)
+                            finishMessage =
+                                "变速训练完成，保持 ${formatSpeed(normalized.toSpeed)}"
+                        }
                     }
                 }
+                finishMessage?.let(::finish)
             }
     }
 

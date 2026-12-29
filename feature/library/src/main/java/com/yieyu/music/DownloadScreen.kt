@@ -151,7 +151,7 @@ fun DownloadRoute(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
-        if (showSmartCache) {
+        showSmartCache.takeIf { it }?.let { _ ->
             SmartCacheSection(manager = viewModel.smartCache)
             return@Column
         }
@@ -189,7 +189,7 @@ fun DownloadRoute(
             )
         }
 
-        if (tasks.isEmpty()) {
+        tasks.isEmpty().takeIf { it }?.let { _ ->
             CenterHint(text = "还没有下载任务，去歌单或专辑页点「下载全部」")
             return@Column
         }

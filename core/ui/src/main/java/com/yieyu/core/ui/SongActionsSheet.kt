@@ -376,14 +376,14 @@ fun SongActionsSheet(
                     )
                 }
                 val options = song.source.downloadQualityOptions()
-                if (options.isEmpty()) {
+                options.isEmpty().takeIf { it }?.let {
                     Text(
                         text = "这首歌无法下载（见上方说明），收藏和加入歌单不受影响。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     )
-                } else {
+                } ?: run {
                     options.forEach { option ->
                         val selected = option.quality == downloadQuality
                         Row(
@@ -418,7 +418,7 @@ fun SongActionsSheet(
                                     )
                                 }
                             }
-                            if (selected) {
+                            selected.takeIf { it }?.let {
                                 Text(
                                     text = "上次选择 ✓",
                                     style = MaterialTheme.typography.bodySmall,

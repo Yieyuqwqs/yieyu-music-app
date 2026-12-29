@@ -90,7 +90,7 @@ fun ArtistRoute(
             },
         )
 
-        if (state.loading) {
+        state.loading.takeIf { it }?.let { _ ->
             CenterHint(text = "", loading = true)
             return@Column
         }
@@ -140,9 +140,9 @@ fun ArtistRoute(
             }
         }
 
-        if (artist.hotSongs.isEmpty() && artist.albums.isEmpty() &&
+        (artist.hotSongs.isEmpty() && artist.albums.isEmpty() &&
             artist.briefDesc == null && artist.wikiSections.isEmpty()
-        ) {
+            ).takeIf { it }?.let { _ ->
             CenterHint(text = "这位歌手暂时没有可展示的歌曲和专辑", onRetry = viewModel::load)
             return@Column
         }
@@ -312,7 +312,7 @@ fun ArtistRoute(
 private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
         val brief = artist.briefDesc
-        if (brief == null && artist.wikiSections.isEmpty()) {
+        (brief == null && artist.wikiSections.isEmpty()).takeIf { it }?.let { _ ->
             Text(
                 text = "${artist.source.label}暂未提供这位歌手的百科信息",
                 style = MaterialTheme.typography.bodySmall,

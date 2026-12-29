@@ -196,7 +196,7 @@ internal fun NoiseMixSection(
             color = labelColor,
             modifier = Modifier.padding(start = 8.dp, top = 6.dp),
         )
-        if (settings.enabled) {
+        settings.enabled.takeIf { it }?.let { _ ->
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()

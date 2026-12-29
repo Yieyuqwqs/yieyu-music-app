@@ -200,11 +200,16 @@ class SmartCacheManager @Inject constructor(
                 }
                 var done = 0
                 var lastError: String? = null
-                for (song in candidates) {
-                    // 每首前重判网络/开关：中途切到移动数据立刻停
-                    if (!manual && !_settings.value.enabled) break
-                    refreshNetworkBlockReason()
-                    if (_status.value.networkBlockReason != null) break
+                // 每首前重判网络/开关：中途切到移动数据立刻停（两道 break 吸收进 while 条件，判定顺序不变）
+                val candidateIter = candidates.iterator()
+                while (candidateIter.hasNext() &&
+                    (manual || _settings.value.enabled) &&
+                    run {
+                        refreshNetworkBlockReason()
+                        _status.value.networkBlockReason == null
+                    }
+                ) {
+                    val song = candidateIter.next()
                     _status.value = _status.value.copy(currentTitle = song.title)
                     val key = "${song.source.name}|${song.id}"
                     cacheOne(song, settings)?.let { error ->

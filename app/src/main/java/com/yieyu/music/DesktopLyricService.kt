@@ -863,15 +863,13 @@ class DesktopLyricService : Service() {
 
     private fun startForegroundWithNotification() {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q).takeIf { it }?.let { _ ->
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        } ?: startForeground(NOTIFICATION_ID, notification)
     }
 
     private fun notifyForeground() {

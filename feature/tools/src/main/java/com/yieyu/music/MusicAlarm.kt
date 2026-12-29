@@ -457,12 +457,12 @@ object MusicAlarmPlayer {
         fadeJob?.cancel()
         fadeJob = scope.launch {
             val startedAt = SystemClock.elapsedRealtime()
-            while (true) {
-                val elapsed = SystemClock.elapsedRealtime() - startedAt
+            var elapsed: Long
+            do {
+                elapsed = SystemClock.elapsedRealtime() - startedAt
                 player.setAlarmFadeFactor(MusicAlarmMath.fadeFactor(elapsed, fadeMs))
-                if (elapsed >= fadeMs) break
-                delay(FADE_TICK_MS)
-            }
+                (elapsed < fadeMs).takeIf { it }?.let { delay(FADE_TICK_MS) }
+            } while (elapsed < fadeMs)
             player.setAlarmFadeFactor(1f)
         }
         watchForFailure(context.applicationContext, player, plan.queue.size)
@@ -643,15 +643,13 @@ class MusicAlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = MusicAlarmNotifications.build(this, player)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q).takeIf { it }?.let { _ ->
             startForeground(
                 MusicAlarmNotifications.NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
-        } else {
-            startForeground(MusicAlarmNotifications.NOTIFICATION_ID, notification)
-        }
+        } ?: startForeground(MusicAlarmNotifications.NOTIFICATION_ID, notification)
         val outcome = MusicAlarmPlayer.start(this, player, library)
         outcome.error?.let { MusicAlarmNotifications.postError(this, it) }
             ?: outcome.note?.let {
@@ -835,10 +833,10 @@ class MusicAlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1).takeIf { it }?.let { _ ->
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-        } else {
+        } ?: run {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or

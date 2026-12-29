@@ -157,7 +157,7 @@ fun AppBackground(
                         },
                     ),
             ) {
-                if (imagePath != null) {
+                imagePath?.let { _ ->
                     val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     AsyncImage(
                         model = imageFile,
@@ -181,7 +181,7 @@ fun AppBackground(
                             .fillMaxSize()
                             .background(tokens.scrimColor.copy(alpha = scrim)),
                     )
-                } else {
+                } ?: run {
                     InkScene(tokens)
                 }
             }

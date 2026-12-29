@@ -246,10 +246,11 @@ object Id3ChapterParser {
         }
         while (offset + 10 <= tagEnd) {
             val frameId = String(bytes, offset, 4, Charsets.US_ASCII)
-            if (frameId.any { it !in 'A'..'Z' && it !in '0'..'9' }) break
             val frameSize = sizeOf(bytes, offset + 4, major)
             val frameStart = offset + 10
-            if (frameSize < 0 || frameStart + frameSize > tagEnd) break
+            val frameBad = frameId.any { it !in 'A'..'Z' && it !in '0'..'9' } ||
+                frameSize < 0 || frameStart + frameSize > tagEnd
+            if (frameBad) break
             frameId.takeIf { it == "CHAP" }?.let {
                 parseChap(bytes, frameStart, frameSize, major)?.let { chapters += it }
             }
@@ -275,10 +276,11 @@ object Id3ChapterParser {
         var title = ""
         while (cursor + 10 <= end) {
             val subId = String(bytes, cursor, 4, Charsets.US_ASCII)
-            if (subId.any { it !in 'A'..'Z' && it !in '0'..'9' }) break
             val subSize = sizeOf(bytes, cursor + 4, major)
             val subStart = cursor + 10
-            if (subSize < 0 || subStart + subSize > end) break
+            val subBad = subId.any { it !in 'A'..'Z' && it !in '0'..'9' } ||
+                subSize < 0 || subStart + subSize > end
+            if (subBad) break
             subId.takeIf { it == "TIT2" && subSize > 1 }?.let {
                 title = decodeText(bytes, subStart, subSize)
             }

@@ -636,7 +636,8 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
                         lines,
                         key = { index, line -> "$index|${line.timeMs}" },
                     ) { index, line ->
-                        if (line.text.isBlank()) return@itemsIndexed
+                        line.text.takeUnless { it.isBlank() }
+                            ?: return@itemsIndexed
                         val inSelection = line.text.trim() in selectedLines &&
                             index >= startIndex &&
                             index < startIndex + lineCount + 4

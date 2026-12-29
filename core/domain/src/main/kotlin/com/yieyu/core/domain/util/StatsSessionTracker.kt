@@ -45,13 +45,12 @@ class StatsSessionTracker {
         if (!sameSong || isCompleted) {
             flushPending(flushes)
             resetSession()
-            if (currentSong == null || isCompleted) {
-                lastTickMs = nowMs
-                return flushes
+            // 停播/播完只记节拍；切到新歌才开新段
+            currentSong?.takeIf { !isCompleted }?.let { next ->
+                song = next
+                this.durationMs = durationMs
+                lastPositionMs = positionMs
             }
-            song = currentSong
-            this.durationMs = durationMs
-            lastPositionMs = positionMs
             lastTickMs = nowMs
             return flushes
         }

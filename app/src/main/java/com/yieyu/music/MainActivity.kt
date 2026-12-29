@@ -715,13 +715,11 @@ private fun MusicAppRoot(
                 NavigationBar(
                     // 透明悬浮（默认）：与上方迷你播放条同为真透明，不采样模糊、不铺玻璃色底、不画顶描边，整条底栏只剩图标/文字/选中指示；
                     // 实色贴底才铺不透明底色
-                    containerColor = if (
-                        appPrefs.bottomBarStyle == BottomBarStyle.GLASS
-                    ) {
-                        Color.Transparent
-                    } else {
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-                    },
+                    containerColor = listOf(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        Color.Transparent,
+                    )[(appPrefs.bottomBarStyle == BottomBarStyle.GLASS)
+                        .compareTo(false)],
                     tonalElevation = 0.dp,
                 ) {
                     tabs.forEach { tab ->

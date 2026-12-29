@@ -105,7 +105,7 @@ fun CapsuleSlider(
                 }
             }
             .pointerInput(enabled, start, end, steps) {
-                if (!enabled) return@pointerInput
+                enabled.takeUnless { it }?.let { _ -> return@pointerInput }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     fun update(x: Float) {
@@ -115,20 +115,20 @@ fun CapsuleSlider(
                     update(down.position.x)
                     down.consume()
                     var pointer = down
-                    while (true) {
+                    var pressed = true
+                    while (pressed) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == pointer.id }
                             ?: event.changes.firstOrNull()
                             ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
+                        pressed = change.pressed
+                        pressed.takeIf { it }?.let { _ ->
+                            (change.positionChange() !=
+                                androidx.compose.ui.geometry.Offset.Zero)
+                                .takeIf { it }?.let { update(change.position.x) }
+                            pointer = change
                         }
-                        (change.positionChange() !=
-                            androidx.compose.ui.geometry.Offset.Zero)
-                            .takeIf { it }?.let { update(change.position.x) }
                         change.consume()
-                        pointer = change
                     }
                     currentOnFinished?.invoke()
                 }
@@ -298,7 +298,7 @@ fun CapsuleSegmented(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    if (options.isEmpty()) return
+    options.takeIf { it.isNotEmpty() } ?: return
     val tokens = LocalYieYuTokens.current
     BoxWithConstraints(
         modifier = modifier
@@ -385,7 +385,7 @@ fun CapsuleRadio(
                 .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) {
+            selected.takeIf { it }?.let {
                 Box(
                     modifier = Modifier
                         .size(12.dp)

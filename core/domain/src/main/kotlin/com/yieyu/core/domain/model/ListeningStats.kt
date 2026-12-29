@@ -88,9 +88,8 @@ object ListeningStatsLogic {
         /** 本地小时 0..23；-1 = 调用方没给，时段时长不记（不猜） */
         hourOfDay: Int = -1,
     ): ListeningStatsSnapshot {
-        if (song.id.isBlank()) return snapshot
         val delta = listenedDeltaMs.coerceAtLeast(0L)
-        if (delta == 0L && !effectivePlay) return snapshot
+        if (song.id.isBlank() || (delta == 0L && !effectivePlay)) return snapshot
 
         val key = keyOf(song)
         val existing = snapshot.songs.firstOrNull { keyOf(it.song) == key }

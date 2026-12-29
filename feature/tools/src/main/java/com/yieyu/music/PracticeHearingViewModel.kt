@@ -589,15 +589,11 @@ class PracticeHearingViewModel @Inject constructor(
                     val writeBuffer = ByteArray(hop * 2)
                     var filled = 0
                     var hopCount = 0
+                    var read = 1
                     while (!stopRequested &&
-                        totalSamples < sampleRate.toLong() * MAX_RECORD_SECONDS
+                        totalSamples < sampleRate.toLong() * MAX_RECORD_SECONDS &&
+                        recorder.read(hopBuffer, 0, hop).also { read = it } > 0
                     ) {
-                        val read = recorder.read(hopBuffer, 0, hop)
-                        if (read <= 0) {
-                            failure = "录音读取出错（$read）"
-                                .takeIf { read < 0 } ?: failure
-                            break
-                        }
                         for (i in 0 until read) {
                             val s = hopBuffer[i].toInt()
                             writeBuffer[i * 2] = (s and 0xFF).toByte()
@@ -634,6 +630,8 @@ class PracticeHearingViewModel @Inject constructor(
                             }
                         }
                     }
+                    failure = "录音读取出错（$read）"
+                        .takeIf { read < 0 } ?: failure
                 } finally {
                     // 取消/异常也回填 WAV 头：占位 44 字节零头 + PCM
                     // 是播不了的坏文件，已录的部分不该陪葬

@@ -142,12 +142,15 @@ class LocalRecognition @Inject constructor(
                 val buffer = ShortArray(4096)
                 var filled = 0
                 recorder.startRecording()
-                while (filled < totalSamples) {
-                    coroutineContext.ensureActive()
-                    val read = recorder.read(
-                        buffer, 0, minOf(buffer.size, totalSamples - filled),
-                    )
-                    if (read <= 0) break
+                var read = 0
+                // 读不到样本即停：break 条件吸收进 while，ensureActive 仍在每次读之前
+                while (filled < totalSamples && run {
+                        coroutineContext.ensureActive()
+                        recorder.read(
+                            buffer, 0, minOf(buffer.size, totalSamples - filled),
+                        )
+                    }.also { read = it } > 0
+                ) {
                     var sumSquares = 0.0
                     for (i in 0 until read) {
                         val value = buffer[i] / 32768f
@@ -253,7 +256,9 @@ class LocalRecognition @Inject constructor(
             var inputDone = false
             var outputDone = false
             var iterations = 0
-            while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS) {
+            while (!outputDone && iterations++ < MAX_CODEC_ITERATIONS &&
+                !decimator.isFull
+            ) {
                 inputDone.takeUnless { it }?.let { _ ->
                     val inputIndex = decoder.dequeueInputBuffer(10_000)
                     (inputIndex >= 0).takeIf { it }?.let { _ ->
@@ -299,7 +304,6 @@ class LocalRecognition @Inject constructor(
                         decoder.releaseOutputBuffer(outputIndex, false)
                         outputDone = info.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        if (decimator.isFull) break
                     }
                 }
             }

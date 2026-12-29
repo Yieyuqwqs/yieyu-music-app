@@ -224,12 +224,10 @@ class OnlinePlaylistViewModel @Inject constructor(
                     val page = catching {
                         catalog.playlistSongs(id, fetchedCount, PAGE_SIZE)
                     }.getOrNull()
-                    if (page == null) {
-                        fetchFailed = true
-                        break
-                    }
-                    if (page.songs.isEmpty()) {
-                        hasMore = false
+                    // 两道同为 break 的护栏合并：失败标记与 hasMore 各按原条件落
+                    if (page == null || page.songs.isEmpty()) {
+                        fetchFailed = page == null
+                        hasMore = page?.let { false } ?: hasMore
                         break
                     }
                     fetchedCount += page.songs.size

@@ -76,7 +76,6 @@ object SongMatcher {
             targetTitle.core.isEmpty() || targetTitle.core != candidateTitle.core,
             targetTitle.recordingTags != candidateTitle.recordingTags,
         ).any { it }
-        if (vetoed) return null
 
         // 歌手：两边都已知且无交集 = 同名异曲，否决；一方未知只降级
         val targetArtists = parseArtists(target.artist) + targetTitle.featured
@@ -94,7 +93,7 @@ object SongMatcher {
         val strongLimit = minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong()))
         val weakLimit = maxOf(WEAK_DIFF_MS, (base * WEAK_RATIO).toLong())
         val durationVeto = durationDiffMs?.let { it > weakLimit } ?: false
-        if (artistVeto || durationVeto) return null
+        if (vetoed || artistVeto || durationVeto) return null
 
         val downgrades = listOfNotNull(
             MatchDowngrade.VERSION_QUALIFIER
