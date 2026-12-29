@@ -175,8 +175,9 @@ object PlaylistShareCodec {
                     ?.let { inflater.inflate(buffer) } ?: 0
             }
             // 需要更多输入却没有了 = 数据截断；字典引用同理拒绝
-            // （正常 finished 退出时两项皆 false，不误拒）
-            if (count <= 0 && (inflater.needsInput() || inflater.needsDictionary())) {
+            // （正常 finished 退出不误拒：finished 后 needsInput 仍可能为 true）
+            if (!inflater.finished() && count <= 0 &&
+                (inflater.needsInput() || inflater.needsDictionary())) {
                 return null
             }
             out.toByteArray().takeIf { it.isNotEmpty() }
