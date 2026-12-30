@@ -2487,7 +2487,9 @@ class R8WebpSizeRedLineTest(unittest.TestCase):
         self.assertEqual(len(manifest), 13)
         ir_dir = ROOT / "app/src/main/assets/ir"
         ir_files = {p.name: p.stat().st_size for p in ir_dir.glob("*") if p.is_file()}
-        self.assertLessEqual({n for n in ir_files if n.endswith(".wav")}, manifest)
+        self.assertLessEqual(
+            {n[:-3] + ".wav" for n in ir_files if n.endswith(".ir")}, manifest)
+        self.assertEqual([n for n in ir_files if n.endswith(".wav")], [])
         self.assertLess(sum(ir_files.values()), 7 * 1024 * 1024)
 
     def test_r8_never_disabled_or_blanket_kept(self):
@@ -6210,6 +6212,31 @@ class ResolveRequestBudgetGuardTest(unittest.TestCase):
         self.assertFalse((ROOT / "core/player/src/main/java/com/yieyu/core/"
                           "player/audio/Qmc2Decryptor.kt").exists())
 
+
+class IrCompressionSpectrumGateGuardTest(unittest.TestCase):
+    """IR 压缩 + 频谱门控（2026-12-30 夜雨拍板）：.wav 改 .ir 后缀让 aapt
+    deflate 存放（实测 6,878,080 → 2,416,232 字节，读出逐字不变）；
+    频谱没人看不跑 FFT，流体页必须显式订阅否则被门控冻住。"""
+
+    def test_ir_assets_use_compressible_suffix(self):
+        fetch = src_of(ROOT / "scripts/fetch-ir.sh")
+        self.assertIn('echo "${1%.wav}.ir"', fetch)
+        self.assertIn('rm -f "$DEST"/*.wav', fetch)
+        ir = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player/ReverbIr.kt")
+        self.assertEqual(ir.count('.ir"'), 13)
+        self.assertNotIn('.wav"', ir)
+        # 缓存封顶 2 间：13 间全用过不常驻 6.9MB
+        self.assertIn("cache.size > 2", ir)
+
+    def test_spectrum_gated_by_subscribers(self):
+        chain = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player/AudioChain.kt")
+        self.assertIn("_spectrum.subscriptionCount.value > 0", chain)
+        self.assertIn("_beatPulse.subscriptionCount.value > 0", chain)
+        fluid = src_of(ROOT / "feature/player/src/main/java/com/yieyu/feature/player/FluidVisualizer.kt")
+        self.assertIn("repeatOnLifecycle(Lifecycle.State.STARTED)", fluid)
+        self.assertIn("spectrumFlow.collect {}", fluid)
+        clock = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player/ClockKeeper.kt")
+        self.assertIn("takeIf { _state.value.currentSong != null } ?: 1_000L", clock)
 
 
 if __name__ == "__main__":

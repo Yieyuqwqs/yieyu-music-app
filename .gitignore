@@ -7,7 +7,8 @@ core/native/src/main/cpp/include/phonon_version.h
 core/native/src/main/cpp/include/phonon_interfaces.h
 .verify/
 
-# 混响 IR（6.5MB，由 scripts/fetch-ir.sh 在构建前取，不进仓库）
+# 混响 IR（由 scripts/fetch-ir.sh 在构建前取，落盘 .ir 后缀，不进仓库）
+app/src/main/assets/ir/*.ir
 app/src/main/assets/ir/*.wav
 
 # ---- 签名与密钥（防泄露：永不进仓库，CI 经 secrets 注入，见 RELEASE.md）----

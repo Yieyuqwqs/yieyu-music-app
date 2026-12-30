@@ -36,7 +36,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 /** 全屏流体可视化：频谱驱动粒子流场，点按任意处退出。 */
 @Composable
@@ -50,6 +55,15 @@ fun FluidVisualizer(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    // 本页只读 StateFlow 快照不收集：显式订阅告诉播放器有人看，
+    // 频谱门控才不会把这页冻住；退到后台订阅随生命周期撤掉
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, spectrumFlow, beatPulseFlow) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch { spectrumFlow.collect {} }
+            launch { beatPulseFlow.collect {} }
+        }
+    }
     val quality = remember(context) { detectFluidQuality(context) }
     val field = remember(quality) { FluidField(quality.particleCount) }
 

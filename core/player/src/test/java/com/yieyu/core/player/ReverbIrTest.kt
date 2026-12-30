@@ -19,12 +19,12 @@ class ReverbIrTest {
     }
 
     @Test
-    fun assets_areUniqueIrWavs() {
+    fun assets_areUniqueIrFiles() {
         val assets = ReverbIr.ROOMS.map { it.asset }
         assertEquals("资产路径不能重复", assets.size, assets.toSet().size)
         assets.forEach { path ->
             assertTrue("资产路径必须落在 ir/ 下：$path", path.startsWith("ir/"))
-            assertTrue("必须是 wav：$path", path.endsWith(".wav"))
+            assertTrue("后缀必须是 .ir（.wav 在 APK 里不压缩）：$path", path.endsWith(".ir"))
         }
     }
 

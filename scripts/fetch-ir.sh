@@ -1,5 +1,7 @@
 #!/bin/sh
 # 取混响的脉冲响应（IR）—— 构建前执行，不把 wav 提交进仓库。
+# 落盘后缀 .ir（内容仍是 wav 字节）：aapt 对 .wav 不压缩存储，.ir 在 APK 里
+# deflate 存放省约 4.46MB，AssetManager 读出的字节逐字不变。
 
 BASE_URL="${YIEYU_IR_BASE:-https://raw.githubusercontent.com/Yieyuqwqs/Yieyu-music/main/android/sound-effects/src/main/assets/lx_sound_effects}"
 DEST="app/src/main/assets/ir"
@@ -20,15 +22,22 @@ s3_r1_bd.wav 3ae4c9ade438e69c23e2e26ecc9bc579bee345be506a6ac30349c34c66177be0
 spreader50-65ms.wav 40fffaf053416be74002d7636c7b469eb17c8762a0d096491c986d00f9a36e64
 tim-omni-35-10-magnetic.wav d73086428420282fe2452f71e289d8521ac9b118947637e9ef97bc832de710c4"
 
+dest_name() {
+  # 源名 x.wav → 落盘名 x.ir
+  echo "${1%.wav}.ir"
+}
+
 verify_one() {
-  # $1=名称 $2=期望哈希；文件缺失或哈希不符都算未就绪
-  _f="$DEST/$1"
+  # $1=源名称 $2=期望哈希；文件缺失或哈希不符都算未就绪
+  _f="$DEST/$(dest_name "$1")"
   [ -f "$_f" ] || return 1
   _got=$(sha256sum "$_f" | cut -d' ' -f1)
   [ "$_got" = "$2" ]
 }
 
 mkdir -p "$DEST"
+# 旧版落盘的 .wav 清掉：缓存恢复出旧文件会与 .ir 双份进包
+rm -f "$DEST"/*.wav
 
 # 注意：用 here-doc 而不是管道，否则 while 在子 shell 里，计数传不出来
 MISSING=""
@@ -60,24 +69,25 @@ while read -r name hash; do
   verify_one "$name" "$hash" && continue
 
   url="$BASE_URL/$name"
-  if ! curl -sSL --retry 2 -m 120 -o "$DEST/$name.part" "$url"; then
-    rm -f "$DEST/$name.part"
+  part="$DEST/$(dest_name "$name").part"
+  if ! curl -sSL --retry 2 -m 120 -o "$part" "$url"; then
+    rm -f "$part"
     echo "  ⚠ 下载失败：$name（本次构建回退到内置算法混响）"
     continue
   fi
-  got=$(sha256sum "$DEST/$name.part" | cut -d' ' -f1)
+  got=$(sha256sum "$part" | cut -d' ' -f1)
   if [ "$got" != "$hash" ]; then
-    rm -f "$DEST/$name.part"
+    rm -f "$part"
     echo "  ⚠ 哈希不匹配：$name（拒绝使用，回退内置混响）"
     continue
   fi
-  mv "$DEST/$name.part" "$DEST/$name"
+  mv "$part" "$DEST/$(dest_name "$name")"
   echo "  ✓ $name"
 done <<EOF
 $MANIFEST
 EOF
 
-COUNT=$(ls "$DEST"/*.wav 2>/dev/null | wc -l | tr -d ' ')
+COUNT=$(ls "$DEST"/*.ir 2>/dev/null | wc -l | tr -d ' ')
 echo "IR 就绪：$COUNT / 13"
 [ "$COUNT" -eq 0 ] && echo "（全部不可用：C++ 侧回退内置算法混响，不编空壳假装有 IR）"
 exit 0

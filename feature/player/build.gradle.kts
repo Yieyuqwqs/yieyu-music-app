@@ -33,6 +33,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    // repeatOnLifecycle：流体可视化订阅频谱，显式声明不靠传递依赖
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     // BackHandler：歌词层系统返回先回封面
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -103,7 +103,7 @@ PlayerExtras 按钮 → PlayerIntent.Reverb/SurroundChanged → PlayerViewModel.
 
 ## 五、这次要顺手固化的检查（防复发）
 
-静态检查：扫 `app/src/main/assets/ir/*.wav` 的 wav 头，读出**声道数 / 采样率 / 位深**，
+静态检查：扫 `app/src/main/assets/ir/*.ir` 的 wav 头（内容是 wav 字节，后缀 .ir 让 aapt 压缩存放），读出**声道数 / 采样率 / 位深**，
 与 `dsp/convolver.h` 的接受集比对——对不上就报，不依赖编译、不依赖真机。
 
 - 现状会命中 3 个 4 声道文件 → 先作为**提示**（不阻塞 CI），

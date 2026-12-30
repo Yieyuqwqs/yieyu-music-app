@@ -2384,7 +2384,7 @@ fn run(files: &[SourceFile]) -> Vec<Problem> {
             let mut found = Vec::new();
             if exists_sync(rooms_file) && exists_sync(fetch_file) {
                 let room_assets: Vec<String> =
-                    regex(r#""ir/[^"]+\.wav""#)
+                    regex(r#""ir/[^"]+\.ir""#)
                         .find_iter(&read_file_result(rooms_file)?)
                         .map(|m| m.as_str()[1..m.as_str().len() - 1].to_owned())
                         .collect();
@@ -2409,7 +2409,7 @@ fn run(files: &[SourceFile]) -> Vec<Problem> {
                 };
                 let manifest: Vec<String> = regex(r"[A-Za-z0-9._-]+\.wav")
                     .find_iter(body)
-                    .map(|m| format!("ir/{}", m.as_str()))
+                    .map(|m| format!("ir/{}.ir", m.as_str().trim_end_matches(".wav")))
                     .collect();
                 found.extend(checkIrManifestParity(&room_assets, &manifest));
             }
@@ -2720,7 +2720,7 @@ fn checkIrAssets(entries: Option<&[IrEntry]>) -> Vec<Problem> {
     problems
 }
 
-// 读 assets/ir/*.wav 的 fmt 头（只读前 64 字节，别把二进制读进内存）
+// 读 assets/ir/*.ir 的 fmt 头（内容是 wav 字节；只读前 64 字节，别把二进制读进内存）
 #[allow(non_snake_case)]
 fn listIrAssets() -> Vec<IrEntry> {
     let dir = "app/src/main/assets/ir";
@@ -2733,7 +2733,7 @@ fn listIrAssets() -> Vec<IrEntry> {
     for entry in read_dir {
         if let Ok(entry) = entry {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".wav") {
+            if name.ends_with(".ir") || name.ends_with(".wav") {
                 names.push((name, entry.path()));
             }
         }

@@ -157,11 +157,14 @@ internal class AudioChain(private val host: ExoMusicPlayer) {
             applyVolume()
     }
 
-    /** 频谱 + 节拍脉冲拉取（20fps）：暂停时不空转 FFT，脉冲归零画面静止 */
+    /** 频谱 + 节拍脉冲拉取（20fps）：暂停或没人看（无订阅者：后台/不在播放页）
+     * 时不空转 FFT，脉冲归零画面静止。BPM 累积在 native 抽头里，不受门控影响 */
     internal suspend fun spectrumTicker() : Unit = with(host) {
             val bins = FloatArray(NativeAudioBridge.BIN_COUNT)
             while (true) {
-                _state.value.isPlaying.takeIf { it }?.let {
+                val watched = _spectrum.subscriptionCount.value > 0 ||
+                    _beatPulse.subscriptionCount.value > 0
+                (_state.value.isPlaying && watched).takeIf { it }?.let {
                     spectrumProcessor.analyze(bins).takeIf { count -> count > 0 }
                         ?.let { _spectrum.value = bins.copyOf() }
                     // 节拍脉冲同节拍取（轻量通路，不跑自相关）；变化太小不发，

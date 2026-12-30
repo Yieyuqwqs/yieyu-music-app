@@ -214,7 +214,10 @@ internal class ClockKeeper(private val host: ExoMusicPlayer) {
             generateSequence { Unit.takeIf { context.isActive } }
                 .forEach {
                     tickProgress()
+                    // 没歌时降到 1s 醒一次（tick 本来就早退）；有歌保持 250ms，
+                    // 后台播放的定时停/淡出/无缝/卡死检测都靠这个节拍，不能停
                     nextTickAt += ExoMusicPlayer.PROGRESS_INTERVAL_MS
+                        .takeIf { _state.value.currentSong != null } ?: 1_000L
                     val waitMs = nextTickAt - SystemClock.elapsedRealtime()
                     waitMs.takeIf { wait -> wait > 0L }
                         ?.let { wait -> delay(wait) }
