@@ -6239,6 +6239,68 @@ class IrCompressionSpectrumGateGuardTest(unittest.TestCase):
         self.assertIn("takeIf { _state.value.currentSong != null } ?: 1_000L", clock)
 
 
+class Batch1CleanupBaselineGuardTest(unittest.TestCase):
+    """批1（2026-12-30 夜雨批准）：删 4 个 .b64 二进制包、删 instantLoadControl
+    死代码、Baseline Profile 先行。历史部署脚本钉旧提交取 .b64，删 HEAD 零断裂；
+    PrefetchPolicy 是活代码保留，播放串行链不动。"""
+
+    def test_batch1_b64_and_dead_load_control_removed(self):
+        for rel in ("deploy/yieyu-golden.b64", "deploy-cookie-bin.b64",
+                    "nologin.b64", "yieyu-music-rust-api.b64"):
+            self.assertFalse((ROOT / rel).exists(), rel)
+        instant = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                                "player/playback/InstantPlayback.kt")
+        self.assertNotIn("DefaultLoadControl", instant)
+        self.assertNotIn("instantLoadControl", instant)
+        self.assertNotIn("PlaybackBufferPolicy", instant)
+        self.assertIn("object PrefetchPolicy", instant)
+        instant_test = src_of(ROOT / "core/player/src/test/java/com/yieyu/core/"
+                                     "player/playback/InstantPlaybackTest.kt")
+        self.assertNotIn("PlaybackBufferPolicy", instant_test)
+        self.assertIn("PrefetchPolicy.candidateLimit", instant_test)
+
+    def test_baseline_profile_wired_and_audited(self):
+        catalog = src_of(ROOT / "gradle/libs.versions.toml")
+        self.assertIn('profileInstaller = "1.4.1"', catalog)
+        self.assertIn("androidx.profileinstaller:profileinstaller", catalog)
+        self.assertIn("libs.androidx.profileinstaller", src_of(APP_BUILD_KTS))
+        prof = src_of(ROOT / "app/src/main/baselineProfiles/baseline-prof.txt")
+        # AppPrefs 实际在 core:ui，旧 com.yieyu.music 包名行已过期
+        self.assertIn("HSPLcom/yieyu/core/ui/AppPrefs;"
+                      "->init(Landroid/content/Context;)V", prof)
+        self.assertNotIn("com/yieyu/music/AppPrefs", prof)
+        # LibraryScreenKt 核实仍是现类名：LibraryScreen.kt 包 com.yieyu.music，
+        # 顶层 LibraryRoute 的文件门面类就是 LibraryScreenKt，不是过期行
+        library = src_of(ROOT / "feature/library/src/main/java/com/yieyu/"
+                                "music/LibraryScreen.kt")
+        self.assertIn("package com.yieyu.music", library)
+        self.assertIn("fun LibraryRoute(", library)
+        self.assertIn("Lcom/yieyu/music/LibraryScreenKt;", prof)
+        # 审计真门禁：baseline.prof 没编进 APK 直接红（check 的 ok 条件含它）
+        import importlib.util
+        import tempfile
+        import zipfile
+        spec = importlib.util.spec_from_file_location(
+            "audit_apk", ROOT / "scripts/audit_apk.py")
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+        self.assertIn('report["baseline_prof_present"]',
+                      src_of(ROOT / "scripts/audit_apk.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with_prof = Path(tmp) / "with.apk"
+            with zipfile.ZipFile(with_prof, "w") as zf:
+                zf.writestr("assets/dexopt/baseline.prof", b"prof-bytes")
+            self.assertTrue(audit.baseline_prof_present(with_prof))
+            empty_prof = Path(tmp) / "empty.apk"
+            with zipfile.ZipFile(empty_prof, "w") as zf:
+                zf.writestr("assets/dexopt/baseline.prof", b"")
+            self.assertFalse(audit.baseline_prof_present(empty_prof))
+            no_prof = Path(tmp) / "none.apk"
+            with zipfile.ZipFile(no_prof, "w") as zf:
+                zf.writestr("classes.dex", b"dex\n035\x00")
+            self.assertFalse(audit.baseline_prof_present(no_prof))
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

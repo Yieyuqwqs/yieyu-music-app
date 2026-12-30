@@ -55,6 +55,20 @@ def build_test_dex(strings):
     return bytes(header) + ids + bytes(blob)
 
 
+def baseline_prof_present(apk_path):
+    """Baseline Profile 真进包：assets/dexopt/baseline.prof 存在且非空。
+
+    只加 profileinstaller 依赖或只留 baseline-prof.txt 都不算数——
+    AGP 没编进 APK 就没有首启 AOT，审计直接红、不发包。
+    """
+    with zipfile.ZipFile(apk_path) as zf:
+        return any(
+            info.filename == "assets/dexopt/baseline.prof"
+            and info.file_size > 0
+            for info in zf.infolist()
+        )
+
+
 def apk_strings(apk_path):
     strings = set()
     with zipfile.ZipFile(apk_path) as zf:
@@ -249,6 +263,7 @@ def check(apk, mapping):
     shell_hits = [m for m in SHELL_MARKERS if any(m in s for s in strings)]
     report = {
         "dex_strings": len(strings),
+        "baseline_prof_present": baseline_prof_present(apk),
         "so_files": so["so_files"],
         "so_plaintext_hits": so["so_plaintext_hits"],
         "own_so_has_symtab": so["own_so_has_symtab"],
@@ -286,7 +301,8 @@ def check(apk, mapping):
     }
     print(json.dumps(report, ensure_ascii=False, indent=1))
     ok = (
-        not hits
+        report["baseline_prof_present"]
+        and not hits
         and not so["so_plaintext_hits"]
         and not so["own_so_has_symtab"]
         and so["own_so_align_16k"]
@@ -306,7 +322,7 @@ def check(apk, mapping):
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
     )
-    print("AUDIT PASS" if ok else "AUDIT FAIL：敏感串明文或漂移未生效，不发包")
+    print("AUDIT PASS" if ok else "AUDIT FAIL：敏感串明文/漂移未生效/baseline.prof 缺失，不发包")
     return 0 if ok else 1
 
 

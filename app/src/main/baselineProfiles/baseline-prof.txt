@@ -3,7 +3,7 @@ HSPLcom/yieyu/music/MusicApp;->onCreate()V
 HSPLcom/yieyu/music/MainActivity;-><init>()V
 HSPLcom/yieyu/music/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLcom/yieyu/music/MainActivity;->onNewIntent(Landroid/content/Intent;)V
-HSPLcom/yieyu/music/AppPrefs;->init(Landroid/content/Context;)V
+HSPLcom/yieyu/core/ui/AppPrefs;->init(Landroid/content/Context;)V
 HSPLcom/yieyu/music/CrashHandler;->install(Landroid/content/Context;)V
 Lcom/yieyu/music/MusicApp;
 Lcom/yieyu/music/MainActivity;
