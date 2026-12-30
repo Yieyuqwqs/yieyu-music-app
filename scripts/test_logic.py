@@ -1755,8 +1755,15 @@ class BridgeAndR8GuardTest(unittest.TestCase):
 
     def test_signing_keystore_key_same_both_jobs(self):
         workflow = src_of(WORKFLOW_YML)
-        self.assertEqual(workflow.count("key: yieyu-signing-keystore-v1"), 3)  # compile/release/drift 三出包 job 同一把
+        # debug keystore 不许进缓存（fork PR 可读=公开），三处恢复全删
+        self.assertEqual(workflow.count("yieyu-signing-keystore"), 0)
+        self.assertNotIn("debug.keystore", workflow)
         self.assertIn("REQUIRE_RELEASE_SIGNING", workflow)  # fail-closed 开关在
+        # release/drift 只在可信触发跑，fork PR 不碰正式签名作业
+        self.assertEqual(
+            workflow.count(
+                "github.event.pull_request.head.repo.full_name == "
+                "github.repository"), 2)
 
     def test_gain_sanitize_contract(self):
         # gain=0/负/NaN → 1.0，绝不拿 0 当静音
@@ -2913,6 +2920,9 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
         self.assertNotIn("releases/latest", checker)
         self.assertIn("parseCiRunNumber", checker)
         self.assertIn("BuildConfig.CI_RUN_NUMBER", checker)
+        # 白名单限自有仓库 releases 路径；中继清单公开只读、不带令牌
+        self.assertIn("/yieyuqwqs/yieyu-music-app/releases/", checker)
+        self.assertNotIn('"Authorization"', checker)
         gradle = src_of(ROOT / "app/build.gradle.kts")
         self.assertIn('"BUILD_COMMIT"', gradle)
         self.assertIn('"CI_RUN_NUMBER"', gradle)

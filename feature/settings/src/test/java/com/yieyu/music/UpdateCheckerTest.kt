@@ -179,6 +179,30 @@ class UpdateCheckerTest {
                 "https://release-assets.githubusercontent.com/x/a.apk",
             ),
         )
+        // github.com 限定自有仓库 releases 路径：别人仓库/非 releases 一律拒
+        assertTrue(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://github.com/Yieyuqwqs/yieyu-music-app/releases/" +
+                    "download/ci-latest/app-arm64-v8a-release.apk",
+            ),
+        )
+        assertFalse(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://github.com/evil/yieyu-music-app/releases/" +
+                    "download/ci-latest/app-arm64-v8a-release.apk",
+            ),
+        )
+        assertFalse(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://github.com/Yieyuqwqs/yieyu-music-app/archive/" +
+                    "refs/heads/main.zip",
+            ),
+        )
+        assertFalse(
+            UpdateChecker.isTrustedUpdateUrl(
+                "https://github.com/Yieyuqwqs/yieyu-music-app/releases",
+            ),
+        )
     }
 
     @Test

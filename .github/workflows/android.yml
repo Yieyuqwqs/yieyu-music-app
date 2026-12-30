@@ -66,13 +66,8 @@ jobs:
         run: sh scripts/fetch-ir.sh
 
 
-      # 与 release 作业共用同一把 debug keystore（同缓存 key）：此前 compile 没恢复缓存，
-      # 每个 run 在全新 runner 上现生成一把， debug 包指纹次次不同。
-      - name: 恢复签名 keystore（与 release 共用，保证指纹一致可覆盖安装）
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: yieyu-signing-keystore-v1
+      # debug keystore 不进缓存：缓存 fork PR 也能读，等于公开。
+      # debug 包指纹每次现生成、不能覆盖安装（先卸载），正式包走 secrets 正式签名。
 
       # CI 顺序（夜雨拍板）：先审计 → 再测试 → 后出包。
       - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
@@ -129,7 +124,7 @@ jobs:
           path: core/native/.cxx
           key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
 
-      - name: 打印 debug 包签名指纹（核对与 release 是否一致）
+      - name: 打印 debug 包签名指纹（debug 现生成、与 release 正式签名本就不同）
         if: always()
         run: |
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
@@ -217,7 +212,9 @@ jobs:
   # 正式版 tag 仍要形式化门禁全绿。
   release:
     needs: [formal]
-    if: always() && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
+    # 只在可信触发跑：fork PR 拿不到 secrets，REQUIRE_RELEASE_SIGNING=true 下必红，
+    # 且不让外部代码碰正式签名作业；同仓库 PR/push/tag/手动照常。
+    if: always() && (needs.formal.result == 'success' || needs.formal.result == 'skipped') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -252,12 +249,6 @@ jobs:
         if: steps.ir-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-ir.sh
 
-      - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: yieyu-signing-keystore-v1
-
       # 审计/测试/模拟只在 compile 跑一遍（并行轮）：publish 等 compile 绿才发，门禁不缺席。
       - name: 构建环境
         id: setup
@@ -282,7 +273,7 @@ jobs:
             echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 KEYSTORE_BASE64，拒绝用 debug 指纹出包"
             exit 1
           else
-            echo "::warning::未配置 KEYSTORE_BASE64：release 用缓存 debug 签名兜底，指纹靠缓存维持、不可分发"
+            echo "::warning::未配置 KEYSTORE_BASE64：release 用现生成 debug 签名兜底、不可分发"
           fi
           if [ "$REQUIRE_RELEASE_SIGNING" = "true" ] && [ -z "$EXPECTED_CERT_SHA256" ]; then
             echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 EXPECTED_CERT_SHA256，无法强制校验指纹"
@@ -483,7 +474,9 @@ jobs:
   # 只出 arm64（对比只看 arm64）；mapping 只传密文，明文不进 artifact。
   drift:
     needs: [formal]
-    if: always() && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
+    # 只在可信触发跑：fork PR 拿不到 secrets，REQUIRE_RELEASE_SIGNING=true 下必红，
+    # 且不让外部代码碰正式签名作业；同仓库 PR/push/tag/手动照常。
+    if: always() && (needs.formal.result == 'success' || needs.formal.result == 'skipped') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -511,11 +504,6 @@ jobs:
       - name: 取混响 IR（缓存命中跳过）
         if: steps.ir-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-ir.sh
-      - name: 恢复签名 keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: yieyu-signing-keystore-v1
       - name: 构建环境
         id: setup
         uses: ./.github/actions/setup

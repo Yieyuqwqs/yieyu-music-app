@@ -80,7 +80,7 @@ QQ/汽水需登录、付费内容靠用户自己账号），已知限制见 `FEA
 | 明文密钥审计 | 无硬编码 key/secret/token；`SCRIPT_INFO_TOKEN` 是占位符非凭据；盐已编码（上） | 已扫 |
 | 证书固定 | 只 pin 默认网关 host、平台域名永不 pin；pin 经 `GATEWAY_CERT_PINS` 注入且须 ≥2 个（主+备用）才启用；用户改 BASE_URL 到其它 host 即绕开，不锁死 | 机制就绪，**pin 值未注入 = 未启用** |
 | 16KB 页大小 | 自有 .so 在 CMake 按 16KB 对齐（arm64/x86_64），`useLegacyPackaging=false`；CI 用 `zipalign -P 16` 报告 | 自有库已对齐；预编译 .so（QuickJS/Steam Audio）待 CI 报告确认 |
-| 发布签名 | keystore 不入仓，CI secrets 注入（下）；无密钥时 debug 签名兜底 + 构建日志警告；正式版 `versionName = 0.0.0.1`（tag `v0.0.0.1`，定义在 `app/build.gradle.kts`，CI 不注入 `VERSION_NAME`）；`versionCode` 与之解耦、由 CI 以 `github.run_number` 注入单调递增、永不回退（覆盖更新靠它判定，绝不随 versionName 归零），可经 `VERSION_CODE/VERSION_NAME` 注入覆盖 | 机制就绪，**正式 keystore 待配置** |
+| 发布签名 | keystore 不入仓，CI secrets 注入（下）；无密钥时 debug 签名兜底 + 构建日志警告；正式版 `versionName = 0.0.0.1`（tag `v0.0.0.1`，定义在 `app/build.gradle.kts`，CI 不注入 `VERSION_NAME`）；`versionCode` 与之解耦、由 CI 以 `github.run_number` 注入单调递增、永不回退（覆盖更新靠它判定，绝不随 versionName 归零），可经 `VERSION_CODE/VERSION_NAME` 注入覆盖 | 正式 keystore 已配置在用，`REQUIRE_RELEASE_SIGNING=true` 已开（2026-12-30 核实） |
 
 ### 正式发布前要配的 GitHub Secrets
 
@@ -123,6 +123,12 @@ base64 -w0 release.keystore
 不符 CI 直接红，绝不静默换指纹出包。keystore 文件与口令离线
 多处备份：**丢了就永远无法再给已装用户覆盖更新**，只能换包名
 重发。指纹本身是公开信息，可随 APK 一起公布供校验。
+
+现行状态（2026-12-30 核实）：正式签名 secrets 与
+`EXPECTED_CERT_SHA256` 已配置、变量 `REQUIRE_RELEASE_SIGNING`
+已为 `true`，release/drift 只在可信触发跑（fork PR 不碰正式
+签名作业）；debug keystore 缓存恢复已全删（缓存 fork PR 可读
+等于公开），debug 包指纹每次现生成、装前先卸载旧 debug 包。
 
 切换注意：首个正式签名包与当前 debug 签名包指纹不同，
 **必须先卸载旧版再装**（数据会清，先用 App 内备份/导出歌单），

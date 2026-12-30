@@ -83,27 +83,36 @@ object UpdateChecker {
     internal fun relayRemoteRun(versionCode: Int): Int? =
         (versionCode / 10).takeIf { versionCode >= 10 }
 
-    /** 下载链接白名单：只许 https + GitHub 域。中继走明文 HTTP，清单可被中间人
-     * 篡改，链接不合规整份清单作废、回退 GitHub 直连，绝不把任意地址递给用户点。 */
-    private val TRUSTED_UPDATE_HOSTS = setOf(
-        "github.com",
+    /** 下载链接白名单：只许 https，github.com 还须限定自有仓库 releases 路径，
+     * 别人仓库的包链接不认；两个重定向域是 GitHub 下载 302 的落点、路径不透明，
+     * 只认域名。中继走明文 HTTP，清单可被中间人篡改，链接不合规整份清单作废、
+     * 回退 GitHub 直连，绝不把任意地址递给用户点。 */
+    private val TRUSTED_REDIRECT_HOSTS = setOf(
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
     )
 
+    private fun trustedHostPath(host: String?, path: String): Boolean =
+        host in TRUSTED_REDIRECT_HOSTS ||
+            (host == "github.com" &&
+                path.lowercase().startsWith(
+                    "/yieyuqwqs/yieyu-music-app/releases/",
+                ))
+
     internal fun isTrustedUpdateUrl(url: String): Boolean =
         runCatching { java.net.URI(url.trim()) }.getOrNull()?.let { uri ->
             uri.scheme?.lowercase() == "https" &&
-                uri.host?.lowercase() in TRUSTED_UPDATE_HOSTS &&
-                uri.userInfo == null
+                uri.userInfo == null &&
+                trustedHostPath(uri.host?.lowercase(), uri.path.orEmpty())
         } ?: false
 
     /** 中继有可用数据：编号与白名单直链都得有，缺一算没填/被篡改、回退直连 */
     internal fun relayHasData(versionCode: Int, url: String): Boolean =
         relayRemoteRun(versionCode) != null && isTrustedUpdateUrl(url)
 
-    /** 先问自有中继：有清单数据就按它判新旧；无数据/鉴权不过/网络失败回 null
-     * 让上层回退 GitHub 直连，不把中继没填装成已是最新。 */
+    /** 先问自有中继：有清单数据就按它判新旧；无数据/网络失败回 null
+     * 让上层回退 GitHub 直连，不把中继没填装成已是最新。
+     * 清单全是公开信息，服务端只读放开，这里不带任何令牌（明文 HTTP 不发密钥）。 */
     private fun checkRelay(): UpdateCheckResult? {
         var connection: HttpURLConnection? = null
         return try {
@@ -114,10 +123,6 @@ object UpdateChecker {
                 readTimeout = 6_000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "YieYuMusic-UpdateCheck")
-                setRequestProperty(
-                    "Authorization",
-                    "Bearer ${SensitiveStrings.publicGatewayToken}",
-                )
             }
             val conn = checkNotNull(connection)
             (conn.responseCode in 200..299).takeIf { it } ?: return null
