@@ -15,6 +15,7 @@ import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.Connection
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,11 +80,12 @@ class CleartextGuardInterceptorTest {
         override val proxy: Proxy? = null
         override val proxySelector: ProxySelector = ProxySelector.getDefault()
         override val proxyAuthenticator: Authenticator = Authenticator.NONE
-        override val sslSocketFactory: SSLSocketFactory? = null
-        override val x509TrustManager: X509TrustManager? = null
+        override val sslSocketFactoryOrNull: SSLSocketFactory? = null
+        override val x509TrustManagerOrNull: X509TrustManager? = null
         override val hostnameVerifier: HostnameVerifier = HostnameVerifier { _, _ -> true }
         override val certificatePinner: CertificatePinner = CertificatePinner.DEFAULT
         override val connectionPool: ConnectionPool = ConnectionPool()
+        override val eventListener: EventListener = EventListener.NONE
     }
 
     private fun request(url: String, configure: Request.Builder.() -> Unit = {}): Request =
