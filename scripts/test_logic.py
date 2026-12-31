@@ -1337,6 +1337,15 @@ class PlaybackBridgeTest(unittest.TestCase):
                       / "MainActivity.kt")
         self.assertIn("AutoUpdatePrompt()", main)
 
+    def test_tab_swipe_switch_wiring(self):
+        # 左右滑切底部页：只在四 Tab 页生效、跟手位移、松手过阈值
+        # 或快甩才切相邻页，详情/播放页不抢手势，原版样子不改。
+        main = src_of(ROOT / "app/src/main/java/com/yieyu/music"
+                      / "MainActivity.kt")
+        self.assertIn("detectHorizontalDragGestures", main)
+        self.assertIn("tabSwipeOffset", main)
+        self.assertIn("navigateToTab", main)
+
     def test_auto_advance_policy_wiring(self):
         src = src_of(EXO_PLAYER_KT)
         self.assertIn("internal object AutoAdvancePolicy", src)

@@ -12,10 +12,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -40,10 +44,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +91,8 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import javax.inject.Inject
 import com.yieyu.core.player.LocalSongReader
 import com.yieyu.core.ui.AppPrefs
@@ -444,11 +454,94 @@ private fun MusicAppRoot(
     var bottomBarHeight by remember { mutableStateOf(80.dp) }
     val reservedBottom = bottomBarHeight
 
+    // 切 Tab 统一入口：底栏点击与左右滑共用同一套栈口径
+    fun navigateToTab(tab: TabItem) {
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        when (tab.route) {
+            AppRoute.Search.route -> {
+                val popped = navController.popBackStack(
+                    AppRoute.Search.route, false,
+                )
+                popped.takeUnless { it }?.let { _ ->
+                    navController.navigate(tab.navigateRoute) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+            else -> navController.navigate(tab.navigateRoute) {
+                popUpTo(AppRoute.Search.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    // 左右滑切底部页：只在四 Tab 页生效，跟手位移，松手过阈值或快甩
+    // 切相邻页；详情/播放页不抢手势，页内横滑控件先消费也不抢。
+    val tabSwipeOffset = remember { Animatable(0f) }
+    val tabSwipeScope = rememberCoroutineScope()
+    fun settleTabSwipe() {
+        tabSwipeScope.launch {
+            tabSwipeOffset.animateTo(0f, spring())
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
             startDestination = AppRoute.Search.route,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .offset {
+                    IntOffset(tabSwipeOffset.value.roundToInt(), 0)
+                }
+                .pointerInput(currentRoute) {
+                    (currentRoute in tabRoutes).takeIf { it }
+                        ?: return@pointerInput
+                    val velocityTracker = VelocityTracker()
+                    val thresholdPx = 64.dp.toPx()
+                    detectHorizontalDragGestures(
+                        onDragStart = { velocityTracker.resetTracking() },
+                        onDragEnd = {
+                            val velocity = velocityTracker
+                                .calculateVelocity().x
+                            val offset = tabSwipeOffset.value
+                            val index = tabs.indexOfFirst {
+                                it.route == currentRoute
+                            }
+                            val target = when {
+                                offset < -thresholdPx || velocity < -900f ->
+                                    tabs.getOrNull(index + 1)
+                                offset > thresholdPx || velocity > 900f ->
+                                    tabs.getOrNull(index - 1)
+                                else -> null
+                            }
+                            target?.let { navigateToTab(it) }
+                            settleTabSwipe()
+                        },
+                        onDragCancel = { settleTabSwipe() },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        velocityTracker.addPosition(
+                            change.uptimeMillis, change.position,
+                        )
+                        val index = tabs.indexOfFirst {
+                            it.route == currentRoute
+                        }
+                        val next = tabSwipeOffset.value + dragAmount
+                        val atEdge = (index <= 0 && next > 0f) ||
+                            (index >= tabs.lastIndex && next < 0f)
+                        val resisted = when {
+                            atEdge -> tabSwipeOffset.value +
+                                dragAmount * 0.35f
+                            else -> next
+                        }
+                        tabSwipeScope.launch {
+                            tabSwipeOffset.snapTo(resisted)
+                        }
+                    }
+                },
             // 转场只淡入淡出：整页位移与底栏/毛玻璃/下拉收起叠加是抖动源
             enterTransition = { fadeIn(tween(220)) },
             exitTransition = { fadeOut(tween(200)) },
@@ -730,10 +823,10 @@ private fun MusicAppRoot(
                             onClick = {
                                 // 设置页搜索框聚焦时键盘盖住底栏、焦点还留在
                                 // 设置页：先收键盘清焦点，点搜索主页才真跳回去
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
                                 when {
                                     selectedTabRoute == tab.route -> {
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
                                         // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；设置子页是内部状态、当前路由恒为设置模板，弹栈条件永远不成立，
                                         // 改发回列表信号
                                         appPrefs.retapTabToRoot.takeIf { it }?.let { _ ->
@@ -748,23 +841,7 @@ private fun MusicAppRoot(
                                             }
                                         }
                                     }
-                                    tab.route == AppRoute.Search.route -> {
-                                        // 主页就是起始目的地：直接弹回栈底保证落点，不走 navigate+restoreState（恢复已保存的设置栈时可能原地不动、
-                                        // 点了没反应）
-                                        val popped = navController.popBackStack(
-                                            AppRoute.Search.route, false,
-                                        )
-                                        popped.takeUnless { it }?.let { _ ->
-                                            navController.navigate(tab.navigateRoute) {
-                                                launchSingleTop = true
-                                            }
-                                        }
-                                    }
-                                    else -> navController.navigate(tab.navigateRoute) {
-                                        popUpTo(AppRoute.Search.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
+                                    else -> navigateToTab(tab)
                                 }
                             },
                             icon = {
