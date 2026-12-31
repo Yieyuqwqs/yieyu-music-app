@@ -69,6 +69,10 @@ val generateTestUnsealer by tasks.registering(Exec::class) {
     )
 }
 subprojects {
+    // 新库带 Kotlin 2.4 元数据，Hilt 2.58 自带读取器只认到 2.3：全配置强制新读取器
+    configurations.configureEach {
+        resolutionStrategy { force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21") }
+    }
     tasks.withType<Test>().configureEach {
         systemProperty(
             "yieyu.test.unsealer",

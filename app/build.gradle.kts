@@ -85,7 +85,7 @@ tasks.matching { it.name == "minifyReleaseWithR8" || it.name.contains("lint", ig
 
 android {
     namespace = "com.yieyu.music"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.yieyu.musicplayer"

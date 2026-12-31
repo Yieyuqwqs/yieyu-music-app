@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.yieyu.feature.discovery"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig { minSdk = 24 }
     buildFeatures { compose = true }
     compileOptions {

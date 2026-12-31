@@ -28,7 +28,7 @@ val remoteConfigUrl: String = (findProperty("remoteConfigUrl") as String?) ?: ""
 
 android {
     namespace = "com.yieyu.core.network"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 24

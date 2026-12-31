@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.yieyu.core.nativebridge"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
