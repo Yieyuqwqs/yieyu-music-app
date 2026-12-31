@@ -6,7 +6,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
-import androidx.media3.exoplayer.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 
 /** 处理器链：自定义处理器（抽头效果链/升频）→ 静音跳过 → Sonic → 相位声码器。 */
 class YieyuAudioProcessorChain(
