@@ -33,14 +33,14 @@ enum class StemModelTier(
                 url = "https://huggingface.co/csukuangfj/" +
                     "sherpa-onnx-spleeter-2stems-fp16/resolve/main/vocals.fp16.onnx",
                 sizeBytes = 19_681_017L,
-                sha256 = sha256Hex(0x24cef84aedcd1fe8L, 0x7c0b743ef3370ad3L, 0x4dc1fabf6c9014d6L, 0x128a75a538c7b668L),
+                sha256 = sha256Hex(0x24cef84aedcd1fe8uL, 0x7c0b743ef3370ad3uL, 0x4dc1fabf6c9014d6uL, 0x128a75a538c7b668uL),
             ),
             StemModelFile(
                 name = "accompaniment.fp16.onnx",
                 url = "https://huggingface.co/csukuangfj/" +
                     "sherpa-onnx-spleeter-2stems-fp16/resolve/main/accompaniment.fp16.onnx",
                 sizeBytes = 19_681_024L,
-                sha256 = sha256Hex(0xd14cea55793cc531L, 0xa5875f5f4da08207L, 0xd1c5ab9292e8e009L, 0x9a104eecb014fcc0L),
+                sha256 = sha256Hex(0xd14cea55793cc531uL, 0xa5875f5f4da08207uL, 0xd1c5ab9292e8e009uL, 0x9a104eecb014fcc0uL),
             ),
         ),
     ),

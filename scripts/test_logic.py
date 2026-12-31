@@ -1780,8 +1780,12 @@ class BridgeAndR8GuardTest(unittest.TestCase):
     def test_font_catalog_sha_pinned(self):
         catalog = find_src("LXGWWenKai", "core/domain/src/main/kotlin/**/*.kt")
         self.assertIsNotNone(catalog)
-        hashes = _quoted_hex64(src_of(catalog))
-        self.assertGreaterEqual(len(hashes), 5)  # 五款下载字体全钉哈希
+        src = src_of(catalog)
+        hashes = _quoted_hex64(src)
+        chunked = ["".join(g) for g in __import__("re").findall(
+            r"sha256Hex\(0x([0-9a-f]{16})uL, 0x([0-9a-f]{16})uL, "
+            r"0x([0-9a-f]{16})uL, 0x([0-9a-f]{16})uL\)", src)]
+        self.assertGreaterEqual(len(hashes) + len(chunked), 5)  # 五款下载字体全钉哈希
         self.assertEqual(list(ROOT.glob("app/src/main/assets/fonts/*.ttf")), [])
 
 

@@ -22,7 +22,7 @@ enum class AppFont(
         "LXGWWenKai-Regular.ttf",
         "https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/" +
             "fonts/TTF/LXGWWenKai-Regular.ttf",
-        sha256Hex(0x2d73eea94ad80899L, 0x9d90c0000c239a84L, 0xa33b09d4bc6ab6c5L, 0xb8bbf1eda8a7fc8bL),
+        sha256Hex(0x2d73eea94ad80899uL, 0x9d90c0000c239a84uL, 0xa33b09d4bc6ab6c5uL, 0xb8bbf1eda8a7fc8buL),
         25_928_940L,
     ),
     NOTO_SERIF(
@@ -30,7 +30,7 @@ enum class AppFont(
         "NotoSerifCJKsc-Regular.otf",
         "https://raw.githubusercontent.com/notofonts/noto-cjk/main/" +
             "Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
-        sha256Hex(0x2a2eae2628df8355L, 0x6c54018c41e20fa5L, 0x32c1b862c5256ae8L, 0xb3f23feb918d12caL),
+        sha256Hex(0x2a2eae2628df8355uL, 0x6c54018c41e20fa5uL, 0x32c1b862c5256ae8uL, 0xb3f23feb918d12cauL),
         24_543_080L,
     ),
     MA_SHAN_ZHENG(
@@ -38,7 +38,7 @@ enum class AppFont(
         "MaShanZheng-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/mashanzheng/MaShanZheng-Regular.ttf",
-        sha256Hex(0x6d2546bb189c732aL, 0x8ca29af9e22457b1L, 0x52387d158aa459e4L, 0xac2ce1e51788b7fbL),
+        sha256Hex(0x6d2546bb189c732auL, 0x8ca29af9e22457b1uL, 0x52387d158aa459e4uL, 0xac2ce1e51788b7fbuL),
         5_857_936L,
     ),
     ZHI_MANG_XING(
@@ -46,7 +46,7 @@ enum class AppFont(
         "ZhiMangXing-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/zhimangxing/ZhiMangXing-Regular.ttf",
-        sha256Hex(0x644e0cae9b40f0b1L, 0x0ab729a01bd32032L, 0xe3973bac22be3dccL, 0xae01bf6ae7fde969L),
+        sha256Hex(0x644e0cae9b40f0b1uL, 0x0ab729a01bd32032uL, 0xe3973bac22be3dccuL, 0xae01bf6ae7fde969uL),
         4_063_532L,
     ),
     LONG_CANG(
@@ -54,7 +54,7 @@ enum class AppFont(
         "LongCang-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/longcang/LongCang-Regular.ttf",
-        sha256Hex(0xe5bf2c3f24ef2327L, 0xc6f136d8f73e2f9dL, 0xfdf44896fdbeb35aL, 0x9515f44777bb91bcL),
+        sha256Hex(0xe5bf2c3f24ef2327uL, 0xc6f136d8f73e2f9duL, 0xfdf44896fdbeb35auL, 0x9515f44777bb91bcuL),
         5_162_508L,
     ),
     ;
