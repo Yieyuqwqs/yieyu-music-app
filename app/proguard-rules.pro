@@ -71,7 +71,7 @@
 -dontwarn androidx.media3.**
 -dontwarn androidx.compose.**
 # window-core 引用的厂商可选扩展类，运行时不存在走降级
--dontwarn androidx.window.extensions.**
+-dontwarn androidx.window.**
 -dontwarn okhttp3.**
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlinx.serialization.**
