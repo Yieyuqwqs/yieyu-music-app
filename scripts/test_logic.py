@@ -1325,6 +1325,18 @@ class PlaybackBridgeTest(unittest.TestCase):
         self.assertIn('media3 = "1.11.2"',
                       src_of(ROOT / "gradle/libs.versions.toml"))
 
+    def test_auto_update_prompt_on_open(self):
+        # 打开软件自动查更新：有确凿新包才弹窗，无更新/失败/比不出
+        # 一律安静不打扰；每进程只查一次，手动检查入口保留。
+        prompt = src_of(ROOT / "feature/settings/src/main/java/com/yieyu/music"
+                        / "AutoUpdatePrompt.kt")
+        self.assertIn("UpdateChecker.check", prompt)
+        self.assertIn("comparisonUnknown", prompt)
+        self.assertIn("AlertDialog", prompt)
+        main = src_of(ROOT / "app/src/main/java/com/yieyu/music"
+                      / "MainActivity.kt")
+        self.assertIn("AutoUpdatePrompt()", main)
+
     def test_auto_advance_policy_wiring(self):
         src = src_of(EXO_PLAYER_KT)
         self.assertIn("internal object AutoAdvancePolicy", src)

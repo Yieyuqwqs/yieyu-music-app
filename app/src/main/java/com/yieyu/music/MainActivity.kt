@@ -280,6 +280,8 @@ class MainActivity : ComponentActivity() {
                     )
                     }
                 }
+                // 打开软件自动查更新：有新包才弹窗，无更新安静
+                AutoUpdatePrompt()
             }
             }
         }
