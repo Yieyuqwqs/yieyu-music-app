@@ -52,6 +52,11 @@ fun AutoUpdatePrompt() {
     }
 
     val update = found ?: return
+    val noPackageNote = tr(
+        "没找到适合本机架构的直链，去设置里检查更新核对",
+        "No package for this device; check in Settings",
+    )
+    val downloadedNote = tr("下载完成，校验通过", "Downloaded and verified")
     AlertDialog(
         onDismissRequest = { found = null },
         title = { Text(tr("有新包", "Update available")) },
@@ -99,10 +104,7 @@ fun AutoUpdatePrompt() {
                             progress = 0f
                             note = null
                             when (val url = update.downloadUrl) {
-                                null -> note = tr(
-                                    "没找到适合本机架构的直链，去设置里检查更新核对",
-                                    "No package for this device; check in Settings",
-                                )
+                                null -> note = noPackageNote
                                 else -> when (
                                     val outcome = UpdateDownloader.download(
                                         context, url, update.assetName,
@@ -117,10 +119,7 @@ fun AutoUpdatePrompt() {
                                 ) {
                                     is UpdateDownloadResult.Ready -> {
                                         readyFile = outcome.file
-                                        note = tr(
-                                            "下载完成，校验通过",
-                                            "Downloaded and verified",
-                                        )
+                                        note = downloadedNote
                                         UpdateDownloader.install(
                                             context, outcome.file,
                                         )?.let { note = it }
