@@ -10,6 +10,7 @@ plugins {
 android {
     namespace = "com.yieyu.feature.tools"
     compileSdk = 37
+    compileSdkMinor = 0
     defaultConfig { minSdk = 24 }
     buildFeatures { compose = true }
     compileOptions {

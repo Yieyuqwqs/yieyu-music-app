@@ -25,7 +25,7 @@ runs:
   using: composite
   steps:
     - name: JDK 17
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
         distribution: temurin
         java-version: "17"
@@ -34,20 +34,20 @@ runs:
     # sdkmanager 反复确认安装。
     - name: 缓存 Android SDK / NDK / CMake（省掉每 job 50~60 秒）
       id: android-sdk-cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
-          ${{ env.ANDROID_HOME }}/platforms/android-37
+          ${{ env.ANDROID_HOME }}/platforms/android-37.0
           ${{ env.ANDROID_HOME }}/build-tools/37.0.0
           ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
           ${{ env.ANDROID_HOME }}/cmake/3.22.1
           ${{ env.ANDROID_HOME }}/licenses
-        key: android-sdk-37-ndk26-cmake322-v4
+        key: android-sdk-37.0-ndk26-cmake322-v5
 
     # setup-gradle 自带 Gradle User Home 缓存（依赖/transforms/本地
     # build cache），但缓存键按 job id 分开。
     - name: Gradle（含依赖缓存）
-      uses: gradle/actions/setup-gradle@v4
+      uses: gradle/actions/setup-gradle@v6
       with:
         gradle-version: ${{ inputs.gradle-version }}
         gradle-home-cache-excludes: ${{ inputs.cache-scope != 'none' && 'caches/build-cache-1' || '' }}
@@ -56,7 +56,7 @@ runs:
     # compile 存的 release 能直接命中，反之亦然。
     - name: 恢复跨 job Gradle build cache（仅出包）
       if: inputs.cache-scope != 'none'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.gradle/caches/build-cache-1
         key: yieyu-gradle-buildcache-${{ inputs.cache-scope }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -68,7 +68,7 @@ runs:
     - name: 恢复 native .cxx 增量缓存（仅出包）
       id: cxx-cache
       if: inputs.cache-scope != 'none'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: core/native/.cxx
         key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
@@ -98,7 +98,7 @@ runs:
         # 只装缺的，且按精确版本目录判断：runner 镜像预装的其它版本
         # NDK/CMake 不能冒充项目要的版本，否则缓存里存的也是错版本。
         MISSING=""
-        [ -d "$ANDROID_HOME/platforms/android-37" ] || MISSING="$MISSING platforms;android-37"
+        [ -d "$ANDROID_HOME/platforms/android-37.0" ] || MISSING="$MISSING platforms;android-37.0"
         [ -d "$ANDROID_HOME/build-tools/37.0.0" ] || MISSING="$MISSING build-tools;37.0.0"
         [ -d "$ANDROID_HOME/ndk/26.1.10909125" ] || MISSING="$MISSING ndk;26.1.10909125"
         [ -d "$ANDROID_HOME/cmake/3.22.1" ] || MISSING="$MISSING cmake;3.22.1"

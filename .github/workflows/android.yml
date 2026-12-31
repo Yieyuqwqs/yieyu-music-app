@@ -36,13 +36,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # v2 起连解压产物（头文件 + libphonon.so）一起缓存：
       # 只缓存 zip 时命中也要重新解压 181MB，缓存了产物才能整步跳过。
       - name: 缓存 Steam Audio SDK（181MB 下载物 + 解压产物，命中就不再下载）
         id: steamaudio-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .steamaudio
@@ -56,7 +56,7 @@ jobs:
 
       - name: 缓存混响 IR（6.5MB，命中就不下载）
         id: ir-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: app/src/main/assets/ir
           key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
@@ -111,7 +111,7 @@ jobs:
       - name: 存跨 job Gradle build cache（供 release 复用）
         if: always()
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.gradle/caches/build-cache-1
           key: yieyu-gradle-buildcache-compile-${{ github.run_id }}-${{ github.run_attempt }}
@@ -119,7 +119,7 @@ jobs:
       - name: 存 native .cxx 增量缓存
         if: always() && steps.setup.outputs.cxx-cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: core/native/.cxx
           key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
@@ -220,11 +220,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 缓存 Steam Audio SDK（与 compile 同缓存，含解压产物）
         id: steamaudio-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .steamaudio
@@ -240,7 +240,7 @@ jobs:
       # 卷积预设全回退算法内核，用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
       - name: 缓存混响 IR（6.5MB，命中就不下载）
         id: ir-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: app/src/main/assets/ir
           key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
@@ -325,7 +325,7 @@ jobs:
       - name: 存跨 job Gradle build cache（供下一 run 复用）
         if: always()
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.gradle/caches/build-cache-1
           key: yieyu-gradle-buildcache-release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -333,7 +333,7 @@ jobs:
       - name: 存 native .cxx 增量缓存
         if: always() && steps.setup.outputs.cxx-cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: core/native/.cxx
           key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
@@ -482,10 +482,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 缓存 Steam Audio SDK
         id: steamaudio-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .steamaudio
@@ -497,7 +497,7 @@ jobs:
         run: sh scripts/fetch-steamaudio.sh
       - name: 缓存混响 IR
         id: ir-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: app/src/main/assets/ir
           key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
@@ -562,7 +562,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 取 release arm64 包
         uses: actions/download-artifact@v8
         with:
@@ -570,12 +570,12 @@ jobs:
           merge-multiple: true
           path: first
       - name: 取 release mapping 密文
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: yieyu-release-mapping-enc-${{ github.run_number }}
           path: first-enc
       - name: 取漂移包
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: yieyu-drift-package
           path: drift-out
@@ -639,7 +639,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -662,7 +662,7 @@ jobs:
       - name: 缓存 Steam Audio SDK（与出包共用同一缓存，含解压产物）
         id: steamaudio-cache
         if: steps.need.outputs.needed == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .steamaudio
@@ -736,7 +736,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 构建环境
         uses: ./.github/actions/setup

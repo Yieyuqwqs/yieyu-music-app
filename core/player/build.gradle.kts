@@ -9,6 +9,7 @@ plugins {
 android {
     namespace = "com.yieyu.core.player"
     compileSdk = 37
+    compileSdkMinor = 0
     defaultConfig {
         minSdk = 24
         // 通知栏控制只能在真机/模拟器上验：按钮、自绘布局、PendingIntent 都是运行时的东西
