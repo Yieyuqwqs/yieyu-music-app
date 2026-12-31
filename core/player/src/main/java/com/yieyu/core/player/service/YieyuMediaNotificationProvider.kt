@@ -101,6 +101,9 @@ class YieyuMediaNotificationProvider(
         return MediaNotification(NOTIFICATION_ID, notification)
     }
 
+    override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
+        MediaNotification.Provider.NotificationChannelInfo(CHANNEL_ID, "播放控制")
+
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = false
 
     /** media3 是否已经向我们要过通知：没发过就不凭空造一条出来 */
