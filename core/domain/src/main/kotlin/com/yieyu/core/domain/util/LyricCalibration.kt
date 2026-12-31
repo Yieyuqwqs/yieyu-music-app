@@ -59,10 +59,7 @@ data class LyricCalibration(
 
     /** 设某一行的逐行偏移（0 = 清除该行）；[totalLines] 更新指纹 */
     fun withLineOffset(index: Int, offsetMs: Long, totalLines: Int): LyricCalibration {
-        val next = lineOffsetsMs.toMutableMap().apply {
-            offsetMs.takeIf { it != 0L }
-                ?.let { put(index, it) } ?: remove(index)
-        }
+        val next = (lineOffsetsMs + (index to offsetMs)).filterValues { it != 0L }
         return copy(
             lineOffsetsMs = next,
             lineCount = totalLines.takeIf { next.isNotEmpty() } ?: 0,
