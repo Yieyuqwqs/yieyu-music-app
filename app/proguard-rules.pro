@@ -70,6 +70,8 @@
 # --- Media3：AAR 自带 consumer rules。
 -dontwarn androidx.media3.**
 -dontwarn androidx.compose.**
+# window-core 引用的厂商可选扩展类，运行时不存在走降级
+-dontwarn androidx.window.extensions.**
 -dontwarn okhttp3.**
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlinx.serialization.**
