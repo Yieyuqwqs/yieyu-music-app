@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.yieyu.feature.settings"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig { minSdk = 24 }
     buildFeatures { compose = true; buildConfig = true }
     // UpdateChecker 按 CI 编号比新旧，构建身份与 app 同口径注入

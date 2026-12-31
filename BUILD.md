@@ -4,8 +4,8 @@
 | 项 | 要求 |
 | --- | --- |
 | JDK | 17 |
-| Gradle | 8.11.1（`gradle/wrapper/gradle-wrapper.properties` 已钉版本） |
-| Android SDK | compileSdk 35 / build-tools 35.0.0 |
+| Gradle | 8.14（`gradle/wrapper/gradle-wrapper.properties` 已钉版本） |
+| Android SDK | compileSdk 36 / build-tools 36.0.0 |
 | NDK | r26（`26.1.10909125`） |
 | CMake | 3.22.1 |
 | minSdk | 24 |
@@ -13,7 +13,7 @@
 ## 生成 wrapper
 仓库不提交 `gradle-wrapper.jar`，二选一：
 ```bash
-gradle wrapper --gradle-version 8.11.1     # 有 gradle 的机器
+gradle wrapper --gradle-version 8.14     # 有 gradle 的机器
 # 或用 Android Studio 打开工程，它会提示生成
 ```
 
@@ -28,7 +28,7 @@ sh scripts/preflight.sh        # 不变量：catalog 引用/包名/括号/JNI �
 
 ## CI
 `.github/workflows/android.yml` 四个 job（`compile` / `release` / `native` / `test`），
-共用 `.github/actions/setup`（JDK 17 + Gradle 8.11.1 + SDK 35/NDK/CMake + 生成 wrapper）：
+共用 `.github/actions/setup`（JDK 17 + Gradle 8.14 + SDK 36/NDK/CMake + 生成 wrapper）：
 1. `compile`：preflight 快速闸门 + `assembleDebug`（不含 R8）
 2. `release`：`assembleRelease`（R8 + 资源压缩，漏 keep 多为运行时崩，故每次推送都跑）
 3. `native`：x86_64 模拟器跑 `:core:native` + `:core:player` 仪器测试

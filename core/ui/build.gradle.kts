@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.yieyu.core.ui"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig { minSdk = 24 }
     buildFeatures { compose = true }
     compileOptions {

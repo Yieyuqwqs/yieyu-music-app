@@ -1,5 +1,5 @@
 name: Android 构建环境
-description: JDK 17 + Gradle 8.11.1 + SDK 35 / NDK r26 / CMake + 生成 gradle wrapper
+description: JDK 17 + Gradle 8.14 + SDK 36 / NDK r26 / CMake + 生成 gradle wrapper
 
 # 抽成 composite action 的原因：apk 与 test 两个 job 需要完全相同的环境，
 # 复制两遍迟早会漂移（比如一个装了 NDK 另一个没装），届时错误会非常难查。
@@ -8,7 +8,7 @@ inputs:
   gradle-version:
     description: Gradle 版本
     required: false
-    default: "8.11.1"
+    default: "8.14"
   cache-scope:
     description: >-
       出包缓存作用域（compile / release）。只有出包 job 传，
@@ -37,12 +37,12 @@ runs:
       uses: actions/cache@v4
       with:
         path: |
-          ${{ env.ANDROID_HOME }}/platforms/android-35
-          ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+          ${{ env.ANDROID_HOME }}/platforms/android-36
+          ${{ env.ANDROID_HOME }}/build-tools/36.0.0
           ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
           ${{ env.ANDROID_HOME }}/cmake/3.22.1
           ${{ env.ANDROID_HOME }}/licenses
-        key: android-sdk-35-ndk26-cmake322-v2
+        key: android-sdk-36-ndk26-cmake322-v3
 
     # setup-gradle 自带 Gradle User Home 缓存（依赖/transforms/本地
     # build cache），但缓存键按 job id 分开。
@@ -98,8 +98,8 @@ runs:
         # 只装缺的，且按精确版本目录判断：runner 镜像预装的其它版本
         # NDK/CMake 不能冒充项目要的版本，否则缓存里存的也是错版本。
         MISSING=""
-        [ -d "$ANDROID_HOME/platforms/android-35" ] || MISSING="$MISSING platforms;android-35"
-        [ -d "$ANDROID_HOME/build-tools/35.0.0" ] || MISSING="$MISSING build-tools;35.0.0"
+        [ -d "$ANDROID_HOME/platforms/android-36" ] || MISSING="$MISSING platforms;android-36"
+        [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || MISSING="$MISSING build-tools;36.0.0"
         [ -d "$ANDROID_HOME/ndk/26.1.10909125" ] || MISSING="$MISSING ndk;26.1.10909125"
         [ -d "$ANDROID_HOME/cmake/3.22.1" ] || MISSING="$MISSING cmake;3.22.1"
         if [ -n "$MISSING" ]; then
