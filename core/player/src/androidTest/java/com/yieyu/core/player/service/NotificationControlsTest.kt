@@ -202,7 +202,7 @@ class NotificationControlsTest {
                 command: Int,
             ): NotificationCompat.Action = mediaAction(icon, title, command)
 
-            // media3 1.4.1 的 ActionFactory 有四个抽象成员（文档看着只有两个）。
+            // media3 1.11 的 ActionFactory 有四个抽象成员（文档看着只有两个）。
             // 测试只需要能让 provider 造出通知，自定义动作一律返回同一个占位动作。
             override fun createCustomAction(
                 mediaSession: MediaSession,
@@ -220,8 +220,8 @@ class NotificationControlsTest {
 
             override fun createMediaActionPendingIntent(
                 mediaSession: MediaSession,
-                command: Long,
-            ): PendingIntent = broadcastPending(command)
+                command: Int,
+            ): PendingIntent = broadcastPending(command.toLong())
 
             private fun mediaAction(
                 icon: IconCompat?,
