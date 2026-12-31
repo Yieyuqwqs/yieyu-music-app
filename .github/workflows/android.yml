@@ -106,6 +106,9 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleDebug --continue --stacktrace
 
+      - name: ③b Baseline 生成器编译（测试模块不进正式包，防接线腐烂）
+        run: ./gradlew :baselineprofile:assembleDebug --stacktrace
+
       # 存跨 job build cache + .cxx（恢复在 setup action 里）：
       # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍。
       - name: 存跨 job Gradle build cache（供 release 复用）

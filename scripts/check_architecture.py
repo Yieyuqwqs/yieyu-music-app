@@ -31,6 +31,7 @@ MODULE_DUTIES = {
     ":feature:settings": "全部设置页、外观、账号、解析器、歌词设置",
     ":feature:discovery": "发现页、首页问候、智能电台",
     ":feature:tools": "工具箱：练习、专业工具、创意工具、闹钟、分轨",
+    ":baselineprofile": "Baseline Profile 生成与启动基准（测试模块，不进正式包）",
 }
 
 # (规则, 模块, 目标) -> 理由。目标为 project 路径或库标记 media3/quickjs。

@@ -10,6 +10,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 // ---- 发布签名与版本（防泄露口径，见 RELEASE.md「防泄露硬化」） ---- keystore 永不进仓库：
@@ -203,6 +204,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     // Baseline Profile：baselineProfiles/baseline-prof.txt 编进 APK dexopt，首启 AOT 热点
     implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     // SettingsViewModel 用到 viewModelScope（KTX 已并入 lifecycle-viewmodel，这里显式声明不靠传递依赖）

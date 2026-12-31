@@ -30,3 +30,4 @@ include(":feature:tools")
 include(":feature:discovery")
 include(":feature:settings")
 include(":feature:library")
+include(":baselineprofile") // Baseline Profile 生成器（只进测试包，不进正式包）
