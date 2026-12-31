@@ -14,6 +14,7 @@ import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,6 +24,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -223,6 +225,7 @@ internal object AutoAdvancePolicy {
 
 /** 唯一播放器实现：只播网络 URL 流，不扫描本地文件、不做任何脚本解析。 */
 @Singleton
+@OptIn(UnstableApi::class)
 class ExoMusicPlayer @Inject constructor(
     @ApplicationContext internal val appContext: Context,
     internal val urlResolver: UrlResolver,
@@ -458,6 +461,8 @@ class ExoMusicPlayer @Inject constructor(
         .setHandleAudioBecomingNoisy(false)
         // 息屏保 CPU+WiFi：下一首解析/拉流不被 Doze 冻住（WAKE_LOCK 权限已声明）
         .setWakeMode(C.WAKE_MODE_NETWORK)
+        // Media3 1.11 动态调度默认开会让位置采样拿旧值（上游 #3286），逐字时钟被往回拽显僵硬，关掉恢复固定间隔
+        .experimentalSetDynamicSchedulingEnabled(false)
         // 缓冲恢复旧版：不设 LoadControl，吃 Media3 默认值（min/max 50s、
         // 首播 2.5s）。
         .build()

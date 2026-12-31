@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.audio.AudioProcessor
@@ -13,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -382,6 +384,7 @@ class DualEarPlayer @Inject constructor(
 
     // ------------------------------------------------------------ 内部
 
+    @OptIn(UnstableApi::class)
     private fun ensureEars(): Map<EarSide, Ear> {
         ears?.let { return it }
         val created = EarSide.entries.associateWith { side ->
@@ -423,6 +426,8 @@ class DualEarPlayer @Inject constructor(
                     /* handleAudioFocus = */ false,
                 )
                 .setHandleAudioBecomingNoisy(true)
+                // 同主播放器关动态调度，进度采样不拿旧值
+                .experimentalSetDynamicSchedulingEnabled(false)
                 // 缓冲同主播放器回旧版 Media3 默认 LoadControl
                 .build()
             val ear = Ear(side, processor, player)

@@ -1313,6 +1313,18 @@ class PlaybackBridgeTest(unittest.TestCase):
         self.assertNotIn("CleartextPolicy", src)
         self.assertNotIn("allowCleartext", src)
 
+    def test_dynamic_scheduling_off_for_lyric_clock(self):
+        # Media3 1.11 动态调度默认开，getCurrentPosition 拿旧值
+        # （上游 #3286 修复只在 1.12 线），逐字时钟被往回拽显僵硬；
+        # 读位置的播放器全关，不降级 Media3。
+        player_dir = ROOT / "core/player/src/main/java/com/yieyu/core/player"
+        for name in ("ExoMusicPlayer.kt", "DjPlayer.kt", "DualEarPlayer.kt"):
+            self.assertIn(
+                "experimentalSetDynamicSchedulingEnabled(false)",
+                src_of(player_dir / name), name)
+        self.assertIn('media3 = "1.11.2"',
+                      src_of(ROOT / "gradle/libs.versions.toml"))
+
     def test_auto_advance_policy_wiring(self):
         src = src_of(EXO_PLAYER_KT)
         self.assertIn("internal object AutoAdvancePolicy", src)
