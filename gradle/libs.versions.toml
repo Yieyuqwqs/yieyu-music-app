@@ -5,7 +5,7 @@ ksp = "2.3.16"
 hilt = "2.58"
 hiltNav = "1.3.0"
 coroutines = "1.11.0"
-serialization = "1.9.0"
+serialization = "1.13.0"
 javaxInject = "1"
 coreKtx = "1.18.0"
 lifecycle = "2.10.0"
@@ -13,20 +13,20 @@ activityCompose = "1.12.4"
 composeBom = "2026.06.01"
 navigation = "2.9.8"
 media3 = "1.11.2"
-okhttp = "4.12.0"
+okhttp = "5.5.1"
 coil = "2.7.0"
 palette = "1.1.0"
 datastore = "1.2.1"
 # 平台账号 cookie 加密存储。
 securityCrypto = "1.1.0"
 # 扫码登录二维码本地编码（纯 Java，无 Android 依赖）
-zxing = "3.5.3"
+zxing = "3.6.0"
 # AI 分轨推理运行时（夜雨拍板内置，约 4MB）：只用 libonnxruntime.so 走 C API，
 # Java/JNI 胶水库打包排除，模型仍插件下载不进包
 onnxruntimeMobile = "1.18.0"
 # Lyricon（词幕）Provider 协议：官方 AAR（所有版本）minCompileSdk=36 且
 # Kotlin 2.3 编译。
-quickjsKt = "1.0.0-alpha13"
+quickjsKt = "1.1.5"
 # Kover 覆盖率：与 Kotlin 2.3.21 同期。
 kover = "0.9.11"
 junit = "4.13.2"
