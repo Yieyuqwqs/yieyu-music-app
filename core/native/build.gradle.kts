@@ -87,7 +87,8 @@ android {
     }
 }
 
-tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") || it.name.startsWith("ksp") }
+tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("configureCMake") ||
+        it.name.startsWith("buildCMake") || it.name.startsWith("compile") || it.name.startsWith("ksp") }
     .configureEach { dependsOn(generateNativeKey) }
 
 // JNI 动态注册表生成（RegisterNatives）：类名不进 .so，bridge 类可自由改名。
@@ -117,6 +118,7 @@ android {
     }
 }
 tasks.matching {
-    it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") ||
+    it.name.startsWith("externalNativeBuild") || it.name.startsWith("configureCMake") ||
+        it.name.startsWith("buildCMake") || it.name.startsWith("compile") ||
         it.name.startsWith("ksp") || it.name.contains("lint", ignoreCase = true)
 }.configureEach { dependsOn(generateJniRegister) }
