@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.sha256Hex
+
 import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.domain.util.finiteOr
 import com.yieyu.core.domain.util.finiteOrNull
@@ -20,7 +22,7 @@ enum class AppFont(
         "LXGWWenKai-Regular.ttf",
         "https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/" +
             "fonts/TTF/LXGWWenKai-Regular.ttf",
-        "2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b",
+        sha256Hex(0x2d73eea94ad80899L, 0x9d90c0000c239a84L, 0xa33b09d4bc6ab6c5L, 0xb8bbf1eda8a7fc8bL),
         25_928_940L,
     ),
     NOTO_SERIF(
@@ -28,7 +30,7 @@ enum class AppFont(
         "NotoSerifCJKsc-Regular.otf",
         "https://raw.githubusercontent.com/notofonts/noto-cjk/main/" +
             "Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
-        "2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca",
+        sha256Hex(0x2a2eae2628df8355L, 0x6c54018c41e20fa5L, 0x32c1b862c5256ae8L, 0xb3f23feb918d12caL),
         24_543_080L,
     ),
     MA_SHAN_ZHENG(
@@ -36,7 +38,7 @@ enum class AppFont(
         "MaShanZheng-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/mashanzheng/MaShanZheng-Regular.ttf",
-        "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb",
+        sha256Hex(0x6d2546bb189c732aL, 0x8ca29af9e22457b1L, 0x52387d158aa459e4L, 0xac2ce1e51788b7fbL),
         5_857_936L,
     ),
     ZHI_MANG_XING(
@@ -44,7 +46,7 @@ enum class AppFont(
         "ZhiMangXing-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/zhimangxing/ZhiMangXing-Regular.ttf",
-        "644e0cae9b40f0b10ab729a01bd32032e3973bac22be3dccae01bf6ae7fde969",
+        sha256Hex(0x644e0cae9b40f0b1L, 0x0ab729a01bd32032L, 0xe3973bac22be3dccL, 0xae01bf6ae7fde969L),
         4_063_532L,
     ),
     LONG_CANG(
@@ -52,7 +54,7 @@ enum class AppFont(
         "LongCang-Regular.ttf",
         "https://raw.githubusercontent.com/google/fonts/main/" +
             "ofl/longcang/LongCang-Regular.ttf",
-        "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc",
+        sha256Hex(0xe5bf2c3f24ef2327L, 0xc6f136d8f73e2f9dL, 0xfdf44896fdbeb35aL, 0x9515f44777bb91bcL),
         5_162_508L,
     ),
     ;

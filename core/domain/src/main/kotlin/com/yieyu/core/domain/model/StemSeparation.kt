@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.sha256Hex
+
 /** AI 分轨的输入来源：只认本机已有文件，在线流不分离（不碰解析/拉流冻结层）。 */
 enum class StemSourceKind { LOCAL_FILE, DOWNLOADED_FILE, ONLINE_STREAM }
 
@@ -31,14 +33,14 @@ enum class StemModelTier(
                 url = "https://huggingface.co/csukuangfj/" +
                     "sherpa-onnx-spleeter-2stems-fp16/resolve/main/vocals.fp16.onnx",
                 sizeBytes = 19_681_017L,
-                sha256 = "24cef84aedcd1fe87c0b743ef3370ad34dc1fabf6c9014d6128a75a538c7b668",
+                sha256 = sha256Hex(0x24cef84aedcd1fe8L, 0x7c0b743ef3370ad3L, 0x4dc1fabf6c9014d6L, 0x128a75a538c7b668L),
             ),
             StemModelFile(
                 name = "accompaniment.fp16.onnx",
                 url = "https://huggingface.co/csukuangfj/" +
                     "sherpa-onnx-spleeter-2stems-fp16/resolve/main/accompaniment.fp16.onnx",
                 sizeBytes = 19_681_024L,
-                sha256 = "d14cea55793cc531a5875f5f4da08207d1c5ab9292e8e0099a104eecb014fcc0",
+                sha256 = sha256Hex(0xd14cea55793cc531L, 0xa5875f5f4da08207L, 0xd1c5ab9292e8e009L, 0x9a104eecb014fcc0L),
             ),
         ),
     ),
