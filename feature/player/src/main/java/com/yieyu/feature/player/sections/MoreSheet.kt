@@ -35,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -102,16 +104,114 @@ internal fun MoreSheet(
     onCrossSource: (() -> Unit)? = null,
     onFluidVisualizer: () -> Unit = {},
 ) {
-    val tokens = LocalYieYuTokens.current
+    var detailName by rememberSaveable(section) { mutableStateOf<String?>(null) }
+    val detail = MoreDetail.entries.firstOrNull { it.name == detailName }
+    fun openDetail(target: MoreDetail) { detailName = target.name }
     PlayerSheet(onDismiss = onDismiss) {
         SheetHeader(
-            title = section.title,
-            onBack = section.takeUnless { it == MoreSection.ROOT }
-                ?.let { { onSectionChange(MoreSection.ROOT) } },
+            title = detail?.title ?: section.title,
+            onBack = detail?.let { { detailName = null } }
+                ?: section.takeUnless { it == MoreSection.ROOT }
+                    ?.let { { onSectionChange(MoreSection.ROOT) } },
             onClose = onDismiss,
         )
-        when (section) {
-            MoreSection.ROOT -> MoreRows(
+        when {
+            detail != null -> when (detail) {
+                MoreDetail.SPEED -> PlaybackToolsSection(state, onIntent, "speed")
+                MoreDetail.PITCH -> PlaybackToolsSection(state, onIntent, "pitch")
+                MoreDetail.CROSSFADE -> PlaybackToolsSection(state, onIntent, "crossfade")
+                MoreDetail.GAPLESS -> PlaybackToolsSection(state, onIntent, "gapless")
+                MoreDetail.SLEEP -> PlaybackToolsSection(state, onIntent, "sleep")
+                MoreDetail.AB_LOOP -> PlaybackToolsSection(state, onIntent, "ab")
+                MoreDetail.PODCAST -> PodcastSection(state, positionFlow, onIntent)
+                MoreDetail.REVERSE -> ReverseSection(state, positionFlow, onIntent)
+                MoreDetail.LOUDNESS -> LoudnessSection(state, onIntent)
+                MoreDetail.GAIN -> AudioSection(state, onIntent, "gain")
+                MoreDetail.VINYL -> AudioSection(state, onIntent, "vinyl")
+                MoreDetail.EQ_PRESET -> AudioSection(state, onIntent, "eq")
+                MoreDetail.VOCAL -> AudioSection(state, onIntent, "vocal")
+                MoreDetail.REVERB -> AudioSection(state, onIntent, "reverb")
+                MoreDetail.HIRES -> AudioSection(state, onIntent, "hires")
+                MoreDetail.HRTF -> AudioSection(state, onIntent, "hrtf")
+                MoreDetail.SURROUND -> AudioSection(state, onIntent, "surround")
+                MoreDetail.ORBIT -> AudioSection(state, onIntent, "orbit")
+                MoreDetail.RESTORE -> RestoreSection(state, onIntent)
+                MoreDetail.MULTIBAND -> MultibandSection(state, onIntent)
+                MoreDetail.EXPANDER -> ExpanderSection(state, onIntent)
+                MoreDetail.AIR -> AirSection(state, onIntent)
+                MoreDetail.HEADPHONE -> HeadphoneSection(state, onIntent)
+                MoreDetail.CHANNEL -> ChannelSection(state, onIntent)
+                MoreDetail.NOISE -> NoiseMixSection()
+                MoreDetail.COVER -> {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CoverStyle.entries.forEach { style ->
+                            CapsuleChip(
+                                selected = coverStyle == style,
+                                onClick = { onCoverStyleChange(style) },
+                                label = { Text(style.label) },
+                            )
+                        }
+                    }
+                }
+                MoreDetail.SPECTRUM -> {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SpectrumStyle.entries.forEach { style ->
+                            CapsuleChip(
+                                selected = spectrumStyle == style,
+                                onClick = { onSpectrumStyleChange(style) },
+                                label = { Text(style.label) },
+                            )
+                        }
+                    }
+                    MoreRows(listOf(
+                        MoreRowSpec.Switch(
+                            id = "more.display.spectrum.switch",
+                            label = "频谱显示",
+                            checked = showSpectrum,
+                            onCheckedChange = onShowSpectrumChange,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.display.fluid",
+                            icon = Icons.Filled.GraphicEq,
+                            label = "全屏流体可视化",
+                            sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
+                            onClick = onFluidVisualizer,
+                        ),
+                    ))
+                }
+                MoreDetail.LYRIC_SWITCHES -> MoreRows(listOf(
+                    MoreRowSpec.Switch(
+                        id = "more.display.lyrics.switch",
+                        label = "歌词模式",
+                        sublabel = "点封面也可进歌词，点歌词区唤回控制",
+                        checked = showLyrics,
+                        onCheckedChange = onShowLyricsChange,
+                    ),
+                    MoreRowSpec.Switch(
+                        id = "more.display.animation.switch",
+                        label = "歌词动画",
+                        sublabel = "逐字上色 / 焦点模糊",
+                        checked = lyricAnimationEnabled,
+                        onCheckedChange = onLyricAnimationChange,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.display.lyricsettings",
+                        icon = Icons.Filled.Lyrics,
+                        label = "歌词显示设置",
+                        sublabel = "内容与交互 / 字号排版 / 当前行位置 / 歌词动效 / 时间偏移",
+                        chevron = true,
+                        onClick = onOpenLyricSettings,
+                    ),
+                ))
+                MoreDetail.LYRIC_OFFSET -> LyricOffsetSection()
+            }
+            section == MoreSection.ROOT -> MoreRows(
                 listOf(
                     MoreRowSpec.Menu(
                         id = "more.root.playback",
@@ -168,7 +268,7 @@ internal fun MoreSheet(
                     ),
                 ),
             )
-            MoreSection.PLAYBACK -> MoreRows(
+            section == MoreSection.PLAYBACK -> MoreRows(
                 listOf(
                     MoreRowSpec.Menu(
                         id = "more.playback.mode",
@@ -187,26 +287,17 @@ internal fun MoreSheet(
                             abLoopB = state.abLoopB,
                         )
                     },
-                    MoreRowSpec.Custom(id = "more.playback.tools.custom") {
-                        PlaybackToolsSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.playback.podcast.custom") {
-                        PodcastSection(
-                            state = state,
-                            positionFlow = positionFlow,
-                            onIntent = onIntent,
-                        )
-                    },
-                    MoreRowSpec.Custom(id = "more.playback.reverse.custom") {
-                        ReverseSection(
-                            state = state,
-                            positionFlow = positionFlow,
-                            onIntent = onIntent,
-                        )
-                    },
+                    detailMenu("more.playback.speed", "倍速", "保调倍速", MoreDetail.SPEED, ::openDetail),
+                    detailMenu("more.playback.pitch", "变调", "升降 key / 高质量变速变调", MoreDetail.PITCH, ::openDetail),
+                    detailMenu("more.playback.crossfade", "切歌淡入淡出", "曲尾淡出下一首淡入", MoreDetail.CROSSFADE, ::openDetail),
+                    detailMenu("more.playback.gapless", "无缝与静音裁剪", "预缓冲 / 首尾静音", MoreDetail.GAPLESS, ::openDetail),
+                    detailMenu("more.playback.sleep", "定时关闭", "分钟定时 / 播完本曲", MoreDetail.SLEEP, ::openDetail),
+                    detailMenu("more.playback.ab", "A-B 循环", "设点循环一段", MoreDetail.AB_LOOP, ::openDetail),
+                    detailMenu("more.playback.podcast", "播客 / 有声书", "跳过静音 / 章节书签", MoreDetail.PODCAST, ::openDetail),
+                    detailMenu("more.playback.reverse", "倒放", "整曲倒着放", MoreDetail.REVERSE, ::openDetail),
                 ),
             )
-            MoreSection.AUDIO -> MoreRows(
+            section == MoreSection.AUDIO -> MoreRows(
                 listOf(
                     MoreRowSpec.Menu(
                         id = "more.audio.quality",
@@ -227,36 +318,26 @@ internal fun MoreSheet(
                         chevron = true,
                         onClick = onEqEditor,
                     ),
-                    MoreRowSpec.Custom(id = "more.audio.loudness.custom") {
-                        LoudnessSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.section.custom") {
-                        AudioSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.restore.custom") {
-                        RestoreSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.multiband.custom") {
-                        MultibandSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.expander.custom") {
-                        ExpanderSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.air.custom") {
-                        AirSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.headphone.custom") {
-                        HeadphoneSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.channel.custom") {
-                        ChannelSection(state = state, onIntent = onIntent)
-                    },
-                    MoreRowSpec.Custom(id = "more.audio.noise.custom") {
-                        NoiseMixSection()
-                    },
+                    detailMenu("more.audio.loudness", "响度均衡", "各曲音量拉齐", MoreDetail.LOUDNESS, ::openDetail),
+                    detailMenu("more.audio.gain", "主增益", "整体音量增益", MoreDetail.GAIN, ::openDetail),
+                    detailMenu("more.audio.vinyl", "味精 · 黑胶/胆机", "谐波颗粒抖晃", MoreDetail.VINYL, ::openDetail),
+                    detailMenu("more.audio.eqpreset", "31 段均衡预设", "曲线预设与自存曲线", MoreDetail.EQ_PRESET, ::openDetail),
+                    detailMenu("more.audio.vocal", "人声", "原唱 / 伴奏 / 人声增强", MoreDetail.VOCAL, ::openDetail),
+                    detailMenu("more.audio.reverb", "混响", "房间 IR / 原声与效果音量", MoreDetail.REVERB, ::openDetail),
+                    detailMenu("more.audio.hires", "升频输出", "Hi-Res 重采样", MoreDetail.HIRES, ::openDetail),
+                    detailMenu("more.audio.hrtf", "头追空间音频", "HRTF 双耳渲染", MoreDetail.HRTF, ::openDetail),
+                    detailMenu("more.audio.surround", "环绕声", "声场加宽 / 沉浸 / 旋转", MoreDetail.SURROUND, ::openDetail),
+                    detailMenu("more.audio.orbit", "8D 旋转", "绕头一圈", MoreDetail.ORBIT, ::openDetail),
+                    detailMenu("more.audio.restore", "去削波与降噪", "修复类处理", MoreDetail.RESTORE, ::openDetail),
+                    detailMenu("more.audio.multiband", "多段压缩", "分频段动态", MoreDetail.MULTIBAND, ::openDetail),
+                    detailMenu("more.audio.expander", "动态范围扩展", "压底噪 / 恢复冲击", MoreDetail.EXPANDER, ::openDetail),
+                    detailMenu("more.audio.air", "空气感", "高频空气", MoreDetail.AIR, ::openDetail),
+                    detailMenu("more.audio.headphone", "耳机", "耳机校正与模式", MoreDetail.HEADPHONE, ::openDetail),
+                    detailMenu("more.audio.channel", "声道与平衡", "左右平衡 / 单耳", MoreDetail.CHANNEL, ::openDetail),
+                    detailMenu("more.audio.noise", "环境混音", "雨声等环境声", MoreDetail.NOISE, ::openDetail),
                 ),
             )
-            MoreSection.SONG -> {
+            section == MoreSection.SONG -> {
                 val song = state.song
                 MoreRows(
                     listOf(
@@ -382,87 +463,12 @@ internal fun MoreSheet(
                     ),
                 )
             }
-            MoreSection.DISPLAY -> MoreRows(
+            section == MoreSection.DISPLAY -> MoreRows(
                 listOf(
-                    MoreRowSpec.Custom(id = "more.display.cover.custom") {
-                        Text(
-                            text = "封面形态",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.onBackgroundVariant,
-                            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CoverStyle.entries.forEach { style ->
-                                CapsuleChip(
-                                    selected = coverStyle == style,
-                                    onClick = { onCoverStyleChange(style) },
-                                    label = { Text(style.label) },
-                                )
-                            }
-                        }
-                    },
-                    MoreRowSpec.Custom(id = "more.display.spectrum.custom") {
-                        Text(
-                            text = "频谱样式",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.onBackgroundVariant,
-                            modifier = Modifier.padding(start = 8.dp, top = 16.dp),
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SpectrumStyle.entries.forEach { style ->
-                                CapsuleChip(
-                                    selected = spectrumStyle == style,
-                                    onClick = { onSpectrumStyleChange(style) },
-                                    label = { Text(style.label) },
-                                )
-                            }
-                        }
-                    },
-                    MoreRowSpec.Switch(
-                        id = "more.display.spectrum.switch",
-                        label = "频谱显示",
-                        checked = showSpectrum,
-                        onCheckedChange = onShowSpectrumChange,
-                    ),
-                    MoreRowSpec.Menu(
-                        id = "more.display.fluid",
-                        icon = Icons.Filled.GraphicEq,
-                        label = "全屏流体可视化",
-                        sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
-                        onClick = onFluidVisualizer,
-                    ),
-                    MoreRowSpec.Switch(
-                        id = "more.display.lyrics.switch",
-                        label = "歌词模式",
-                        sublabel = "点封面也可进歌词，点歌词区唤回控制",
-                        checked = showLyrics,
-                        onCheckedChange = onShowLyricsChange,
-                    ),
-                    MoreRowSpec.Switch(
-                        id = "more.display.animation.switch",
-                        label = "歌词动画",
-                        sublabel = "逐字上色 / 焦点模糊",
-                        checked = lyricAnimationEnabled,
-                        onCheckedChange = onLyricAnimationChange,
-                    ),
-                    MoreRowSpec.Menu(
-                        id = "more.display.lyricsettings",
-                        icon = Icons.Filled.Lyrics,
-                        label = "歌词显示设置",
-                        sublabel = "内容与交互 / 字号排版 / 当前行位置 / " +
-                            "歌词动效 / 顺序启用 / 时间偏移",
-                        chevron = true,
-                        onClick = onOpenLyricSettings,
-                    ),
-                    MoreRowSpec.Custom(id = "more.display.offset.custom") {
-                        LyricOffsetSection()
-                    },
+                    detailMenu("more.display.cover", "封面形态", "黑胶 / 方形等形态", MoreDetail.COVER, ::openDetail),
+                    detailMenu("more.display.spectrum", "频谱", "样式 / 显示 / 全屏流体", MoreDetail.SPECTRUM, ::openDetail),
+                    detailMenu("more.display.lyrics", "歌词显示", "歌词模式 / 动画 / 显示设置", MoreDetail.LYRIC_SWITCHES, ::openDetail),
+                    detailMenu("more.display.offset", "歌词时间偏移", "逐歌校准偏移", MoreDetail.LYRIC_OFFSET, ::openDetail),
                 ),
             )
         }
@@ -470,3 +476,18 @@ internal fun MoreSheet(
     }
 }
 
+
+private fun detailMenu(
+    id: String,
+    label: String,
+    sublabel: String,
+    detail: MoreDetail,
+    openDetail: (MoreDetail) -> Unit,
+): MoreRowSpec = MoreRowSpec.Menu(
+    id = id,
+    icon = Icons.Filled.GraphicEq,
+    label = label,
+    sublabel = sublabel,
+    chevron = true,
+    onClick = { openDetail(detail) },
+)

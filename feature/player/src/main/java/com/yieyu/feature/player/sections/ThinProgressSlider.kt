@@ -2,7 +2,6 @@ package com.yieyu.feature.player.sections
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -30,11 +31,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 
-/** 细轨滑杆：触控区 48dp 高、轨 4dp；点按即跳、拖动跟手（胶囊滑杆 30dp 轨太粗） */
+/** 进度条 v6：白色细轨 + 白色半圆短胶囊拇指 32x12dp 带柔影；触控区 48dp，点按即跳拖动跟手 */
 @Composable
 internal fun ThinProgressSlider(
     fraction: Float,
@@ -44,7 +44,6 @@ internal fun ThinProgressSlider(
     onScrubFinished: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalYieYuTokens.current
     val clamped = fraction.coerceIn(0f, 1f)
     val currentOnScrub by rememberUpdatedState(onScrub)
     val currentOnFinished by rememberUpdatedState(onScrubFinished)
@@ -113,8 +112,8 @@ internal fun ThinProgressSlider(
                     val peak = peaks[i]
                     val played = (i + 0.5f) / barCount <= clamped
                     val color = listOf(
-                        tokens.onBackground.copy(alpha = 0.35f * alpha),
-                        tokens.accent.copy(alpha = alpha),
+                        Color.White.copy(alpha = 0.35f * alpha),
+                        Color.White.copy(alpha = alpha),
                     )[played.compareTo(false)]
                     // 未知桶细线占位，真值按高度比例
                     val h = peak.takeIf { it < 0f }?.let { 2f }
@@ -135,7 +134,7 @@ internal fun ThinProgressSlider(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
+                .background(Color.White.copy(alpha = 0.45f * alpha)),
         )
         peaks.takeIf { it.isEmpty() || it.none { peak -> peak >= 0f } }
             ?.let {
@@ -144,19 +143,19 @@ internal fun ThinProgressSlider(
                     .width((maxWidth * clamped).coerceAtLeast(4.dp))
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(tokens.accent.copy(alpha = alpha)),
+                    .background(Color.White.copy(alpha = alpha)),
             )
         }
         Box(
             modifier = Modifier
                 .offset(
-                    x = (maxWidth * clamped - 6.dp)
-                        .coerceIn(0.dp, (maxWidth - 12.dp).coerceAtLeast(0.dp)),
+                    x = (maxWidth * clamped - 16.dp)
+                        .coerceIn(0.dp, (maxWidth - 32.dp).coerceAtLeast(0.dp)),
                 )
-                .size(12.dp)
+                .size(width = 32.dp, height = 12.dp)
+                .shadow(4.dp, CircleShape)
                 .clip(CircleShape)
-                .background(tokens.accent.copy(alpha = alpha))
-                .border(1.dp, tokens.onBackground.copy(alpha = 0.35f), CircleShape),
+                .background(Color.White.copy(alpha = alpha)),
         )
     }
 }

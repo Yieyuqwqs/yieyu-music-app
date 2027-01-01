@@ -1,10 +1,13 @@
 package com.yieyu.music
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -14,6 +17,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -167,7 +174,66 @@ data class SettingAction(
 
 @Composable
 fun SettingRows(rows: List<SettingRow>) {
+    // 三层分页：子页内按小节标题分组，先列小选择，点进去只看本小节，
+    // 不再一页堆全部；只有一个小节时直接展开不绕路。
+    val groups = mutableListOf<Pair<SettingRow.Title, MutableList<SettingRow>>>()
     rows.forEach { row ->
+        when (row) {
+            is SettingRow.Title -> groups += row to mutableListOf(row)
+            else -> groups.lastOrNull()?.second?.add(row)
+                ?: run {
+                    groups += SettingRow.Title(
+                        id = row.id + ".overview",
+                        text = "概览",
+                    ) to mutableListOf(row)
+                }
+        }
+    }
+    var selectedId by rememberSaveable(rows.firstOrNull()?.id) {
+        mutableStateOf<String?>(null)
+    }
+    val selected = groups.firstOrNull { it.first.id == selectedId }
+    BackHandler(enabled = selected != null && groups.size > 1) {
+        selectedId = null
+    }
+    val visibleRows = when {
+        groups.size <= 1 -> rows
+        selected != null -> selected.second
+        else -> emptyList()
+    }
+    (groups.size > 1 && selected == null).takeIf { it }?.let { _ ->
+        groups.forEach { (title, _) ->
+            key(title.id + ".entry") {
+                title.visible.takeIf { it }?.let { _ ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedId = title.id }
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title.text,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LocalYieYuTokens.current.onBackground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = LocalYieYuTokens.current.onBackgroundVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    (groups.size > 1 && selected != null).takeIf { it }?.let { _ ->
+        TextButton(onClick = { selectedId = null }) {
+            Text("‹ 返回")
+        }
+    }
+    visibleRows.forEach { row ->
         key(row.id) {
             row.visible.takeIf { it }?.let { _ ->
                 when (row) {

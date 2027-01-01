@@ -194,8 +194,11 @@ internal fun QualitySection(
 internal fun AudioSection(
     state: PlayerUiState,
     onIntent: (PlayerIntent) -> Unit,
+    part: String = "reverb",
 ) {
     Column {
+        when (part) {
+            "gain" -> {
         Text(
             text = "主增益（C 层处理）：${(state.gain * 100).toInt()}%",
             style = MaterialTheme.typography.labelMedium,
@@ -208,6 +211,8 @@ internal fun AudioSection(
             valueRange = 0.5f..2.0f,
         )
 
+            }
+            "vinyl" -> {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -234,6 +239,8 @@ internal fun AudioSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+            }
+            "eq" -> {
         Text(
             text = "31 段均衡（C 层处理）",
             style = MaterialTheme.typography.labelMedium,
@@ -294,6 +301,8 @@ internal fun AudioSection(
             )
         }
 
+            }
+            "vocal" -> {
         Text(
             text = "人声（C 层处理）",
             style = MaterialTheme.typography.labelMedium,
@@ -338,6 +347,8 @@ internal fun AudioSection(
             modifier = Modifier.padding(top = 6.dp),
         )
 
+            }
+            "reverb" -> {
         Text(
             text = "混响（C 层处理）" +
                 state.reverbPreset.takeIf { it != 0 }?.let {
@@ -412,6 +423,8 @@ internal fun AudioSection(
             modifier = Modifier.padding(top = 6.dp),
         )
 
+            }
+            "hires" -> {
         Text(
             text = "升频输出（Hi-Res）",
             style = MaterialTheme.typography.labelMedium,
@@ -437,6 +450,8 @@ internal fun AudioSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+            }
+            "hrtf" -> {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -468,6 +483,8 @@ internal fun AudioSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+            }
+            "surround" -> {
         Text(
             text = "环绕声（C 层处理）",
 
@@ -542,6 +559,8 @@ internal fun AudioSection(
             modifier = Modifier.padding(top = 6.dp),
         )
 
+            }
+            "orbit" -> {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -612,6 +631,9 @@ internal fun AudioSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
         )
+            }
+            else -> Unit
+        }
     }
 
     // 两个子对话框挂在面板外面：各自是独立窗口，不影响面板滚动与布局
@@ -647,11 +669,14 @@ internal fun AudioSection(
 internal fun PlaybackToolsSection(
     state: PlayerUiState,
     onIntent: (PlayerIntent) -> Unit,
+    part: String = "speed",
 ) {
     val labelStyle = MaterialTheme.typography.labelMedium
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val hintStyle = MaterialTheme.typography.bodySmall
 
+    when (part) {
+        "speed" -> {
     Text(
         text = "倍速（保调）：" + String.format(Locale.US, "%.2fx", state.speed),
         style = labelStyle, color = labelColor,
@@ -675,6 +700,8 @@ internal fun PlaybackToolsSection(
         valueRange = 0.5f..2f,
     )
 
+        }
+        "pitch" -> {
     Text(
         text = "变调（升降 key）：" + when {
             state.pitchSemitones > 0 -> "+" + state.pitchSemitones + " 半音"
@@ -721,6 +748,8 @@ internal fun PlaybackToolsSection(
         modifier = Modifier.padding(top = 4.dp),
     )
 
+        }
+        "crossfade" -> {
     Text(
         text = "切歌淡入淡出：" + state.crossfadeMs.takeIf { it > 0 }
             ?.let { String.format(Locale.US, "%.1f 秒", it / 1000f) }
@@ -740,6 +769,8 @@ internal fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
     )
 
+        }
+        "gapless" -> {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -774,6 +805,8 @@ internal fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
     )
 
+        }
+        "sleep" -> {
     Text(
         text = "定时关闭" + when {
             state.sleepAfterCurrent -> "：播完这首停"
@@ -812,6 +845,8 @@ internal fun PlaybackToolsSection(
         }
     }
 
+        }
+        "ab" -> {
     Text(
         text = "A-B 循环" + when {
             state.abLoopA != null && state.abLoopB != null ->
@@ -852,6 +887,9 @@ internal fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
         modifier = Modifier.padding(top = 4.dp),
     )
+        }
+        else -> Unit
+    }
 }
 
 /** 响度均衡小节（更多 > 音效）：从播放工具里拆出，按板块归类 */

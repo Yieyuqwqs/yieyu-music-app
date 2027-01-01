@@ -1351,6 +1351,22 @@ class PlaybackBridgeTest(unittest.TestCase):
         self.assertNotIn("tabSwipeOffset", main)
         self.assertIn("navigateToTab", main)
 
+    def test_settings_three_level_hierarchy(self):
+        # 三层分页：更多四类 -> 小选择 -> 本选项；设置子页按小节
+        # 分组点进去只看本小节；进度条白色半圆短版 v6。
+        more = src_of(ROOT / "feature/player/src/main/java/com/yieyu"
+                      / "feature/player/sections/MoreSheet.kt")
+        self.assertIn("MoreDetail.REVERB", more)
+        self.assertIn("detailMenu", more)
+        rows = src_of(ROOT / "feature/settings/src/main/java/com/yieyu"
+                      / "music/SettingRows.kt")
+        self.assertIn("selectedId", rows)
+        self.assertIn("groups", rows)
+        slider = src_of(ROOT / "feature/player/src/main/java/com/yieyu"
+                        / "feature/player/sections/ThinProgressSlider.kt")
+        self.assertIn("width = 32.dp, height = 12.dp", slider)
+        self.assertIn("Color.White", slider)
+
     def test_auto_advance_policy_wiring(self):
         src = src_of(EXO_PLAYER_KT)
         self.assertIn("internal object AutoAdvancePolicy", src)
