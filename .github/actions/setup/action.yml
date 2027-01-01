@@ -61,7 +61,7 @@ runs:
         path: ~/.gradle/caches/build-cache-1
         key: yieyu-gradle-buildcache-${{ inputs.cache-scope }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          yieyu-gradle-buildcache-
+          yieyu-gradle-buildcache-${{ inputs.cache-scope }}-
 
     # native CMake/Ninja 增量目录（仅出包 job）：
     # C++ 没改的提交（多数 UI/Kotlin 改动）直接复用上次的 .o/.so，不再整套重编。

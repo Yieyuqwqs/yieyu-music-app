@@ -540,6 +540,7 @@ jobs:
           GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
           OBFUSCATION_SEED: drift-check-${{ github.sha }}
           VERSION_CODE: ${{ github.run_number }}
+        timeout-minutes: 15
         run: ./gradlew :app:assembleRelease -PdriftArm64Only=true --stacktrace
       - name: 加密漂移包 mapping（明文不进 artifact）
         run: |
@@ -555,6 +556,14 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           path: drift-out/
+
+      - name: 存跨 job Gradle build cache（drift 供下一 run 复用）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: yieyu-gradle-buildcache-release-${{ github.run_id }}-${{ github.run_attempt }}-drift
 
   # 漂移对比硬门禁：两包 mapping 密文在 runner 内解密对比，明文不出 runner。
   drift-compare:
