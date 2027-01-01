@@ -2,6 +2,7 @@ package com.yieyu.baselineprofile
 
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.StartupMode
+import androidx.benchmark.macro.ExperimentalMetricApi
 import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.MemoryUsageMetric
 import androidx.benchmark.macro.StartupTimingMetric
@@ -25,10 +26,11 @@ class StartupBenchmarks {
 
     /** 首帧后帧时与内存基线：真机跑出 p50/p90/p99 帧时与峰值内存，
      * 与冷启动两档同报告对照，性能优化拿实数验收不靠体感。 */
+    @OptIn(ExperimentalMetricApi::class)
     @Test
     fun frameAndMemoryBaseline() = rule.measureRepeated(
         packageName = "com.yieyu.musicplayer",
-        metrics = listOf(FrameTimingMetric(), MemoryUsageMetric()),
+        metrics = listOf(FrameTimingMetric(), MemoryUsageMetric(MemoryUsageMetric.Mode.Max)),
         compilationMode = CompilationMode.Partial(),
         startupMode = StartupMode.COLD,
         iterations = 5,
