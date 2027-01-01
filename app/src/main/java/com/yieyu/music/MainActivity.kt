@@ -7,19 +7,19 @@ import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -49,9 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -92,7 +89,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import javax.inject.Inject
 import com.yieyu.core.player.LocalSongReader
 import com.yieyu.core.ui.AppPrefs
@@ -100,6 +96,7 @@ import com.yieyu.core.ui.BottomBarStyle
 
 /** 路由表 */
 sealed class AppRoute(val route: String) {
+    data object Tabs : AppRoute("tabs")
     data object Search : AppRoute("search")
     data object Library : AppRoute("library")
     data object Download : AppRoute("download")
@@ -164,25 +161,13 @@ private data class TabItem(
     val labelZh: String,
     val labelEn: String,
     val icon: ImageVector,
-    /** 实际跳转地址；带参模板的 Tab 在此给无参地址 */
-    val navigateRoute: String = route,
-)
-
-private val tabRoutes = setOf(
-    AppRoute.Search.route,
-    AppRoute.Library.route,
-    AppRoute.Download.route,
-    AppRoute.Settings.route,
 )
 
 private val tabs = listOf(
     TabItem(AppRoute.Search.route, "搜索", "Search", Icons.Filled.Search),
     TabItem(AppRoute.Library.route, "歌单", "Library", Icons.Filled.LibraryMusic),
     TabItem(AppRoute.Download.route, "下载", "Downloads", Icons.Filled.Download),
-    TabItem(
-        AppRoute.Settings.route, "设置", "Settings", Icons.Filled.Settings,
-        navigateRoute = AppRoute.Settings.route(),
-    ),
+    TabItem(AppRoute.Settings.route, "设置", "Settings", Icons.Filled.Settings),
 )
 
 @AndroidEntryPoint
@@ -363,12 +348,7 @@ private fun MusicAppRoot(
     var settingsResetTick by remember { mutableStateOf(0) }
     val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
     val currentRoute = backStack.lastOrNull()?.destination?.route
-    // 二级页（发现/歌单/专辑/歌手/在线歌单）底栏高亮它的父 Tab：
-    // 父 Tab 就是返回栈里离它最近的那个 Tab 路由（从哪个 Tab 进来就亮哪个）
-    val selectedTabRoute = backStack
-        .mapNotNull { it.destination.route }
-        .lastOrNull { it in tabRoutes }
-        ?: currentRoute
+    // 底栏高亮跟分页器走：详情页盖在分页器上时仍亮进来那一页。
 
     // 通知点击 -> 播放页（冷/热启动统一走这里）
     val openPlayer by openPlayerRequests.collectAsStateWithLifecycle()
@@ -383,15 +363,12 @@ private fun MusicAppRoot(
     // 系统分享文本 -> 歌单页导入板块预填（文本经 LibraryRoute 往下传，
     // 消费后清掉流，旋转/重组不重复跳）
     val sharedImportText by sharedImportTexts.collectAsStateWithLifecycle()
+    val tabPagerState = rememberPagerState(initialPage = 0) { tabs.size }
+    val tabPagerScope = rememberCoroutineScope()
     LaunchedEffect(sharedImportText) {
-        sharedImportText?.takeIf {
-            navController.currentDestination?.route != AppRoute.Library.route
-        }?.let { _ ->
-            navController.navigate(AppRoute.Library.route) {
-                popUpTo(AppRoute.Search.route) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+        sharedImportText?.takeIf { it.isNotBlank() }?.let { _ ->
+            navController.popBackStack(AppRoute.Tabs.route, false)
+            tabPagerState.animateScrollToPage(1)
         }
     }
     // Player 和 Queue 都隐藏底栏：Queue 上还显示 MiniPlayer 的话，
@@ -454,101 +431,83 @@ private fun MusicAppRoot(
     var bottomBarHeight by remember { mutableStateOf(80.dp) }
     val reservedBottom = bottomBarHeight
 
-    // 切 Tab 统一入口：底栏点击与左右滑共用同一套栈口径
+    // 切 Tab 统一入口：底栏点击与左右滑共用同一分页器，页面连续
+    // 跟手位移、相邻页同步露出，松手由分页器吸附动画自然落页。
     fun navigateToTab(tab: TabItem) {
         keyboardController?.hide()
         focusManager.clearFocus()
-        when (tab.route) {
-            AppRoute.Search.route -> {
-                val popped = navController.popBackStack(
-                    AppRoute.Search.route, false,
-                )
-                popped.takeUnless { it }?.let { _ ->
-                    navController.navigate(tab.navigateRoute) {
-                        launchSingleTop = true
-                    }
-                }
-            }
-            else -> navController.navigate(tab.navigateRoute) {
-                popUpTo(AppRoute.Search.route) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+        val index = tabs.indexOf(tab)
+        navController.popBackStack(AppRoute.Tabs.route, false)
+        tabPagerScope.launch {
+            tabPagerState.animateScrollToPage(index)
         }
     }
 
-    // 左右滑切底部页：只在四 Tab 页生效，跟手位移，松手过阈值或快甩
-    // 切相邻页；详情/播放页不抢手势，页内横滑控件先消费也不抢。
-    val tabSwipeOffset = remember { Animatable(0f) }
-    val tabSwipeScope = rememberCoroutineScope()
-    fun settleTabSwipe() {
-        tabSwipeScope.launch {
-            tabSwipeOffset.animateTo(0f, spring())
-        }
+    // 底栏指示随滑动进度走：过半程就切到相邻页，指示动画与页面同步。
+    val selectedTabIndex = (tabPagerState.currentPage +
+        tabPagerState.currentPageOffsetFraction).let { position ->
+        position.toInt() + listOf(0, 1)[
+            (position - position.toInt() >= 0.5f).compareTo(false)
+        ]
+    }.coerceIn(0, tabs.lastIndex)
+    val selectedTabRoute = tabs[selectedTabIndex].route
+
+    @Composable
+    fun SettingsTabPage(initialPage: SettingsPage?) {
+        BottomReservedPage(reservedBottom) {
+            SettingsRoute(
+                        resetToListTick = settingsResetTick,
+                        externalPages = SettingsExternalPages(
+                            together = { ListenTogetherBody() },
+                            stem = { StemPage() },
+                            practice = { PracticePage() },
+                            hearing = { HearingPage() },
+                            spatial = { SpatialPage() },
+                            roomIr = { RoomIrPage() },
+                            gestureSkip = { GestureSkipPage() },
+                            focusStats = { FocusAndStatsPage() },
+                            greetingSection = { HomeGreetingSettingsSection() },
+                            dlnaSection = { DlnaSettingsSection() },
+                            alarmSection = { MusicAlarmSettingsSection() },
+                        ),
+                        initialPage = initialPage,
+                    )
+                }
+    }
+
+    LaunchedEffect(tabPagerState.currentPage) {
+        keyboardController?.hide()
+        focusManager.clearFocus()
+    }
+    BackHandler(
+        enabled = currentRoute == AppRoute.Tabs.route &&
+            tabPagerState.currentPage != 0,
+    ) {
+        tabPagerScope.launch { tabPagerState.animateScrollToPage(0) }
     }
 
     Box(Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
-            startDestination = AppRoute.Search.route,
-            modifier = Modifier
-                .fillMaxSize()
-                .offset {
-                    IntOffset(tabSwipeOffset.value.roundToInt(), 0)
-                }
-                .pointerInput(currentRoute) {
-                    (currentRoute in tabRoutes).takeIf { it }
-                        ?: return@pointerInput
-                    val velocityTracker = VelocityTracker()
-                    val thresholdPx = 64.dp.toPx()
-                    detectHorizontalDragGestures(
-                        onDragStart = { velocityTracker.resetTracking() },
-                        onDragEnd = {
-                            val velocity = velocityTracker
-                                .calculateVelocity().x
-                            val offset = tabSwipeOffset.value
-                            val index = tabs.indexOfFirst {
-                                it.route == currentRoute
-                            }
-                            val target = when {
-                                offset < -thresholdPx || velocity < -900f ->
-                                    tabs.getOrNull(index + 1)
-                                offset > thresholdPx || velocity > 900f ->
-                                    tabs.getOrNull(index - 1)
-                                else -> null
-                            }
-                            target?.let { navigateToTab(it) }
-                            settleTabSwipe()
-                        },
-                        onDragCancel = { settleTabSwipe() },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        velocityTracker.addPosition(
-                            change.uptimeMillis, change.position,
-                        )
-                        val index = tabs.indexOfFirst {
-                            it.route == currentRoute
-                        }
-                        val next = tabSwipeOffset.value + dragAmount
-                        val atEdge = (index <= 0 && next > 0f) ||
-                            (index >= tabs.lastIndex && next < 0f)
-                        val resisted = when {
-                            atEdge -> tabSwipeOffset.value +
-                                dragAmount * 0.35f
-                            else -> next
-                        }
-                        tabSwipeScope.launch {
-                            tabSwipeOffset.snapTo(resisted)
-                        }
-                    }
-                },
+            startDestination = AppRoute.Tabs.route,
+            modifier = Modifier.fillMaxSize(),
             // 转场只淡入淡出：整页位移与底栏/毛玻璃/下拉收起叠加是抖动源
             enterTransition = { fadeIn(tween(220)) },
             exitTransition = { fadeOut(tween(200)) },
             popEnterTransition = { fadeIn(tween(220)) },
             popExitTransition = { fadeOut(tween(200)) },
         ) {
-            composable(AppRoute.Search.route) {
+            composable(AppRoute.Tabs.route) {
+                HorizontalPager(
+                    state = tabPagerState,
+                    beyondViewportPageCount = 1,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = tabPagerState,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    when (page) {
+                        0 -> {
                 BottomReservedPage(reservedBottom) {
                 SearchRoute(
                     header = {
@@ -573,8 +532,8 @@ private fun MusicAppRoot(
                     },
                 )
                             }
-            }
-            composable(AppRoute.Library.route) {
+                        }
+                        1 -> {
                 BottomReservedPage(reservedBottom) {
                 LibraryRoute(
                     onOpenPlaylist = { id ->
@@ -616,6 +575,15 @@ private fun MusicAppRoot(
                     ),
                 )
                             }
+                        }
+                        2 -> {
+                BottomReservedPage(reservedBottom) {
+                DownloadRoute(onOpenArtist = ::openArtist, onOpenAlbum = ::openAlbum)
+                            }
+                        }
+                        else -> SettingsTabPage(initialPage = null)
+                    }
+                }
             }
             composable(
                 route = AppRoute.Playlist.route,
@@ -629,11 +597,6 @@ private fun MusicAppRoot(
                 )
                             }
             }
-            composable(AppRoute.Download.route) {
-                BottomReservedPage(reservedBottom) {
-                DownloadRoute(onOpenArtist = ::openArtist, onOpenAlbum = ::openAlbum)
-                            }
-            }
             composable(
                 route = AppRoute.Settings.route,
                 arguments = listOf(
@@ -643,29 +606,13 @@ private fun MusicAppRoot(
                     },
                 ),
             ) { entry ->
-                BottomReservedPage(reservedBottom) {
-                    SettingsRoute(
-                        resetToListTick = settingsResetTick,
-                        externalPages = SettingsExternalPages(
-                            together = { ListenTogetherBody() },
-                            stem = { StemPage() },
-                            practice = { PracticePage() },
-                            hearing = { HearingPage() },
-                            spatial = { SpatialPage() },
-                            roomIr = { RoomIrPage() },
-                            gestureSkip = { GestureSkipPage() },
-                            focusStats = { FocusAndStatsPage() },
-                            greetingSection = { HomeGreetingSettingsSection() },
-                            dlnaSection = { DlnaSettingsSection() },
-                            alarmSection = { MusicAlarmSettingsSection() },
-                        ),
-                        initialPage = SettingsPage.entries.firstOrNull {
-                            it.name ==
-                                entry.arguments
-                                    ?.getString(AppRoute.Settings.ARG_PAGE)
-                        },
-                    )
-                }
+                SettingsTabPage(
+                    initialPage = SettingsPage.entries.firstOrNull {
+                        it.name ==
+                            entry.arguments
+                                ?.getString(AppRoute.Settings.ARG_PAGE)
+                    },
+                )
             }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
@@ -832,11 +779,11 @@ private fun MusicAppRoot(
                                         appPrefs.retapTabToRoot.takeIf { it }?.let { _ ->
                                             when {
                                                 tab.route == AppRoute.Settings.route &&
-                                                    currentRoute == tab.route ->
+                                                    currentRoute == AppRoute.Tabs.route ->
                                                     settingsResetTick++
-                                                currentRoute != tab.route ->
+                                                currentRoute != AppRoute.Tabs.route ->
                                                     navController.popBackStack(
-                                                        tab.route, false,
+                                                        AppRoute.Tabs.route, false,
                                                     )
                                             }
                                         }
