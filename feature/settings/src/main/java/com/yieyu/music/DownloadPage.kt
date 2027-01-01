@@ -235,8 +235,7 @@ internal fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) 
             SettingRow.Toggle(
                 id = "download.wifi.toggle",
                 title = "仅 WiFi / 有线下载",
-                hint = "在移动网络下排队等待，WiFi 回来自动开始；在任务开始时判定，" +
-                    "已经开始下载的不会中途掐断。暂停、继续、重试仍在下载页操作",
+                hint = "",
                 checked = state.downloadRules.wifiOnly,
                 onChange = {
                     viewModel.onDownloadRules(state.downloadRules.copy(wifiOnly = it))

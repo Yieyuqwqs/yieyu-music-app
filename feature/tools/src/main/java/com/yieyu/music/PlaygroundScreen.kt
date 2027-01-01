@@ -137,42 +137,42 @@ fun PlaygroundHost(
             PlaygroundCard(
                 icon = Icons.Filled.Radio,
                 title = "情绪电台",
-                subtitle = "按本地分析的 BPM / 调性 / 能量组歌",
+                subtitle = "",
             ) { pageName = PlaygroundPage.MOOD.name }
         }
         item {
             PlaygroundCard(
                 icon = Icons.Filled.History,
                 title = "歌单时光机",
-                subtitle = "按发行年份 / 年代翻你的收藏",
+                subtitle = "",
             ) { pageName = PlaygroundPage.TIME_MACHINE.name }
         }
         item {
             PlaygroundCard(
                 icon = Icons.Filled.Headphones,
                 title = "双耳双歌",
-                subtitle = "左耳一首、右耳一首，同时播",
+                subtitle = "",
             ) { pageName = PlaygroundPage.DUAL_EAR.name }
         }
         item {
             PlaygroundCard(
                 icon = Icons.Filled.Book,
                 title = "听歌日记",
-                subtitle = "每天听了什么，再留一句话",
+                subtitle = "",
             ) { pageName = PlaygroundPage.DIARY.name }
         }
         item {
             PlaygroundCard(
                 icon = Icons.Filled.Group,
                 title = "一起听歌",
-                subtitle = "双人同步队列与进度 · 两人平等控制",
+                subtitle = "",
             ) { pageName = PlaygroundPage.TOGETHER.name }
         }
         item {
             PlaygroundCard(
                 icon = Icons.Filled.Bluetooth,
                 title = "蓝牙场景",
-                subtitle = "耳机 / 音箱各一套音量与 EQ，自动切换",
+                subtitle = "",
             ) { pageName = PlaygroundPage.SCENE.name }
         }
     }
@@ -204,11 +204,13 @@ private fun PlaygroundCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                subtitle.takeIf { it.isNotEmpty() }?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

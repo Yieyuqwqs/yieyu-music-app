@@ -735,7 +735,7 @@ fun AppearanceSettingsSection(
             }
             AppearanceSwitch(
                 title = "背景动态漂移",
-                hint = "播放时背景缓慢漂移；暂停、退后台或省电模式时自动停",
+                hint = "",
                 checked = settings.backgroundDriftEnabled,
                 onChange = viewModel::setBackgroundDriftEnabled,
             )
@@ -802,22 +802,19 @@ fun AppearanceSettingsSection(
             )
             AppearanceSwitch(
                 title = "动态壁纸总开关",
-                hint = "关：停视频/动图解码露首帧或静态图，文件保留不删；" +
-                    "开：动态清晰铺满背景",
+                hint = "",
                 checked = settings.dynamicWallpaperEnabled,
                 onChange = viewModel::setDynamicWallpaperEnabled,
             )
             AppearanceSwitch(
                 title = "省电降级静态",
-                hint = "系统省电模式或低电量（<20% 未充电）时暂停动态用首帧；" +
-                    "退后台恒暂停",
+                hint = "",
                 checked = settings.dynamicWallpaperPowerSaveEnabled,
                 onChange = viewModel::setDynamicWallpaperPowerSaveEnabled,
             )
             AppearanceSwitch(
                 title = "掉帧自动降级",
-                hint = "持续掉帧先降到 540p/24，再停动态显首帧；" +
-                    "流畅稳定后逐档恢复，只让壁纸让步不碰播放",
+                hint = "",
                 checked = settings.dynamicWallpaperJankDegradeEnabled,
                 onChange = viewModel::setDynamicWallpaperJankDegradeEnabled,
             )
@@ -969,7 +966,7 @@ fun AppearanceSettingsSection(
             )
             AppearanceSwitch(
                 title = "节拍同步",
-                hint = "鼓点落下时频谱跟着脉冲呼吸；关掉只随频谱本身动",
+                hint = "",
                 checked = settings.beatPulseEnabled,
                 onChange = viewModel::setBeatPulseEnabled,
             )

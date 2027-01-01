@@ -37,6 +37,7 @@ import com.yieyu.feature.player.EqEditor
 import com.yieyu.feature.player.FluidVisualizer
 import com.yieyu.feature.player.LyricPosterDialog
 import com.yieyu.feature.player.LyricVideoDialog
+import com.yieyu.feature.player.MvDialog
 import com.yieyu.feature.player.PlayerIntent
 import com.yieyu.feature.player.PlayerUiState
 import com.yieyu.feature.player.QualitySection
@@ -135,6 +136,10 @@ internal fun PlayerOverlays(
                             overlays.moreSection = null
                             overlays.showLyricVideo = true
                         },
+                        onMv = {
+                            overlays.moreSection = null
+                            overlays.showMv = true
+                        },
                         onSongNotes = {
                             overlays.moreSection = null
                             overlays.showSongNotes = true
@@ -173,6 +178,20 @@ internal fun PlayerOverlays(
                                 overlays.showCrossSource = true
                             }
                         },
+                    )
+                }
+            },
+            OverlaySpec(
+                id = "overlay.mv",
+                visible = overlays.showMv,
+            ) {
+                state.song?.let { song ->
+                    MvDialog(
+                        song = song,
+                        wasPlaying = state.isPlaying,
+                        onPauseAudio = { onIntent(PlayerIntent.TogglePlay) },
+                        onResumeAudio = { onIntent(PlayerIntent.TogglePlay) },
+                        onDismiss = { overlays.showMv = false },
                     )
                 }
             },

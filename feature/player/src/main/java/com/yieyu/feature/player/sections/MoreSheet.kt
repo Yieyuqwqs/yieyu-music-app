@@ -93,6 +93,7 @@ internal fun MoreSheet(
     onAddToPlaylist: () -> Unit,
     onLyricPoster: () -> Unit,
     onLyricVideo: () -> Unit = {},
+    onMv: () -> Unit = {},
     onSongNotes: () -> Unit = {},
     onSongStory: () -> Unit = {},
     onInfo: () -> Unit,
@@ -180,7 +181,7 @@ internal fun MoreSheet(
                             id = "more.display.fluid",
                             icon = Icons.Filled.GraphicEq,
                             label = "全屏流体可视化",
-                            sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
+                            
                             onClick = onFluidVisualizer,
                         ),
                     ))
@@ -189,14 +190,14 @@ internal fun MoreSheet(
                     MoreRowSpec.Switch(
                         id = "more.display.lyrics.switch",
                         label = "歌词模式",
-                        sublabel = "点封面也可进歌词，点歌词区唤回控制",
+                        
                         checked = showLyrics,
                         onCheckedChange = onShowLyricsChange,
                     ),
                     MoreRowSpec.Switch(
                         id = "more.display.animation.switch",
                         label = "歌词动画",
-                        sublabel = "逐字上色 / 焦点模糊",
+                        
                         checked = lyricAnimationEnabled,
                         onCheckedChange = onLyricAnimationChange,
                     ),
@@ -204,7 +205,7 @@ internal fun MoreSheet(
                         id = "more.display.lyricsettings",
                         icon = Icons.Filled.Lyrics,
                         label = "歌词显示设置",
-                        sublabel = "内容与交互 / 字号排版 / 当前行位置 / 歌词动效 / 时间偏移",
+                        
                         chevron = true,
                         onClick = onOpenLyricSettings,
                     ),
@@ -217,7 +218,7 @@ internal fun MoreSheet(
                         id = "more.root.playback",
                         icon = Icons.Filled.Speed,
                         label = "播放",
-                        sublabel = "倍速 / 变调 / 定时 / A-B / 播客 / 倒放",
+                        
                         chevron = true,
                         onClick = { onSectionChange(MoreSection.PLAYBACK) },
                     ),
@@ -225,7 +226,7 @@ internal fun MoreSheet(
                         id = "more.root.audio",
                         icon = Icons.Filled.GraphicEq,
                         label = "音效",
-                        sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机 / 平衡单耳 / 音质",
+                        
                         chevron = true,
                         onClick = { onSectionChange(MoreSection.AUDIO) },
                     ),
@@ -233,7 +234,7 @@ internal fun MoreSheet(
                         id = "more.root.song",
                         icon = Icons.Filled.MusicNote,
                         label = "歌曲",
-                        sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 视频 / 笔记 / 故事",
+                        
                         chevron = true,
                         onClick = { onSectionChange(MoreSection.SONG) },
                     ),
@@ -241,7 +242,7 @@ internal fun MoreSheet(
                         id = "more.root.display",
                         icon = Icons.Filled.Visibility,
                         label = "显示",
-                        sublabel = "封面形态 / 频谱 / 歌词显示设置",
+                        
                         chevron = true,
                         onClick = { onSectionChange(MoreSection.DISPLAY) },
                     ),
@@ -287,14 +288,14 @@ internal fun MoreSheet(
                             abLoopB = state.abLoopB,
                         )
                     },
-                    detailMenu(id = "more.playback.speed", "倍速", "保调倍速", MoreDetail.SPEED, ::openDetail),
-                    detailMenu(id = "more.playback.pitch", "变调", "升降 key / 高质量变速变调", MoreDetail.PITCH, ::openDetail),
-                    detailMenu(id = "more.playback.crossfade", "切歌淡入淡出", "曲尾淡出下一首淡入", MoreDetail.CROSSFADE, ::openDetail),
-                    detailMenu(id = "more.playback.gapless", "无缝与静音裁剪", "预缓冲 / 首尾静音", MoreDetail.GAPLESS, ::openDetail),
-                    detailMenu(id = "more.playback.sleep", "定时关闭", "分钟定时 / 播完本曲", MoreDetail.SLEEP, ::openDetail),
-                    detailMenu(id = "more.playback.ab", "A-B 循环", "设点循环一段", MoreDetail.AB_LOOP, ::openDetail),
-                    detailMenu(id = "more.playback.podcast", "播客 / 有声书", "跳过静音 / 章节书签", MoreDetail.PODCAST, ::openDetail),
-                    detailMenu(id = "more.playback.reverse", "倒放", "整曲倒着放", MoreDetail.REVERSE, ::openDetail),
+                    detailMenu(id = "more.playback.speed", "倍速", MoreDetail.SPEED, ::openDetail),
+                    detailMenu(id = "more.playback.pitch", "变调", MoreDetail.PITCH, ::openDetail),
+                    detailMenu(id = "more.playback.crossfade", "切歌淡入淡出", MoreDetail.CROSSFADE, ::openDetail),
+                    detailMenu(id = "more.playback.gapless", "无缝与静音裁剪", MoreDetail.GAPLESS, ::openDetail),
+                    detailMenu(id = "more.playback.sleep", "定时关闭", MoreDetail.SLEEP, ::openDetail),
+                    detailMenu(id = "more.playback.ab", "A-B 循环", MoreDetail.AB_LOOP, ::openDetail),
+                    detailMenu(id = "more.playback.podcast", "播客 / 有声书", MoreDetail.PODCAST, ::openDetail),
+                    detailMenu(id = "more.playback.reverse", "倒放", MoreDetail.REVERSE, ::openDetail),
                 ),
             )
             section == MoreSection.AUDIO -> MoreRows(
@@ -312,29 +313,29 @@ internal fun MoreSheet(
                         id = "more.audio.eq",
                         icon = Icons.Filled.GraphicEq,
                         label = "31 段 EQ 编辑器",
-                        sublabel = "未启用",
+                        
                         altSublabel = "已启用",
                         useAlt = state.eqEnabled,
                         chevron = true,
                         onClick = onEqEditor,
                     ),
-                    detailMenu(id = "more.audio.loudness", "响度均衡", "各曲音量拉齐", MoreDetail.LOUDNESS, ::openDetail),
-                    detailMenu(id = "more.audio.gain", "主增益", "整体音量增益", MoreDetail.GAIN, ::openDetail),
-                    detailMenu(id = "more.audio.vinyl", "味精 · 黑胶/胆机", "谐波颗粒抖晃", MoreDetail.VINYL, ::openDetail),
-                    detailMenu(id = "more.audio.eqpreset", "31 段均衡预设", "曲线预设与自存曲线", MoreDetail.EQ_PRESET, ::openDetail),
-                    detailMenu(id = "more.audio.vocal", "人声", "原唱 / 伴奏 / 人声增强", MoreDetail.VOCAL, ::openDetail),
-                    detailMenu(id = "more.audio.reverb", "混响", "房间 IR / 原声与效果音量", MoreDetail.REVERB, ::openDetail),
-                    detailMenu(id = "more.audio.hires", "升频输出", "Hi-Res 重采样", MoreDetail.HIRES, ::openDetail),
-                    detailMenu(id = "more.audio.hrtf", "头追空间音频", "HRTF 双耳渲染", MoreDetail.HRTF, ::openDetail),
-                    detailMenu(id = "more.audio.surround", "环绕声", "声场加宽 / 沉浸 / 旋转", MoreDetail.SURROUND, ::openDetail),
-                    detailMenu(id = "more.audio.orbit", "8D 旋转", "绕头一圈", MoreDetail.ORBIT, ::openDetail),
-                    detailMenu(id = "more.audio.restore", "去削波与降噪", "修复类处理", MoreDetail.RESTORE, ::openDetail),
-                    detailMenu(id = "more.audio.multiband", "多段压缩", "分频段动态", MoreDetail.MULTIBAND, ::openDetail),
-                    detailMenu(id = "more.audio.expander", "动态范围扩展", "压底噪 / 恢复冲击", MoreDetail.EXPANDER, ::openDetail),
-                    detailMenu(id = "more.audio.air", "空气感", "高频空气", MoreDetail.AIR, ::openDetail),
-                    detailMenu(id = "more.audio.headphone", "耳机", "耳机校正与模式", MoreDetail.HEADPHONE, ::openDetail),
-                    detailMenu(id = "more.audio.channel", "声道与平衡", "左右平衡 / 单耳", MoreDetail.CHANNEL, ::openDetail),
-                    detailMenu(id = "more.audio.noise", "环境混音", "雨声等环境声", MoreDetail.NOISE, ::openDetail),
+                    detailMenu(id = "more.audio.loudness", "响度均衡", MoreDetail.LOUDNESS, ::openDetail),
+                    detailMenu(id = "more.audio.gain", "主增益", MoreDetail.GAIN, ::openDetail),
+                    detailMenu(id = "more.audio.vinyl", "味精 · 黑胶/胆机", MoreDetail.VINYL, ::openDetail),
+                    detailMenu(id = "more.audio.eqpreset", "31 段均衡预设", MoreDetail.EQ_PRESET, ::openDetail),
+                    detailMenu(id = "more.audio.vocal", "人声", MoreDetail.VOCAL, ::openDetail),
+                    detailMenu(id = "more.audio.reverb", "混响", MoreDetail.REVERB, ::openDetail),
+                    detailMenu(id = "more.audio.hires", "升频输出", MoreDetail.HIRES, ::openDetail),
+                    detailMenu(id = "more.audio.hrtf", "头追空间音频", MoreDetail.HRTF, ::openDetail),
+                    detailMenu(id = "more.audio.surround", "环绕声", MoreDetail.SURROUND, ::openDetail),
+                    detailMenu(id = "more.audio.orbit", "8D 旋转", MoreDetail.ORBIT, ::openDetail),
+                    detailMenu(id = "more.audio.restore", "去削波与降噪", MoreDetail.RESTORE, ::openDetail),
+                    detailMenu(id = "more.audio.multiband", "多段压缩", MoreDetail.MULTIBAND, ::openDetail),
+                    detailMenu(id = "more.audio.expander", "动态范围扩展", MoreDetail.EXPANDER, ::openDetail),
+                    detailMenu(id = "more.audio.air", "空气感", MoreDetail.AIR, ::openDetail),
+                    detailMenu(id = "more.audio.headphone", "耳机", MoreDetail.HEADPHONE, ::openDetail),
+                    detailMenu(id = "more.audio.channel", "声道与平衡", MoreDetail.CHANNEL, ::openDetail),
+                    detailMenu(id = "more.audio.noise", "环境混音", MoreDetail.NOISE, ::openDetail),
                 ),
             )
             section == MoreSection.SONG -> {
@@ -397,17 +398,25 @@ internal fun MoreSheet(
                             id = "more.song.video",
                             icon = Icons.Filled.Movie,
                             label = "歌词视频",
-                            sublabel = "封面 + 歌词滚动的无声视频，可选片段",
+                            
                             altSublabel = "暂无歌词，生成不了视频",
                             useAlt = state.lyric.lines.isEmpty(),
                             enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
                             onClick = onLyricVideo,
                         ),
                         MoreRowSpec.Menu(
+                            id = "more.song.mv",
+                            icon = Icons.Filled.Movie,
+                            label = "MV",
+                            enabled = state.hasMedia,
+                            chevron = true,
+                            onClick = onMv,
+                        ),
+                        MoreRowSpec.Menu(
                             id = "more.song.notes",
                             icon = Icons.Filled.NoteAlt,
                             label = "时间戳笔记",
-                            sublabel = "在当前时间点记一句话，点按跳播",
+                            
                             enabled = state.song != null,
                             onClick = onSongNotes,
                         ),
@@ -415,7 +424,7 @@ internal fun MoreSheet(
                             id = "more.song.story",
                             icon = Icons.Filled.AutoStories,
                             label = "歌曲故事卡",
-                            sublabel = "封面 / 歌词句 / 你的收听数据生成分享图",
+                            
                             enabled = state.song != null,
                             onClick = onSongStory,
                         ),
@@ -465,10 +474,10 @@ internal fun MoreSheet(
             }
             section == MoreSection.DISPLAY -> MoreRows(
                 listOf(
-                    detailMenu(id = "more.display.cover", "封面形态", "黑胶 / 方形等形态", MoreDetail.COVER, ::openDetail),
-                    detailMenu(id = "more.display.spectrum", "频谱", "样式 / 显示 / 全屏流体", MoreDetail.SPECTRUM, ::openDetail),
-                    detailMenu(id = "more.display.lyrics", "歌词显示", "歌词模式 / 动画 / 显示设置", MoreDetail.LYRIC_SWITCHES, ::openDetail),
-                    detailMenu(id = "more.display.offset", "歌词时间偏移", "逐歌校准偏移", MoreDetail.LYRIC_OFFSET, ::openDetail),
+                    detailMenu(id = "more.display.cover", "封面形态", MoreDetail.COVER, ::openDetail),
+                    detailMenu(id = "more.display.spectrum", "频谱", MoreDetail.SPECTRUM, ::openDetail),
+                    detailMenu(id = "more.display.lyrics", "歌词显示", MoreDetail.LYRIC_SWITCHES, ::openDetail),
+                    detailMenu(id = "more.display.offset", "歌词时间偏移", MoreDetail.LYRIC_OFFSET, ::openDetail),
                 ),
             )
         }
@@ -480,14 +489,12 @@ internal fun MoreSheet(
 private fun detailMenu(
     id: String,
     label: String,
-    sublabel: String,
     detail: MoreDetail,
     openDetail: (MoreDetail) -> Unit,
 ): MoreRowSpec = MoreRowSpec.Menu(
     id = id,
     icon = Icons.Filled.GraphicEq,
     label = label,
-    sublabel = sublabel,
     chevron = true,
     onClick = { openDetail(detail) },
 )

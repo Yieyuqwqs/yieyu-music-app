@@ -676,6 +676,18 @@
   {
    "name": "cloudUpdatePath",
    "value": "/api/v1/update"
+  },
+  {
+   "name": "neteaseMvUrl",
+   "value": "/api/song/enhance/play/mv/url"
+  },
+  {
+   "name": "kugouMvSearch",
+   "value": "https://mvsearch.kugou.com/mv_search"
+  },
+  {
+   "name": "kugouMvTracker",
+   "value": "https://trackermv.kugou.com/interface/index"
   }
  ]
 }

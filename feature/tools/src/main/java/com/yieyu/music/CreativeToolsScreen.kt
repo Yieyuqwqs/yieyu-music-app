@@ -83,12 +83,12 @@ import com.yieyu.core.player.LocalSongReader
 /** 创作工具大板块：年度报告 / 铃声剪辑 / 标签编辑 / 歌词壁纸 / 转码。组织方式按「大板块 → 小板块」：
  * 进来先看到五张工具卡，点开才是各自的子页，子页内再分小节。不把五件事塞进一页。 */
 
-enum class CreativeTool(val title: String, val subtitle: String) {
-    ANNUAL_REPORT("年度听歌报告", "本地统计生成分享图"),
-    RINGTONE("铃声剪辑", "截片段 · 淡入淡出 · 设铃声"),
-    TAG_EDIT("标签 / 封面编辑", "MP3 / FLAC 写回或导出副本"),
-    LYRIC_WALLPAPER("歌词壁纸", "歌词行 + 封面生成壁纸"),
-    TRANSCODE("格式转码", "本地文件转 M4A / WAV"),
+enum class CreativeTool(val title: String) {
+    ANNUAL_REPORT("年度听歌报告"),
+    RINGTONE("铃声剪辑"),
+    TAG_EDIT("标签 / 封面编辑"),
+    LYRIC_WALLPAPER("歌词壁纸"),
+    TRANSCODE("格式转码"),
 }
 
 @Composable
@@ -142,11 +142,6 @@ fun CreativeToolsPage(
                         tool.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        tool.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -280,11 +275,6 @@ private fun CreativeToolsHome(onOpen: (CreativeTool) -> Unit) {
                             tool.title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            tool.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

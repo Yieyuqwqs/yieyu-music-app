@@ -23,5 +23,6 @@ internal class PlayerOverlayState {
     var showLyricVideo by mutableStateOf(false)
     var showSongNotes by mutableStateOf(false)
     var showSongStory by mutableStateOf(false)
+    var showMv by mutableStateOf(false)
 }
 

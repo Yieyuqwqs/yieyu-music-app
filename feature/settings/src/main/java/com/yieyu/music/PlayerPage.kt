@@ -129,7 +129,7 @@ internal fun PlayerPage() {
             SettingRow.Toggle(
                 id = "player.miniplayer.toggle",
                 title = "迷你播放器",
-                hint = "有播放队列时悬浮在底栏上方，点按进播放页（与界面设置里同一开关）",
+                hint = "",
                 checked = appPrefs.miniPlayerEnabled,
                 onChange = { value -> AppPrefs.update { it.copy(miniPlayerEnabled = value) } },
             ),

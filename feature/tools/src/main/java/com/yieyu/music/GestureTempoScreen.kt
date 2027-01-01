@@ -91,7 +91,7 @@ fun ShakeSkipSection(viewModel: GestureTempoViewModel) {
     shakeState.sensorAvailable.takeIf { it } ?: return
     SettingsToggleRow(
         title = "摇一摇切歌",
-        hint = "握住手机左右摇动切到下一首（队列要有下一首）；默认关，关时不占用传感器",
+        hint = "",
         checked = settings.shakeEnabled,
         onChange = { on -> viewModel.prefs.update { it.copy(shakeEnabled = on) } },
     )
@@ -121,7 +121,7 @@ fun EarPresenceSection(viewModel: GestureTempoViewModel) {
     val earState by viewModel.ear.state.collectAsStateWithLifecycle()
     SettingsToggleRow(
         title = "耳机断开暂停 · 重连续播",
-        hint = "耳机断开/入盒/拔线自动暂停，重新连接自动续播；默认关",
+        hint = "",
         checked = settings.earPresenceEnabled,
         onChange = { on ->
             viewModel.prefs.update { it.copy(earPresenceEnabled = on) }
@@ -208,7 +208,7 @@ fun AirGestureSection(viewModel: GestureTempoViewModel) {
     }
     SettingsToggleRow(
         title = "隔空挥手切歌",
-        hint = "在前摄前向右挥下一首、向左挥上一首；默认关，只在本页停留时开相机",
+        hint = "",
         checked = settings.airGestureEnabled,
         onChange = { on ->
             // 开关动作表：下标 = 要开但没权限 asBit（0 直接写开关 /

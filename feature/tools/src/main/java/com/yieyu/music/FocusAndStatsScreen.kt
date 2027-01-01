@@ -101,32 +101,32 @@ fun FocusAndStatsPage(
 ) {
     ExpandableSection(
         title = "番茄专注",
-        subtitle = "25/45 分钟计时 · 专注歌单或白噪音 · 结束提醒",
+        subtitle = "",
     ) { FocusSection(viewModel) }
 
     ExpandableSection(
         title = "敲击手机切歌",
-        subtitle = "双敲手机背面切下一首 · 默认关 · 防误触",
+        subtitle = "",
     ) { TapSkipSection(viewModel) }
 
     ExpandableSection(
         title = "耳机断开暂停 · 重连续播",
-        subtitle = "断开/入盒暂停 · 重连自动续播 · 默认关",
+        subtitle = "",
     ) { EarPresenceSection(gestureViewModel) }
 
     ExpandableSection(
         title = "变速训练",
-        subtitle = "起始→目标速度平滑渐变 · 保调 · 到点保持",
+        subtitle = "",
     ) { TempoRampSection(gestureViewModel) }
 
     ExpandableSection(
         title = "听歌成就",
-        subtitle = "连续天数、听满首数、深夜听歌等徽章",
+        subtitle = "",
     ) { AchievementsSection(viewModel) }
 
     ExpandableSection(
         title = "流量报告",
-        subtitle = "各平台真实流量 · 省流量节省 · 按日/月查看",
+        subtitle = "",
     ) { DataUsageSection(viewModel) }
 }
 
@@ -158,11 +158,13 @@ private fun ExpandableSection(
                     fontWeight = FontWeight.Medium,
                     color = tokens.onBackground,
                 )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.onBackgroundVariant,
-                )
+                subtitle.takeIf { it.isNotEmpty() }?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.onBackgroundVariant,
+                    )
+                }
             }
         }
         Column(
@@ -341,7 +343,7 @@ private fun TapSkipSection(viewModel: FocusAndStatsViewModel) {
     tapState.sensorAvailable.takeIf { it } ?: return
     SettingsToggleRow(
         title = "双敲切歌",
-        hint = "双敲手机背面切到下一首（队列要有下一首）；默认关，关时不占用传感器",
+        hint = "",
         checked = tapState.enabled,
         onChange = { viewModel.tapSkip.setEnabled(it) },
     )
@@ -373,7 +375,7 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
 
     SettingsToggleRow(
         title = "空间声场定位",
-        hint = "把声源拖到想要的位置：左右靠声像+双耳时差，前后靠远近与反射",
+        hint = "",
         checked = enabled,
         onChange = { viewModel.player.setSpatialPlacement(it, x, y) },
     )
@@ -558,7 +560,7 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
     }
     SettingsToggleRow(
         title = "头部追踪",
-        hint = "转头时声源留在原地；默认关，关时传感器注销不耗电",
+        hint = "",
         checked = playerState.headTrackingEnabled,
         onChange = {
             viewModel.player.setHeadTracking(it, playerState.headTrackingSensitivity)
@@ -613,7 +615,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
     SettingsSectionTitle("个人 HRTF（参数化近似）")
     SettingsToggleRow(
         title = "个人 HRTF",
-        hint = "按你的头围/耳廓尺度生成双耳滤波；关时逐字节直通",
+        hint = "",
         checked = playerState.personalHrtfEnabled,
         onChange = {
             viewModel.player.setPersonalHrtf(

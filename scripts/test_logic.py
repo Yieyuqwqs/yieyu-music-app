@@ -5118,7 +5118,7 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
     )
 
     PLAYER_IDS = (
-        "overlay.tuning", "overlay.more", "overlay.crosssource",
+        "overlay.tuning", "overlay.more", "overlay.mv", "overlay.crosssource",
         "overlay.fluid", "overlay.playlist", "overlay.createplaylist",
         "overlay.volume", "overlay.info", "overlay.comments",
         "overlay.poster", "overlay.video", "overlay.notes",
@@ -5138,7 +5138,7 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
         "more.audio.expander", "more.audio.air", "more.audio.headphone",
         "more.audio.channel", "more.audio.noise", "more.song.favorite",
         "more.song.download", "more.song.playlist", "more.song.crosssource",
-        "more.song.poster", "more.song.video", "more.song.notes",
+        "more.song.poster", "more.song.video", "more.song.mv", "more.song.notes",
         "more.song.story", "more.song.share", "more.song.artist",
         "more.song.album", "more.song.chord", "more.song.info",
         "more.display.cover", "more.display.spectrum", "more.display.lyrics",

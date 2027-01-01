@@ -213,7 +213,7 @@ internal fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
             SettingRow.Toggle(
                 id = "local.lossless.toggle",
                 title = "仅无损格式",
-                hint = "只显示 flac/wav/ape/alac/dsd/aiff；过滤即时生效，不用重扫",
+                hint = "",
                 checked = appPrefs.localLosslessOnly,
                 onChange = { value -> AppPrefs.update { it.copy(localLosslessOnly = value) } },
             ),

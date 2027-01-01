@@ -154,7 +154,7 @@ internal fun InterfacePage(onNavigate: (SettingsPage) -> Unit, externalPages: Se
             SettingRow.Toggle(
                 id = "interface.miniplayer.toggle",
                 title = tr("迷你播放器", "Mini player"),
-                hint = "有播放队列时悬浮在底栏上方，点按进播放页；关掉后从通知栏进播放页",
+                hint = "",
                 checked = appPrefs.miniPlayerEnabled,
                 onChange = { value -> AppPrefs.update { it.copy(miniPlayerEnabled = value) } },
             ),
@@ -165,15 +165,14 @@ internal fun InterfacePage(onNavigate: (SettingsPage) -> Unit, externalPages: Se
             SettingRow.Toggle(
                 id = "interface.back.tolist",
                 title = "设置子页返回先回列表",
-                hint = "开：在设置子页按返回先回设置列表；关：直接退出设置页。" +
-                    "系统返回手势/按键本身由系统决定，这里只管 App 内的返回层级",
+                hint = "",
                 checked = appPrefs.settingsBackToList,
                 onChange = { value -> AppPrefs.update { it.copy(settingsBackToList = value) } },
             ),
             SettingRow.Toggle(
                 id = "interface.back.retap",
                 title = "重按当前 Tab 回根页面",
-                hint = "在二级页重按底部当前 Tab，弹回该 Tab 的根页面",
+                hint = "",
                 checked = appPrefs.retapTabToRoot,
                 onChange = { value -> AppPrefs.update { it.copy(retapTabToRoot = value) } },
             ),

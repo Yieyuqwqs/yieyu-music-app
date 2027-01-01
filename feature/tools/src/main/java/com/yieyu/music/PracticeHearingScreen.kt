@@ -153,7 +153,7 @@ private fun PracticeModulePage(
     )
     SettingsToggleRow(
         title = "伴奏（消人声）",
-        hint = "打开后原唱压低，关掉恢复之前的人声设置",
+        hint = "",
         checked = state.accompanimentOn,
         onChange = { viewModel.setAccompaniment(it) },
     )

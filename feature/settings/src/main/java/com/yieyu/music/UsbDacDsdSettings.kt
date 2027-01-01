@@ -58,9 +58,7 @@ fun UsbDacDsdPage(
     SettingsSectionTitle("USB DAC 直通（bit-perfect 意图）")
     SettingsToggleRow(
         title = "直通输出",
-        hint = "开启且 DAC 在场时：旁路全部音效（EQ/混响/升频/平衡/空间/" +
-            "倍速变调/主增益/响度/听力上限/淡化），路由钉到 DAC，" +
-            "源采样率在 DAC 能力内时不重采样。注意听力上限同时失效，先调低音量。",
+        hint = "",
         checked = bitPerfect.enabled,
         onChange = viewModel::setUsbBitPerfect,
     )

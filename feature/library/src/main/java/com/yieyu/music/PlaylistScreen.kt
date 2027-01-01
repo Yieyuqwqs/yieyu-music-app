@@ -36,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -61,6 +62,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.PlaylistCoverCrop
+import com.yieyu.core.domain.util.SongSearchFilter
 import com.yieyu.core.domain.util.asBit
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
@@ -145,6 +147,7 @@ fun PlaylistRoute(
         ]()
     }
     var showMenu by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(playlistId) { mutableStateOf("") }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     var showShare by rememberSaveable { mutableStateOf(false) }
 
@@ -212,6 +215,29 @@ fun PlaylistRoute(
                 )
             }
         } ?: run {
+            val visibleSongs = SongSearchFilter.filter(playlist.songs, searchQuery)
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                placeholder = { Text("搜索歌单里的歌") },
+                trailingIcon = searchQuery.takeIf { it.isNotEmpty() }?.let {
+                    {
+                        TextButton(onClick = { searchQuery = "" }) { Text("清除") }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            searchQuery.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    text = "找到 ${visibleSongs.size} 首",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             selecting.takeUnless { it }?.let {
                 Row(
                     modifier = Modifier
@@ -244,7 +270,7 @@ fun PlaylistRoute(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(
-                    playlist.songs,
+                    visibleSongs,
                     key = { index, song -> "${song.id}#$index" },
                     contentType = { _, _ -> "song" },
                 ) { _, song ->
@@ -309,7 +335,7 @@ fun PlaylistRoute(
                     totalCount = playlist.songs.size,
                     onSelectAll = {
                         selectedKeys = com.yieyu.core.domain.model
-                            .SongSelection.selectAll(playlist.songs)
+                            .SongSelection.selectAll(visibleSongs)
                     },
                     onCancel = {
                         selecting = false

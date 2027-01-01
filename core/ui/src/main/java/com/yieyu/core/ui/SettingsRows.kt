@@ -91,11 +91,13 @@ fun SettingsToggleRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
-            Text(
-                text = hint,
-                style = MaterialTheme.typography.labelSmall,
-                color = tokens.onBackgroundVariant,
-            )
+            hint.takeIf { it.isNotEmpty() }?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onBackgroundVariant,
+                )
+            }
         }
         CapsuleSwitch(checked = checked, onCheckedChange = onChange, contentDescription = title)
     }

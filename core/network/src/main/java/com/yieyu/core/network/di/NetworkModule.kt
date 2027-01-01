@@ -204,6 +204,12 @@ abstract class RepositoryModule {
         impl: com.yieyu.core.network.source.BilibiliPartsRepository,
     ): com.yieyu.core.domain.repository.SongPartsRepository
 
+    @Binds
+    @Singleton
+    abstract fun bindMvRepository(
+        impl: com.yieyu.core.network.source.MvRepositoryImpl,
+    ): com.yieyu.core.domain.repository.MvRepository
+
     /** 平台直连解析通道：注册进解析优先级链（DIRECT），组装在 app 层 */
     @Binds
     @Singleton

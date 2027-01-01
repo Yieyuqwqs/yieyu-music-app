@@ -70,13 +70,13 @@ import com.yieyu.core.ui.SongLine
 import com.yieyu.core.player.LocalMusicViewModel
 
 /** C 线「发现与歌单智能」大板块：六个小板块点进各自子页，不把六个功能塞进一页。能力边界在每个子页如实标注。 */
-private enum class DiscoverySection(val title: String, val subtitle: String) {
-    LYRIC("歌词搜歌", "输入一句歌词，跨平台搜并逐首校验歌词"),
-    DEAD("失效检测替换", "批量探活收藏/歌单，疑似失效给换源候选"),
-    PACE("BPM 配速歌单", "按跑步步频从已分析歌曲组单"),
-    CAPSULE("时间胶囊歌单", "封存歌单到未来日期，到期前不可见"),
-    RECOGNIZE("听歌识曲", "麦克风录一段，只匹配本地/已下载曲库"),
-    RADIO("智能续播电台", "队列播完按当前歌风格自动续相似曲"),
+private enum class DiscoverySection(val title: String) {
+    LYRIC("歌词搜歌"),
+    DEAD("失效检测替换"),
+    PACE("BPM 配速歌单"),
+    CAPSULE("时间胶囊歌单"),
+    RECOGNIZE("听歌识曲"),
+    RADIO("智能续播电台"),
 }
 
 @Composable
@@ -117,11 +117,6 @@ fun DiscoverySmartPage(
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                         Text(item.title, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            item.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }

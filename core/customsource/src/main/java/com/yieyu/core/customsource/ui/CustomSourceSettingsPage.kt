@@ -424,7 +424,7 @@ fun CustomSourceSettingsPage(
     if (showPasteDialog) {
         ImportTextDialog(
             title = "粘贴脚本导入",
-            hint = "把落雪音源脚本全文粘贴到这里",
+            hint = "",
             multiline = true,
             onDismiss = { showPasteDialog = false },
             onConfirm = { text ->
@@ -436,7 +436,7 @@ fun CustomSourceSettingsPage(
     if (showLinkDialog) {
         ImportTextDialog(
             title = "链接导入",
-            hint = "脚本文件的 https 链接",
+            hint = "",
             multiline = false,
             onDismiss = { showLinkDialog = false },
             onConfirm = { url ->

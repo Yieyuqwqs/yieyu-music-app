@@ -152,18 +152,14 @@ internal fun NotificationPage(
             SettingRow.Toggle(
                 id = "notification.lyricon.toggle",
                 title = "Lyricon（词幕）歌词推送",
-                hint = "按官方 Provider 协议推送整首歌词（行/逐字/翻译）+ 进度。" +
-                    "显示需要你装 Lyricon 并在 LSPosed 启用其模块（作用域：系统界面）；" +
-                    "没装时推送无副作用。需要 Android 8.1+",
+                hint = "",
                 checked = appPrefs.lyriconEnabled,
                 onChange = { value -> AppPrefs.update { it.copy(lyriconEnabled = value) } },
             ),
             SettingRow.Toggle(
                 id = "notification.island.toggle",
                 title = "音乐上岛（流体云 / 锁屏歌词）",
-                hint = "把整首 LRC 按 lyricInfo 协议写进媒体会话，供 ColorOS 等系统" +
-                    "流体云/锁屏歌词读取。是否真的上岛取决于系统版本与白名单，" +
-                    "本机只能保证按协议写进去",
+                hint = "",
                 checked = appPrefs.islandLyricEnabled,
                 onChange = { value -> AppPrefs.update { it.copy(islandLyricEnabled = value) } },
             ),
@@ -194,8 +190,7 @@ internal fun NotificationPage(
             SettingRow.Toggle(
                 id = "notification.lockscreen.toggle",
                 title = "开启锁屏歌词（两条通道一起开）",
-                hint = "同时打开上岛推送 + 副标题借栏；关掉则两条一起关。" +
-                    "单独调某一条用上面的开关/选项。锁屏播控本身的状态见上方「锁屏 / 状态栏播控状态」",
+                hint = "",
                 checked = lockScreenLyricOn,
                 onChange = { on ->
                     AppPrefs.update { it.copy(islandLyricEnabled = on) }

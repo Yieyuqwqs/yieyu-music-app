@@ -73,11 +73,11 @@ import java.util.Locale
 /** 资料库可视化大板块：封面墙 / 时间线回放 / 歌手关系图 / 心情日历。大板块点进小板块（本页内切换），
  * 数据全部来自本机真实记录：收藏、歌单、最近播放、听歌统计、听歌日记。没有数据就如实空态。 */
 
-private enum class VisualPage(val title: String, val subtitle: String) {
-    COVER_WALL("封面墙", "收藏与歌单的封面瀑布墙"),
-    TIMELINE("听歌时间线", "拖动时间，看看那时在听什么"),
-    RELATIONS("歌手关系图", "合作与同专辑的真实关系"),
-    MOOD_CALENDAR("心情日历", "日记里的心情，按天排好"),
+private enum class VisualPage(val title: String) {
+    COVER_WALL("封面墙"),
+    TIMELINE("听歌时间线"),
+    RELATIONS("歌手关系图"),
+    MOOD_CALENDAR("心情日历"),
 }
 
 @Composable
@@ -152,11 +152,6 @@ private fun VisualIndexPage(
                         fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = page.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Text(
                         text = counts[page].orEmpty(),
                         style = MaterialTheme.typography.labelSmall,

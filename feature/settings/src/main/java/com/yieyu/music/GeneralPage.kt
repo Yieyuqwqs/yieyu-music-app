@@ -155,7 +155,7 @@ internal fun GeneralPage(state: SettingsUiState, onNavigate: (SettingsPage) -> U
             SettingRow.Toggle(
                 id = "general.haptics.toggle",
                 title = "震动反馈",
-                hint = "点按、切换等操作时的触感反馈；关掉后全 App 不再震动",
+                hint = "",
                 checked = hapticsEnabled,
                 onChange = { value ->
                     hapticsEnabled = value
