@@ -5118,38 +5118,31 @@ class BatchCTableDrivenUiGuardTest(unittest.TestCase):
     )
 
     PLAYER_IDS = (
-        # 浮层表：顺序即叠放顺序，独立 visible，不互斥
         "overlay.tuning", "overlay.more", "overlay.crosssource",
         "overlay.fluid", "overlay.playlist", "overlay.createplaylist",
         "overlay.volume", "overlay.info", "overlay.comments",
         "overlay.poster", "overlay.video", "overlay.notes",
-        "overlay.story", "overlay.eq",
-        # 「更多」ROOT（箭头原地切换，不改导航形态）
-        "more.root.playback", "more.root.audio", "more.root.song",
-        "more.root.display", "more.root.gap", "more.root.queue",
-        "more.root.info", "more.root.comments",
-        # 「更多」播放
-        "more.playback.mode", "more.playback.status.custom",
-        "more.playback.tools.custom", "more.playback.podcast.custom",
-        "more.playback.reverse.custom",
-        # 「更多」音效
-        "more.audio.quality", "more.audio.eq",
-        "more.audio.loudness.custom", "more.audio.section.custom",
-        "more.audio.restore.custom", "more.audio.multiband.custom",
-        "more.audio.expander.custom", "more.audio.air.custom",
-        "more.audio.headphone.custom", "more.audio.channel.custom",
-        "more.audio.noise.custom",
-        # 「更多」歌曲
-        "more.song.favorite", "more.song.download",
-        "more.song.playlist", "more.song.crosssource",
+        "overlay.story", "overlay.eq", "more.display.spectrum.switch",
+        "more.display.fluid", "more.display.lyrics.switch", "more.display.animation.switch",
+        "more.display.lyricsettings", "more.root.playback", "more.root.audio",
+        "more.root.song", "more.root.display", "more.root.gap",
+        "more.root.queue", "more.root.info", "more.root.comments",
+        "more.playback.mode", "more.playback.status.custom", "more.playback.speed",
+        "more.playback.pitch", "more.playback.crossfade", "more.playback.gapless",
+        "more.playback.sleep", "more.playback.ab", "more.playback.podcast",
+        "more.playback.reverse", "more.audio.quality", "more.audio.eq",
+        "more.audio.loudness", "more.audio.gain", "more.audio.vinyl",
+        "more.audio.eqpreset", "more.audio.vocal", "more.audio.reverb",
+        "more.audio.hires", "more.audio.hrtf", "more.audio.surround",
+        "more.audio.orbit", "more.audio.restore", "more.audio.multiband",
+        "more.audio.expander", "more.audio.air", "more.audio.headphone",
+        "more.audio.channel", "more.audio.noise", "more.song.favorite",
+        "more.song.download", "more.song.playlist", "more.song.crosssource",
         "more.song.poster", "more.song.video", "more.song.notes",
         "more.song.story", "more.song.share", "more.song.artist",
         "more.song.album", "more.song.chord", "more.song.info",
-        # 「更多」显示
-        "more.display.cover.custom", "more.display.spectrum.custom",
-        "more.display.spectrum.switch", "more.display.fluid",
-        "more.display.lyrics.switch", "more.display.animation.switch",
-        "more.display.lyricsettings", "more.display.offset.custom",
+        "more.display.cover", "more.display.spectrum", "more.display.lyrics",
+        "more.display.offset",
     )
 
     @staticmethod

@@ -16,7 +16,7 @@ internal enum class MoreSection(val title: String) {
 
 
 /** 第三层本选项页：第二层小选择点进去只看这一项，不再堆叠。 */
-internal enum class MoreDetail(val title: String) {
+enum class MoreDetail(val title: String) {
     SPEED("倍速"), PITCH("变调"), CROSSFADE("切歌淡入淡出"),
     GAPLESS("无缝与静音裁剪"), SLEEP("定时关闭"), AB_LOOP("A-B 循环"),
     PODCAST("播客 / 有声书"), REVERSE("倒放"),
