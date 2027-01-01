@@ -42,6 +42,8 @@ data class RemoteConfig(
     val note: String? = null,
     /** 最低允许音质（例如 "128k"），空 = 不限制 */
     val minQuality: String? = null,
+    /** 发布者对 [RemoteConfigSignature.canonical] 的 ECDSA 签名（Base64），无签名不接受 */
+    val signature: String? = null,
 ) {
     companion object {
         val EMPTY = RemoteConfig()
@@ -110,6 +112,7 @@ class RemoteConfigRepository @Inject constructor(
                 val text = fetch()
                 val parsed = sanitize(json.decodeFromString(RemoteConfig.serializer(), text))
                 validate(parsed)
+                require(RemoteConfigSignature.verify(parsed)) { "远程配置签名校验失败，拒绝" }
                 // 版本只进不退：旧配置被重放（CDN 缓存/中间人）不能把新地址盖回去
                 val current = _config.value
                 require(current.version <= 0 || parsed.version >= current.version) {
@@ -135,7 +138,10 @@ class RemoteConfigRepository @Inject constructor(
         val raw = prefs.getString(KEY_CONFIG, null) ?: return RemoteConfig.EMPTY
         // 落盘的配置读回来也要过同一套校验：旧版本/手改过的 prefs 不能绕过 validate
         return runCatching {
-            sanitize(json.decodeFromString(RemoteConfig.serializer(), raw)).also { validate(it) }
+            sanitize(json.decodeFromString(RemoteConfig.serializer(), raw)).also {
+                validate(it)
+                require(it.version <= 0 || RemoteConfigSignature.verify(it)) { "落盘配置签名失效" }
+            }
         }.getOrDefault(RemoteConfig.EMPTY)
     }
 
@@ -145,6 +151,7 @@ class RemoteConfigRepository @Inject constructor(
         apiKey = config.apiKey?.trim()?.takeIf { it.isNotEmpty() },
         note = config.note?.trim()?.take(MAX_NOTE_LENGTH)?.takeIf { it.isNotEmpty() },
         minQuality = config.minQuality?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        signature = config.signature?.trim()?.takeIf { it.isNotEmpty() },
         disabledSearchPlatforms = config.disabledSearchPlatforms
             ?.map { it.trim().lowercase() }
             ?.filter { it.isNotEmpty() }

@@ -1,19 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  明文策略：
-  - base 保持允许：自建解析网关常见无证书、音频直链 http 回退都依赖它；
-    真正的默认拦截在代码层 CleartextGuard（用户不开「允许明文 http」就拦）。
-    这里若把 base 关死，局域网网关（任意内网 IP）将无法用 NSC 动态白名单放行。
-  - 内置夜雨解析只精确放行预置 IP；代码层再精确到 8080 端口。
-  - 酷狗搜索域名精确放行：实测 mobilecdn.kugou.com 的 https 连接被关、只有 http 通，
-    搜索只传关键词元数据、不带凭据。守卫层有同一份域名白名单。
+  明文策略：base 默认关死，只精确放行三处已知明文端点。
+  - 内置夜雨解析/云服务/一起听的预置 IP（无备案无证书，代码层再精确到端口与路径）。
+  - 酷狗搜索域名：实测 https 连接被关、只有 http 通，只传关键词不带凭据。
+  - 本机回环：Termux 本地解析 127.0.0.1。
+  其余明文（含任意局域网 IP 与公网 http 直链）平台层直接拦，
+  不再靠代码层拦截兜底；音频直链走 toHttps 升级。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">47.93.170.110</domain>
     </domain-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">mobilecdn.kugou.com</domain>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
     </domain-config>
 </network-security-config>

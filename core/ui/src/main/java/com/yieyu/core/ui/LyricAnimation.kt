@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.State
@@ -65,7 +66,12 @@ fun WordByWordText(
     backingRanges: List<IntRange> = emptyList(),
 ) {
     val settings = LocalYieYuTokens.current.settings
-    val positionMs = positionState.value
+    // 逐字上色量化：位置按 32ms 分桶，桶内帧不重建整行 AnnotatedString，
+    // 120Hz 屏每帧重建降到约 31 次/秒，羽化观感不变、重排与耗电明显下降
+    val quantizedPosition = remember(positionState) {
+        derivedStateOf { positionState.value / LYRIC_QUANTIZE_MS * LYRIC_QUANTIZE_MS }
+    }
+    val positionMs = quantizedPosition.value
     val featherFraction = when {
         settings.lyricWordFeatherEnabled ->
             settings.lyricWordFeatherWidthPercent / 100f
@@ -467,3 +473,5 @@ private const val WAVE_AMPLITUDE_RATIO = 0.22f
 
 private const val LOW_API_ALPHA_DROP = 0.45f
 private const val LOW_API_SCALE_DROP = 0.04f
+
+private const val LYRIC_QUANTIZE_MS = 32L
