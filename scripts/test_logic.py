@@ -4994,7 +4994,7 @@ class AirExciterGuardTest(unittest.TestCase):
         self.assertNotIn("if (state.airEnabled) {", section)
         screen = self._src(
             "feature/player/src/main/java/com/yieyu/feature/player/sections/MoreSheet.kt")
-        self.assertIn("AirSection(state = state, onIntent = onIntent)", screen)
+        self.assertIn("MoreDetail.AIR -> AirSection(state, onIntent)", screen)
 
     def test_air_native_chain_order_and_cmake(self):
         session = self._src("core/native/src/main/cpp/audio_session.cpp")
