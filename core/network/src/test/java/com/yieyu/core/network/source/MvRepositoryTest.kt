@@ -15,8 +15,8 @@ class MvRepositoryTest {
     @Test
     fun neteaseMvIdAndUrl() {
         assertEquals(
-            420144L,
-            parseNeteaseMvId(root("""{"songs":[{"name":"演员","mvid":420144}]}""")),
+            7L,
+            parseNeteaseMvId(root("""{"songs":[{"name":"曲目甲","mvid":7}]}""")),
         )
         assertNull(parseNeteaseMvId(root("""{"songs":[{"name":"无MV","mvid":0}]}""")))
         assertEquals(
@@ -31,18 +31,18 @@ class MvRepositoryTest {
     @Test
     fun kugouOfficialOnlyStrictMatch() {
         val song = Song(
-            id = "h", title = "演员", artist = "薛之谦", source = MusicPlatform.KUGOU,
+            id = "h", title = "曲目甲", artist = "歌手甲", source = MusicPlatform.KUGOU,
         )
         val search = root(
             """{"data":{"lists":[
-              {"MvName":"演员","SingerName":"薛之谦","MvHash":"SHORT","IsOfficial":0},
-              {"MvName":"演员","SingerName":"薛之谦","MvHash":"OFFICIAL","IsOfficial":1}
+              {"MvName":"曲目甲","SingerName":"歌手甲","MvHash":"SHORT","IsOfficial":0},
+              {"MvName":"曲目甲","SingerName":"歌手甲","MvHash":"OFFICIAL","IsOfficial":1}
             ]}}""",
         )
         assertEquals("OFFICIAL", parseKugouOfficialMvHash(search, song))
         val live = root(
             """{"data":{"lists":[
-              {"MvName":"演员 (Live)","SingerName":"薛之谦","MvHash":"LIVE","IsOfficial":1}
+              {"MvName":"曲目甲 (Live)","SingerName":"歌手甲","MvHash":"LIVE","IsOfficial":1}
             ]}}""",
         )
         assertNull(parseKugouOfficialMvHash(live, song))
@@ -75,7 +75,7 @@ class MvRepositoryTest {
                   ]
                 }}}""",
             ),
-            "演员",
+            "曲目甲",
         )
         assertEquals(listOf("1080p", "720p"), stream?.options?.map { it.label })
         assertEquals("https://cdn-a.test/a.m4s", stream?.audioUrl)
@@ -84,38 +84,37 @@ class MvRepositoryTest {
     @Test
     fun qqDetailAndSmartboxVidStrict() {
         val song = Song(
-            id = "song-a", title = "演员", artist = "薛之谦",
+            id = "a", title = "曲目甲", artist = "歌手甲",
             source = MusicPlatform.QQ,
         )
         assertEquals(
-            "mv-a",
+            "a",
             parseQqDetailMvVid(
-                root("""{"data":[{"name":"演员","mv":{"vid":"mv-a"}}]}"""),
+                root("""{"data":[{"name":"曲目甲","mv":{"vid":"a"}}]}"""),
             ),
         )
         assertNull(
-            parseQqDetailMvVid(root("""{"data":[{"name":"演员","mv":{"vid":""}}]}""")),
+            parseQqDetailMvVid(root("""{"data":[{"name":"曲目甲","mv":{"vid":""}}]}""")),
         )
-        // smartbox 实测形态：MV 组 name/singer/vid，严配歌名歌手，合唱版不冒充
         val smartbox = root(
             """{"data":{"mv":{"itemlist":[
-              {"name":"演员","singer":"薛之谦/王二妮","vid":"mv-b"},
-              {"name":"演员","singer":"薛之谦","vid":"mv-a"}
+              {"name":"曲目甲","singer":"歌手甲/歌手乙","vid":"b"},
+              {"name":"曲目甲","singer":"歌手甲","vid":"a"}
             ]}}}""",
         )
-        assertEquals("mv-a", parseQqSmartboxMvVid(smartbox, song))
+        assertEquals("a", parseQqSmartboxMvVid(smartbox, song))
     }
 
     @Test
     fun qqMvUrlsOptions() {
         val root = root(
-            """{"req_0":{"data":{"mv-a":{"mp4":[
+            """{"req_0":{"data":{"a":{"mp4":[
               {"filetype":10,"freeflow_url":["https://cdn-a.test/sd.mp4"]},
               {"filetype":40,"freeflow_url":[],"url":["https://cdn-a.test/hd.mp4"]},
               {"filetype":70,"freeflow_url":[],"url":[]}
             ]}}}}""",
         )
-        val options = parseQqMvOptions(root, "mv-a")
+        val options = parseQqMvOptions(root, "a")
         assertEquals(
             listOf("https://cdn-a.test/hd.mp4", "https://cdn-a.test/sd.mp4"),
             options.map { it.url },
@@ -125,18 +124,17 @@ class MvRepositoryTest {
     @Test
     fun kuwoVideoSearchStrictAndPlayUrl() {
         val song = Song(
-            id = "123", title = "演员", artist = "薛之谦",
+            id = "1", title = "曲目甲", artist = "歌手甲",
             source = MusicPlatform.KUWO, durationMs = 261_000,
         )
-        // ft=video 实测伪 JSON 形态：Live 版歌名带后缀严筛掉，本歌时长对齐
         val text = "{'abslist':[" +
-            "{'AARTIST':'','ARTIST':'华语群星','DURATION':'303'," +
-            "'MUSICRID':'MUSIC_101','SONGNAME':'演员&nbsp;(Live)'," +
-            "'mvpayinfo':{'vid':'201'}}," +
-            "{'AARTIST':'','ARTIST':'薛之谦','DURATION':'261'," +
-            "'MUSICRID':'MUSIC_102','SONGNAME':'演员'," +
-            "'mvpayinfo':{'vid':'202'}}]}"
-        assertEquals(listOf("102", "202"), parseKuwoMvIds(text, song))
+            "{'AARTIST':'','ARTIST':'歌手丙','DURATION':'303'," +
+            "'MUSICRID':'MUSIC_1','SONGNAME':'曲目甲&nbsp;(Live)'," +
+            "'mvpayinfo':{'vid':'3'}}," +
+            "{'AARTIST':'','ARTIST':'歌手甲','DURATION':'261'," +
+            "'MUSICRID':'MUSIC_2','SONGNAME':'曲目甲'," +
+            "'mvpayinfo':{'vid':'4'}}]}"
+        assertEquals(listOf("2", "4"), parseKuwoMvIds(text, song))
         assertEquals(
             "https://cdn-a.test/mv.mp4",
             parseKuwoMvPlayUrl(
@@ -155,10 +153,9 @@ class MvRepositoryTest {
         assertEquals(
             "https://cdn-a.test/qishui.mp4",
             parseOwnMvUrl(
-                root("""{"track":{"vid":"track-a","mv":{"url":"https://cdn-a.test/qishui.mp4"}}}"""),
+                root("""{"track":{"vid":"a","mv":{"url":"https://cdn-a.test/qishui.mp4"}}}"""),
             ),
         )
-        // 汽水 vid 是音频载体不是 MV，没有 mv 字段如实判无
-        assertNull(parseOwnMvUrl(root("""{"track":{"vid":"track-a"}}""")))
+        assertNull(parseOwnMvUrl(root("""{"track":{"vid":"a"}}""")))
     }
 }
