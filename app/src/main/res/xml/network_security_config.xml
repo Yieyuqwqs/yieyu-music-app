@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  明文策略：base 默认关死，只精确放行三处已知明文端点。
-  - 内置夜雨解析/云服务/一起听的预置 IP（无备案无证书，代码层再精确到端口与路径）。
-  - 酷狗搜索域名：实测 https 连接被关、只有 http 通，只传关键词不带凭据。
-  - 本机回环：Termux 本地解析 127.0.0.1。
-  其余明文（含任意局域网 IP 与公网 http 直链）平台层直接拦，
-  不再靠代码层拦截兜底；音频直链走 toHttps 升级。
+  明文策略：
+  - base 保持允许：音频直链先 toHttps 升级，https 拉不动时回退原始 http
+    （StreamKeeper 明写不看明文开关、不许堵已取到的直链播放），
+    自建解析网关常见无证书也依赖它。base 关死会平台层拦回退链，
+    真机闪暂停一首播不出（2027-01-01 实证），故不能关。
+  - 真正的默认拦截在代码层 CleartextGuard（用户不开「允许明文 http」
+    就拦公网接口请求）；NSC 无法按路径区分接口与音频直链。
+  - 内置夜雨解析只精确放行预置 IP；代码层再精确到端口。
+  - 酷狗搜索域名精确放行：实测 mobilecdn.kugou.com 的 https 连接被关、只有 http 通，
+    搜索只传关键词元数据、不带凭据。守卫层有同一份域名白名单。
+  - 本机回环精确放行：Termux 本地解析 127.0.0.1。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">47.93.170.110</domain>
     </domain-config>

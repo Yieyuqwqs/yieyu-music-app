@@ -2353,6 +2353,10 @@ class P0WiringTest(unittest.TestCase):
         self.assertIn("mobilecdn.kugou.com", nsc)
         self.assertIn("47.93.170.110", nsc)
         self.assertGreaterEqual(nsc.count('includeSubdomains="false"'), 2)
+        # 音频直链 https 升级拉不动时回退原始 http（StreamKeeper 不看明文开关），
+        # NSC base 关死会平台层拦回退链，真机闪暂停一首播不出；base 必须放行，
+        # 接口明文由代码层 CleartextGuard 拦截。
+        self.assertIn('<base-config cleartextTrafficPermitted="true" />', nsc)
 
     def test_backup_format_whitelist(self):
         src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt")
