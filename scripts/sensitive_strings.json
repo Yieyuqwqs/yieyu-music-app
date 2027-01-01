@@ -688,6 +688,10 @@
   {
    "name": "kugouMvTracker",
    "value": "https://trackermv.kugou.com/interface/index"
+  },
+  {
+   "name": "kuwoMvPlayUrl",
+   "value": "https://www.kuwo.cn/api/v1/www/music/playUrl"
   }
  ]
 }
